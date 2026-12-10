@@ -1,0 +1,9 @@
+*.safetensors
+*.bin
+*.pt
+*.tar*
+*.ncu-rep
+*.nsys-rep
+*.sqlite
+*.log
+__pycache__/
