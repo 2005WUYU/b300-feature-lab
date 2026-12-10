@@ -7,3 +7,7 @@
 *.sqlite
 *.log
 __pycache__/
+build/
+*.o
+*.pyc
+.DS_Store
