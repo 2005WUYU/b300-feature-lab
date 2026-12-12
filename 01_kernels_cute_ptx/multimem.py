@@ -21,7 +21,7 @@ from ablation import AblationConfig, TP, v11, v12
 from b300_micro_rl import HIDDEN, TIMEOUT, WORLD, local_group
 from prepare_assets import LAB
 
-LIBRARY = LAB / "cache" / "multimem.so"
+LIBRARY = Path(os.environ.get("B300_KERNEL_DIR", LAB / "cache")) / "multimem.so"
 ROWS = 64
 VECTOR_BYTES = 16
 FP8 = torch.float8_e4m3fn

@@ -7,6 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PYTHONDONTWRITEBYTECODE=1
+unset PYTHONOPTIMIZE
 python3 - <<'PY'
 from pathlib import Path
 import sys
@@ -20,6 +21,7 @@ for name in ("tmp", "runs", "cache", "cache/hf", "cache/torch", "cache/cuda", "c
 PY
 export TMPDIR="$PWD/.lab/tmp" TMP="$PWD/.lab/tmp" TEMP="$PWD/.lab/tmp"
 export XDG_CACHE_HOME="$PWD/.lab/cache"
+export TRITON_HOME="$XDG_CACHE_HOME/triton"
 export HF_HOME="$XDG_CACHE_HOME/hf" HF_HUB_CACHE="$XDG_CACHE_HOME/hf/hub"
 export HF_XET_CACHE="$XDG_CACHE_HOME/hf/xet" HF_DATASETS_CACHE="$XDG_CACHE_HOME/hf/datasets"
 export HF_HUB_DISABLE_IMPLICIT_TOKEN=1 HF_HUB_DISABLE_TELEMETRY=1

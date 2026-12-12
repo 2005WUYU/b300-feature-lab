@@ -119,3 +119,12 @@ run=03_countdown_ablation/run_local.sh
 测试使用本地4B共享词表，构造2049行输入和两端策略比率，分别验证开启与关闭TIS。每张训练卡负责62080个词，先归约每行最大值，再合并指数和与目标词分数。每块最多2048行，直接得到隐藏状态梯度和本地词表梯度。TIS系数在对数域截断后停止梯度，组内优势使用总体标准差。
 
 只有对照测试读全量词表并使用FP32自动微分。要求对数概率最大绝对误差小于1e-3，两路梯度相对范数误差均小于0.005。该测试不做参数更新，也未合并共享词表的输入嵌入梯度。
+
+### prep-10　一键复核
+
+```bash
+03_countdown_ablation/run_local.sh python3 03_countdown_ablation/verify_prep.py
+03_countdown_ablation/run_local.sh python3 03_countdown_ablation/verify_prep.py --gpu --elf
+```
+
+第一条只核对代码、磁盘保护、配置、数据与判分。第二条在8张可用B300上从源码重新编译，按顺序执行连通性、多播、NVFP4、4B前向与四卡策略梯度测试，并审计全部独立cubin。均只读已准备好的模型和数据集。每次在`.lab/runs/`新建含UTC时间与提交号的目录，保存输入路径、代码状态、独立二进制及各步输出。只有选定项目全部通过才写入`passed.json`。查看其中的`gpu`、`elf`、`dirty`确定检查范围及工作区状态。

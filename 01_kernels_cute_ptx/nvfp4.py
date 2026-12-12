@@ -7,6 +7,8 @@
 
 import ctypes
 import json
+import os
+from pathlib import Path
 import subprocess
 
 import torch
@@ -22,7 +24,7 @@ LANES = 32
 E2M1_MAX = 6.0
 SF_TYPE = torch.float8_e4m3fn
 PACK_TYPE = torch.float4_e2m1fn_x2
-LIBRARY = LAB / "cache" / "round_fp4.so"
+LIBRARY = Path(os.environ.get("B300_KERNEL_DIR", LAB / "cache")) / "round_fp4.so"
 SHAPES = (9216, 2560, 2048, 1024, 512)
 K64 = 64
 K96 = 96
