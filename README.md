@@ -98,3 +98,14 @@ run=03_countdown_ablation/run_local.sh
 按包分别统计包含各架构的文件数和ELF条目数。省略`--cubins`只扫共享库。分母排除明确无设备代码的库，异常列入`errors`并以非零状态退出。只有`sm_103a`计入原生专用目标，`sm_103`与`sm_100f`另统计。静态覆盖率不代表运行时分派或指令执行比例。
 
 已有同模型成对采集时可追加`--pack 运行名`。在`.lab/runs/运行名/`下，`default/`与`resident/`各放一组`.nsys-rep`、Kineto的`.json`或`.json.gz`、显存`.pickle`或`.pickle.gz`、`.sass`。`ablation/`可附带JSON账本。工具检查非空和扩展名，生成不覆盖旧文件的`traces.tar.gz`，不校验事件内容，也不上传。
+
+### prep-08　判分与测试集切分
+
+```bash
+03_countdown_ablation/run_local.sh python3 03_countdown_ablation/rewards.py
+03_countdown_ablation/run_local.sh python3 03_countdown_ablation/rewards.py --task countdown --predictions .lab/runs/countdown.jsonl
+```
+
+第一条只盘点数据。第二条要求每个测试索引各有一行，例如`{"index":0,"completion":"<answer>79+17-60</answer>"}`。索引从0开始，回答中只放生成的文本。Countdown要求最后一对答案标签内是使用各个输入恰好一次的四则算式。合法算错得0.1，Pass@1只计得1的回答。GSM8K接受末尾答案标签或单个`####`后的数字。
+
+按[TinyZero数据预处理脚本](https://github.com/Jiayi-Pan/TinyZero/blob/main/examples/data_preprocess/countdown.py)的默认行号保留前327680题训练和随后的1024题测试。另按目标和含重复次数的数字集合匹配训练题，单独报告未重合子集分数。固定数据版本中有107题重合，未重合子集为917题。[GSM8K](https://huggingface.co/datasets/openai/gsm8k)使用main测试集1319题。
