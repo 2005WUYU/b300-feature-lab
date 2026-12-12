@@ -175,7 +175,8 @@ if __name__ == "__main__":
     name = Path(repo).name
     kind = "datasets" if repo in DATA else "models"
     local = LAB / kind / name
-    for base in (INFRA, INFRA / kind):
+    # 共享模型可能直接位于/infra/hjb下，也可能在其models或datasets子目录中。
+    for base in (INFRA / "hjb", INFRA / "hjb" / kind, INFRA, INFRA / kind):
         for candidate in (base / repo, base / name):
             if complete(candidate, repo):
                 print(f"shared {candidate}")

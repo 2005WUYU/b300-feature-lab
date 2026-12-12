@@ -25,7 +25,7 @@
 
 ### prep-01　只读盘点与可续传下载
 
-在仓库根目录运行。使用容器自带的Python、requests、safetensors。只读盘点缺文件时返回1，下载需加`--fetch`。优先检查`/infra`和其`models`或`datasets`子目录下的仓库名与短名称。只对本地`.lab/`加锁写入，拒绝系统盘、软链接跳转和剩余不足64GiB的写入。后续脚本通过`run_local.sh`将常用缓存和临时文件定位到同一数据盘。
+在仓库根目录运行。使用容器自带的Python、requests、safetensors。只读盘点缺文件时返回1，下载需加`--fetch`。依次检查`/infra/hjb`、`/infra`及各自的`models`或`datasets`子目录，匹配仓库名或短名称。只对本地`.lab/`加锁写入，拒绝系统盘、软链接跳转和剩余不足64GiB的写入。后续脚本通过`run_local.sh`将常用缓存和临时文件定位到同一数据盘。
 
 ```bash
 python3 -B 03_countdown_ablation/check_readability_gate.py
@@ -127,7 +127,7 @@ run=03_countdown_ablation/run_local.sh
 03_countdown_ablation/run_local.sh python3 03_countdown_ablation/verify_prep.py --gpu --elf
 ```
 
-第一条只核对代码、磁盘保护、配置、数据与判分。第二条在8张可用B300上从源码重新编译，按顺序执行连通性、多播、NVFP4、4B前向与四卡策略梯度测试，并审计全部独立cubin。均只读已准备好的模型和数据集。每次在`.lab/runs/`新建含UTC时间与提交号的目录，保存输入路径、代码状态、独立二进制及各步输出。只有选定项目全部通过才写入`passed.json`。查看其中的`gpu`、`elf`、`dirty`确定检查范围及工作区状态。
+第一条只核对代码、磁盘保护、配置、数据与判分。第二条在8张可用B300上从源码重新编译，按顺序执行连通性、多播、NVFP4、4B前向、四卡策略梯度、TP4缓存与两种步长的分片投影测试，并审计全部独立cubin。均只读已准备好的模型和数据集。每次在`.lab/runs/`新建含UTC时间与提交号的目录，保存输入路径、代码状态、独立二进制及各步输出。只有选定项目全部通过才写入`passed.json`。查看其中的`gpu`、`elf`、`dirty`确定检查范围及工作区状态。
 
 ## 四、B300的K=96在什么形状下更快
 
@@ -198,4 +198,10 @@ run=03_countdown_ablation/run_local.sh
 
 第0题实测110个有效回答Token。更新前，采样与训练的最大对数概率差为9.54×10⁻⁷，TP4与相同隐藏状态下全词表的最大差也为9.54×10⁻⁷。一次更新后，固定同批回答和优势重算的负加权平均对数概率从−0.5966降至−0.6592。每次在`.lab/runs/countdown-step-*/step.json`记录回复、奖励、有效长度、标签、逐词概率及梯度统计。
 
-当前验证覆盖真实的BF16单步数据流。生成按完整前缀重算，主干在单卡驻留，四卡仅切分输出头。尚未接入4+4独立模型同步、缓存Decode、35B专家层或自研NVFP4投影。单题结果不能推断收敛、测试集准确率或端到端提速。
+本节的单步检查覆盖真实的BF16单步数据流。生成按完整前缀重算，主干在单卡驻留，四卡仅切分输出头。下面的独立入口另测4+4权重同步、缓存Decode和NVFP4投影。单题结果不能推断收敛、测试集准确率或端到端提速。
+
+## 七、八卡4B常驻对照
+
+[分片与TP4归约](02_whitebox_engine/b300_tp.py)按4B的实际头数切分，训练组和采样组各4卡。[解码图](02_whitebox_engine/b300_rollout.py)保留24层卷积与递推状态、8层KV缓存。[采样侧MLP](02_whitebox_engine/b300_mlp.py)可在BF16、NVFP4的K=64与K=96之间切换。每次更新用CUDA IPC原位刷新权重，另以NCCL逐字节核对。训练始终用BF16主干和FP32主权重。
+
+[4B对照记录与复跑命令](03_countdown_ablation/profiling/2026-12-12-4b/README.md)覆盖CUDA C++的256位读取与融合打包、CUTLASS和CuTe的双CTA与K=96、PTX的NVSwitch归约。[八卡入口](03_countdown_ablation/countdown_loop.py)默认使用BF16和NCCL。只运行短回答对照，尚未验收全链路NVFP4或300步收敛。

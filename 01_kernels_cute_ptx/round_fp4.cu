@@ -4,6 +4,7 @@
 // 过程：同一线程读取4个FP32和1个32位随机数，只在梯度路径使用随机舍入。
 // 后果：两种路径共享字节顺序，第0个逻辑元素位于低4位。
 #include <cuda_fp4.h>
+#include <cuda_fp8.h>
 #include <cuda_runtime.h>
 #include <cstdint>
 
@@ -52,5 +53,59 @@ extern "C" int launch_pack(const float4* input, const uint32_t* entropy, uint16_
     const int blocks = (count - 1) / threads + 1;
     if (entropy) pack_e2m1<true><<<blocks, threads, 0, stream>>>(input, entropy, output, count);
     else pack_e2m1<false><<<blocks, threads, 0, stream>>>(input, entropy, output, count);
+    return cudaGetLastError();
+}
+
+// 背景：4B采样侧的每16个BF16连续占32字节，最终只写8字节E2M1和1字节UE4M3。
+// 前因：逐项生成FP32矩阵再转换、交错缩放表，会反复读写大矩阵并发射多个小内核。
+// 过程：每个线程一次读取256位，寄存器内求峰值、舍入缩放、反量化和打包，直接写交错地址。
+// 后果：沿用同一张量增益和逐块舍入顺序，前向1D16无需全尺寸FP32临时矩阵。
+template<int columns>
+__global__ void forward_1d16(const ulonglong4_32a* input, const float* gain, uint64_t* output, uint8_t* scales) {
+    const int index = blockDim.x * blockIdx.x + threadIdx.x;
+    const int row = index / columns;
+    const int col = index % columns;
+    const ulonglong4_32a block = input[index];
+    const uint64_t chunks[] = {block.x, block.y, block.z, block.w};
+    float x[16];
+    float peak = 0.0f;
+    #pragma unroll
+    for (int i = 0; i < 16; ++i) {
+        const uint32_t bits = (chunks[i / 4] >> ((i % 4) * 16)) & 0xffff;
+        x[i] = __uint_as_float(bits << 16);
+        peak = fmaxf(peak, fabsf(x[i]));
+    }
+    const __nv_fp8_e4m3 scale(fminf(448.0f, peak / (6.0f * *gain)));
+    const float decoded = float(scale) * *gain;
+    const float inv = decoded > 0.0f ? 1.0f / decoded : 0.0f;
+    uint64_t packed = 0;
+    #pragma unroll
+    for (int j = 0; j < 8; ++j) {
+        const float2 pair = make_float2(x[2 * j] * inv, x[2 * j + 1] * inv);
+        const auto byte = __nv_cvt_float2_to_fp4x2(pair, __NV_E2M1, cudaRoundNearest);
+        packed |= uint64_t(byte) << (8 * j);
+    }
+    output[index] = packed;
+    // 128×4原子内先取低5位行号，再取高2位行号，最后取低2位缩放列号。
+    const int base = (row / 128) * (128 * columns) + (col / 4) * 512;
+    scales[base + (row % 32) * 16 + (row / 32 % 4) * 4 + col % 4] = scale.__x;
+}
+
+// 背景：2560和2304两种K对应160或144个缩放列，每128行都有整数个线程块。
+// 前因：其他形状或未对齐指针会破坏向量读取和末尾缩放地址。
+// 过程：启动前验证入口，编译期固定列数以化简每线程的除法。
+// 后果：图重放只读当前增益和输入，动态长度留在图外。
+extern "C" int launch_forward_1d16(const ulonglong4_32a* input, const float* gain, uint64_t* output,
+                                   uint8_t* scales, int rows, int k, cudaStream_t stream) {
+    if (!input || !gain || !output || !scales || rows <= 0 || rows % 128 || rows > INT32_MAX / 160 ||
+        reinterpret_cast<uintptr_t>(input) % 32 || reinterpret_cast<uintptr_t>(gain) % 4 ||
+        reinterpret_cast<uintptr_t>(output) % 8)
+        return cudaErrorInvalidValue;
+    if (k == 2560)
+        forward_1d16<160><<<rows / threads * 160, threads, 0, stream>>>(input, gain, output, scales);
+    else if (k == 2304)
+        forward_1d16<144><<<rows / threads * 144, threads, 0, stream>>>(input, gain, output, scales);
+    else
+        return cudaErrorInvalidValue;
     return cudaGetLastError();
 }

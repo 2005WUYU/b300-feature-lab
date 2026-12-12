@@ -157,6 +157,11 @@ if __name__ == "__main__":
     lib.launch_pack.restype = ctypes.c_int
     sass = subprocess.check_output(["cuobjdump", "--dump-sass", str(LIBRARY)], text=True)
     assert "arch = sm_103a" in sass and "F2FP.SATFINITE.E2M1" in sass, "缺少原生FP4转换机器码"
+    fused = [s for s in sass.split("Function :") if "forward_1d16" in s]
+    assert len(fused) == 2, "融合打包必须覆盖144列与160列"
+    for section in fused:
+        assert any("LDG.E" in s and ".256 " in s for s in section.splitlines()), "融合打包未使用256位加载"
+        assert "F2FP.SATFINITE.E2M1" in section and "F2FP.SATFINITE.E4M3" in section, "融合打包缺少原生舍入"
     forward_sass, backward_sass = sass.partition("Function : _Z9pack_e2m1ILb1E")[::2]
     assert "PACK_AB_MERGE_C.RS" in backward_sass and ".RS " not in forward_sass, "仅梯度内核可命中随机舍入指令"
     torch.manual_seed(2026)

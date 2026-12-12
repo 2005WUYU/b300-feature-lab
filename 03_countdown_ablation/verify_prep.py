@@ -145,6 +145,7 @@ if __name__ == "__main__":
         execute(folder, "nvfp4", [PYTHON, str(KERNELS / "nvfp4.py")])
         execute(folder, "prefill", [PYTHON, str(ENGINE / "b300_infer.py"), "--model-dir", dense_dir])
         execute(folder, "train-head", [*four, str(ENGINE / "b300_train.py"), "--model-dir", dense_dir])
+        execute(folder, "dense-tp4", [*four, str(SCRIPTS / "check_dense_tp.py"), "--model-dir", dense_dir])
     if revision != subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip():
         raise RuntimeError("检查期间提交发生变化，不发布该轮通过记录")
     summary = dict(info, data=results, status="passed")

@@ -2,7 +2,7 @@
 背景：训练卡0..3与采样卡4..7各组成一个TP4组。
 前因：把8卡合成一个归约组，或在采样未完成时复用训练缓冲区，会破坏策略一致性。
 过程：先校验两组归约及对称地址，再从4个独立训练进程导出CUDA句柄，各原位更新两次。
-后果：本入口只验证4+4数据通路，未对GRPO、带宽或硬件归约指令作性能声明。
+后果：直接执行时验证4+4数据通路，连续训练复用相同的持久映射。
 """
 
 import ctypes
@@ -11,6 +11,7 @@ from importlib.metadata import version
 import json
 import os
 import subprocess
+import time
 
 from cuda.bindings import runtime as rt
 import pynvml as nvml
@@ -24,7 +25,7 @@ WORLD = TP * 2
 HANDLE_BYTES = 64
 HIDDEN = 2048
 IPC_BYTES = HIDDEN * 2
-TIMEOUT = timedelta(seconds=90)
+TIMEOUT = timedelta(minutes=10)
 
 
 def cuda_result(result: tuple) -> tuple:
@@ -72,18 +73,18 @@ def check_tp(group: dist.ProcessGroup, rank: int, device: torch.device) -> bool:
     return bool(mapping.multicast_ptr)
 
 
-def check_ipc(rank: int, device: torch.device) -> None:
+def open_pair(rank: int, device: torch.device, size: int) -> int:
     """背景：训练卡2导出的64字节句柄应由采样卡6打开。
     前因：PyTorch缓存分配器返回的子区间不一定是cudaMalloc的基址。
-    过程：每张训练卡单独分配4096字节，采样卡只打开一次，连续核对两轮不同字节。
-    后果：每轮完成后才允许覆盖，退出时先关闭导入映射再释放源内存。
+    过程：训练卡单独分配精确长度的导出区，每对卡只交换一次句柄。
+    后果：采样卡反复使用同一跨卡地址，直到全部更新完成。
     """
     owner = rank % TP
     training = rank < TP
     wire = torch.empty(HANDLE_BYTES, dtype=torch.uint8, device=device)  # [B | 64 | uint8 | 句柄字节]
-    received = torch.empty(IPC_BYTES, dtype=torch.uint8, device=device)  # [2H | 4096 | uint8 | 原始字节]
+
     if training:
-        source, = cuda_result(rt.cudaMalloc(IPC_BYTES))
+        source, = cuda_result(rt.cudaMalloc(size))
         handle, = cuda_result(rt.cudaIpcGetMemHandle(source))
         raw = ctypes.string_at(handle.getPtr(), HANDLE_BYTES)
         wire.copy_(torch.tensor(list(raw), dtype=torch.uint8))
@@ -96,6 +97,69 @@ def check_ipc(rank: int, device: torch.device) -> None:
         handle = rt.cudaIpcMemHandle_t()
         ctypes.memmove(handle.getPtr(), bytes(wire.tolist()), HANDLE_BYTES)
         source, = cuda_result(rt.cudaIpcOpenMemHandle(handle, rt.cudaIpcMemLazyEnablePeerAccess))
+    return source
+
+
+def close_pair(rank: int, source: int) -> None:
+    """背景：采样卡仍可能有未结束的跨卡读取。
+    前因：导出卡不能先释放映射。
+    过程：关闭导入端，8卡会合后再释放导出端。
+    后果：下一次运行重新建立映射，不复用过期地址。
+    """
+    torch.cuda.synchronize()
+    if rank >= TP:
+        cuda_result(rt.cudaIpcCloseMemHandle(source))
+    dist.barrier()
+    if rank < TP:
+        cuda_result(rt.cudaFree(source))
+
+
+@torch.no_grad()
+def refresh(rank: int, source: int, wire: torch.Tensor, verify: bool) -> float:
+    """背景：4B每卡2103142528字节，每轮4对卡并行传输BF16与FP32分片。
+    前因：训练端写入导出区和采样端跨卡拉取不能重叠，采样图绑定了固定目标地址。
+    过程：本卡打包区复制至导出区，8卡会合后由对端原位读取。另用NCCL独立核对全部字节。
+    后果：报告毫秒数包含暂存和同步，不含核对，不把整段时延归因到单条NVLink。
+    """
+    assert wire.dtype == torch.uint8 and wire.is_contiguous() and wire.is_cuda, "权重必须是设备上的连续字节"
+    kind = rt.cudaMemcpyKind.cudaMemcpyDeviceToDevice
+    dist.barrier()
+    torch.cuda.synchronize()
+    start = time.perf_counter()
+    if rank < TP:
+        cuda_result(rt.cudaMemcpy(source, wire.data_ptr(), wire.nbytes, kind))
+        torch.cuda.synchronize()
+    dist.barrier()
+    if rank >= TP:
+        cuda_result(rt.cudaMemcpy(wire.data_ptr(), source, wire.nbytes, kind))
+        torch.cuda.synchronize()
+    dist.barrier()
+    torch.cuda.synchronize()
+    elapsed = (time.perf_counter() - start) * 1000
+    if verify:
+        if rank < TP:
+            op = dist.P2POp(dist.isend, wire, rank + TP)
+        else:
+            expected = torch.empty_like(wire)  # [B | 2103142528 | uint8 | 同卡独立校验区]
+            op = dist.P2POp(dist.irecv, expected, rank - TP)
+        for work in dist.batch_isend_irecv([op]):
+            work.wait()
+        if rank >= TP:
+            assert torch.equal(wire, expected), f"第{rank}卡的IPC副本与独立传输不同"
+        dist.barrier()
+    return elapsed
+
+
+def check_ipc(rank: int, device: torch.device) -> None:
+    """背景：每个对应卡对连续执行2次4096字节传输。
+    前因：只测一次不能排除读取上轮旧值。
+    过程：训练卡改变字节，采样卡每次复用同一导入映射。
+    后果：两个模式逐个核对后才关闭映射。
+    """
+    owner = rank % TP
+    training = rank < TP
+    received = torch.empty(IPC_BYTES, dtype=torch.uint8, device=device)  # [2H | 4096 | uint8 | 原始字节]
+    source = open_pair(rank, device, IPC_BYTES)
     valid = True
     for step in range(2):
         value = owner + 1 + step * TP
@@ -109,11 +173,7 @@ def check_ipc(rank: int, device: torch.device) -> None:
             cuda_result(rt.cudaDeviceSynchronize())
             valid &= (received == value).all().item()
         dist.barrier()
-    if not training:
-        cuda_result(rt.cudaIpcCloseMemHandle(source))
-    dist.barrier()
-    if training:
-        cuda_result(rt.cudaFree(source))
+    close_pair(rank, source)
     assert valid, f"采样卡{rank}连续两轮未读到训练卡{owner}的新值"
 
 

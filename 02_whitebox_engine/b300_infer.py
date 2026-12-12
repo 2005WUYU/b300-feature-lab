@@ -2,21 +2,23 @@
 背景：Qwen3.5的4B文本模型有24层DeltaNet和8层完整注意力。
 前因：权重加载错误与低精度误差都能导致下一Token分布漂移。
 过程：单卡直读文本权重，以BF16执行无填充的稠密Prefill，最后一步对照Transformers。
-后果：该入口建立数值参考，尚未替换为自研注意力或跨卡训练路径。
+后果：单卡保留数值参考，TP4共用主干，采样时按层复用卷积、DeltaNet和KV缓存。
 """
 
 import argparse
 import json
 from pathlib import Path
 
-from causal_conv1d import causal_conv1d_fn
+from causal_conv1d import causal_conv1d_fn, causal_conv1d_update
 from fla.modules.fused_norm_gate import rms_norm_gated
-from fla.ops.gated_delta_rule import chunk_gated_delta_rule
+from fla.ops.gated_delta_rule import chunk_gated_delta_rule, fused_recurrent_gated_delta_rule
 from safetensors import safe_open
 import torch
 import torch.nn.functional as F
 
 from ablation import DENSE
+from b300_tp import embed, exchange
+from b300_mlp import Plan, mlp
 from prepare_assets import LAB
 
 PREFIX = "model.language_model."
@@ -36,6 +38,8 @@ DENSE_KV = 4
 EPS = 1e-6
 THETA = 10_000_000
 Weights = dict[str, torch.Tensor]
+Cache = dict[str, tuple[torch.Tensor, torch.Tensor]]
+CAPACITY = 256
 
 
 def load_text(folder: Path, device: torch.device) -> tuple[dict, Weights]:
@@ -88,7 +92,8 @@ def rms(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
     return (values * scale * (1.0 + weight.float())).to(x.dtype)
 
 
-def delta(x: torch.Tensor, w: Weights, prefix: str) -> torch.Tensor:
+def delta(x: torch.Tensor, w: Weights, prefix: str, cache: Cache | None,
+          decode: bool) -> torch.Tensor:
     """背景：1条16个Token的输入投影后每行有8192个通道。
     前因：卷积按通道独立执行，Q与K各占2048个通道，V占4096个。
     过程：先卷积再三段切分，复制QK头匹配32个V头，按FP32衰减系数更新状态。
@@ -98,25 +103,45 @@ def delta(x: torch.Tensor, w: Weights, prefix: str) -> torch.Tensor:
     qkv = F.linear(x, w[prefix + "in_proj_qkv.weight"])  # [B,T,2K+V | 1,16,8192 | bf16 | 末维连续]
     channels = qkv.transpose(1, 2)  # [B,C,T | 1,8192,16 | bf16 | 通道连续]
     kernel = w[prefix + "conv1d.weight"][:, 0, :]  # [C,S | 8192,4 | bf16 | 行主序]
-    mixed = causal_conv1d_fn(channels, kernel, activation="silu")  # [B,C,T | 1,8192,16 | bf16 | 通道连续]
+    if decode:
+        mixed = causal_conv1d_update(channels, cache[prefix][0], kernel, activation="silu")
+    else:
+        mixed = causal_conv1d_fn(channels, kernel, activation="silu")  # [B,C,T | 1,8192,16 | bf16 | 通道连续]
+    heads = w[prefix + "A_log"].numel()
+    half = heads // 2
+    width = half * LINEAR_HEAD
     token_rows = mixed.transpose(1, 2)  # [B,T,C | 1,16,8192 | bf16 | 末维连续]
-    q, k, v = token_rows.split((KEYS, KEYS, VALUES), dim=-1)  # [B,T,K或V | 1,16,2048或4096 | bf16 | 三段视图]
-    q = q.reshape(batch, tokens, KEY_HEADS, LINEAR_HEAD)  # [B,T,N,D | 1,16,16,128 | bf16 | 头维连续]
-    k = k.reshape(batch, tokens, KEY_HEADS, LINEAR_HEAD)  # [B,T,N,D | 1,16,16,128 | bf16 | 头维连续]
-    v = v.reshape(batch, tokens, VALUE_HEADS, LINEAR_HEAD)  # [B,T,N,D | 1,16,32,128 | bf16 | 头维连续]
-    q = q.repeat_interleave(VALUE_HEADS // KEY_HEADS, dim=2)  # [B,T,N,D | 1,16,32,128 | bf16 | 相邻头复制]
-    k = k.repeat_interleave(VALUE_HEADS // KEY_HEADS, dim=2)  # [B,T,N,D | 1,16,32,128 | bf16 | 相邻头复制]
+    q, k, v = token_rows.split((width, width, 2 * width), dim=-1)  # [B,T,K或V | 1,16,2048或4096 | bf16 | 三段视图]
+    q = q.reshape(batch, tokens, half, LINEAR_HEAD)  # [B,T,N,D | 1,16,16,128 | bf16 | 头维连续]
+    k = k.reshape(batch, tokens, half, LINEAR_HEAD)  # [B,T,N,D | 1,16,16,128 | bf16 | 头维连续]
+    v = v.reshape(batch, tokens, heads, LINEAR_HEAD)  # [B,T,N,D | 1,16,32,128 | bf16 | 头维连续]
+    q = q.repeat_interleave(2, dim=2)  # [B,T,N,D | 1,16,32,128 | bf16 | 相邻头复制]
+    k = k.repeat_interleave(2, dim=2)  # [B,T,N,D | 1,16,32,128 | bf16 | 相邻头复制]
     a = F.linear(x, w[prefix + "in_proj_a.weight"])  # [B,T,N | 1,16,32 | bf16 | 头连续]
     beta = F.linear(x, w[prefix + "in_proj_b.weight"]).sigmoid()  # [B,T,N | 1,16,32 | bf16 | 头连续]
     g = -w[prefix + "A_log"].exp() * F.softplus(a.float() + w[prefix + "dt_bias"])  # [B,T,N | 1,16,32 | fp32 | 头连续]
-    out, _ = chunk_gated_delta_rule(q, k, v, g=g, beta=beta, use_qk_l2norm_in_kernel=True)
+    if decode:
+        out, state = fused_recurrent_gated_delta_rule(q, k, v, g=g, beta=beta, initial_state=cache[prefix][1],
+                                                       output_final_state=True, use_qk_l2norm_in_kernel=True)
+        cache[prefix][1].copy_(state)
+    else:
+        out, state = chunk_gated_delta_rule(q, k, v, g=g, beta=beta, output_final_state=cache is not None,
+                                            use_qk_l2norm_in_kernel=True)
+        if cache is not None:
+            # 宽4的因果卷积只需保留上次的3个位置，保存卷积前投影。图复用原始地址。
+            past = F.pad(channels, (max(0, 3 - tokens), 0))[:, :, -3:].contiguous()
+            if prefix not in cache:
+                cache[prefix] = (past, state)
+            else:
+                cache[prefix][0].copy_(past)
+                cache[prefix][1].copy_(state)
     out = out.reshape(-1, LINEAR_HEAD)  # [BTN,D | 512,128 | bf16 | 行主序]
     z = F.linear(x, w[prefix + "in_proj_z.weight"])  # [B,T,V | 1,16,4096 | bf16 | 末维连续]
     gates = z.reshape(-1, LINEAR_HEAD)  # [BTN,D | 512,128 | bf16 | 行主序]
     norm = w[prefix + "norm.weight"]  # [D | 128 | fp32 | 连续]
     assert norm.dtype == torch.float32 and norm.numel() == LINEAR_HEAD, "门控归一化直接乘128维FP32权重，禁止加1"
     gated = rms_norm_gated(out, gates, norm, None, activation="silu", eps=EPS)  # [BTN,D | 512,128 | bf16 | 行主序]
-    combined = gated.reshape(batch, tokens, VALUES)  # [B,T,V | 1,16,4096 | bf16 | 末维连续]
+    combined = gated.reshape(batch, tokens, 2 * width)  # [B,T,V | 1,16,4096 | bf16 | 末维连续]
     return F.linear(combined, w[prefix + "out_proj.weight"])
 
 
@@ -132,7 +157,8 @@ def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tenso
     return torch.cat((front * cos + twisted * sin, tail), dim=-1)  # [B,N,T,D | 1,16,16,256 | bf16 | 头内连续]
 
 
-def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, sin: torch.Tensor,
+                   cache: Cache | None, position: torch.Tensor | None) -> torch.Tensor:
     """背景：Q投影每头512维，前256维是查询，后256维是输出门。
     前因：先在整行对半切分会把不同头的门与查询混合。
     过程：逐头分离并归一化Q与K，做部分旋转和因果注意力，再乘原始门的Sigmoid。
@@ -140,7 +166,8 @@ def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, 
     """
     batch, tokens, _ = x.shape
     projected = F.linear(x, w[prefix + "q_proj.weight"])  # [B,T,2ND | 1,16,8192 | bf16 | 逐头交错]
-    per_head = projected.view(batch, tokens, HEADS, HEAD * 2)  # [B,T,N,2D | 1,16,16,512 | bf16 | 末维连续]
+    heads = projected.size(-1) // (HEAD * 2)
+    per_head = projected.view(batch, tokens, heads, HEAD * 2)  # [B,T,N,2D | 1,16,16,512 | bf16 | 末维连续]
     q, gate = per_head.chunk(2, dim=-1)  # [B,T,N,D | 1,16,16,256 | bf16 | 头步长512]
     k = F.linear(x, w[prefix + "k_proj.weight"])  # [B,T,KD | 1,16,1024 | bf16 | 末维连续]
     v = F.linear(x, w[prefix + "v_proj.weight"])  # [B,T,KD | 1,16,1024 | bf16 | 末维连续]
@@ -151,14 +178,31 @@ def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, 
     v = v.transpose(1, 2)  # [B,K,T,D | 1,4,16,256 | bf16 | 头内连续]
     q = rotate(q, cos, sin)  # [B,N,T,D | 1,16,16,256 | bf16 | 头内连续]
     k = rotate(k, cos, sin)  # [B,K,T,D | 1,4,16,256 | bf16 | 头内连续]
-    attention = F.scaled_dot_product_attention(q, k, v, is_causal=tokens > 1, enable_gqa=True)
+    mask = None
+    if cache is not None:
+        if prefix not in cache:
+            shape = (batch, k.size(1), CAPACITY, HEAD)
+            cache[prefix] = (k.new_zeros(shape), v.new_zeros(shape))  # [B,H,T,D | 64,1,256,256 | bf16 | 静态缓存]
+        keys, values = cache[prefix]
+        if position is None:
+            keys[:, :, :tokens].copy_(k)
+            values[:, :, :tokens].copy_(v)
+        else:
+            keys.index_copy_(2, position, k)
+            values.index_copy_(2, position, v)
+            k, v = keys, values
+            mask = torch.arange(CAPACITY, device=x.device) <= position  # [T | 256 | bool | 屏蔽未写入位置]
+            mask = mask[None, None, None, :]  # [B,H,Q,T | 1,1,1,256 | bool | 广播]
+    attention = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, is_causal=tokens > 1, enable_gqa=True)
     output = attention.transpose(1, 2)  # [B,T,N,D | 1,16,16,256 | bf16 | 头内连续]
     weighted = output * gate.sigmoid()  # [B,T,N,D | 1,16,16,256 | bf16 | 头内连续]
-    joined = weighted.reshape(batch, tokens, HEADS * HEAD)  # [B,T,ND | 1,16,4096 | bf16 | 行主序]
+    joined = weighted.reshape(batch, tokens, heads * HEAD)  # [B,T,ND | 1,16,4096 | bf16 | 行主序]
     return F.linear(joined, w[prefix + "o_proj.weight"])
 
 
-def dense_hidden(ids: torch.Tensor, w: Weights, cfg: dict) -> torch.Tensor:
+def dense_hidden(ids: torch.Tensor, w: Weights, cfg: dict, group: torch.distributed.ProcessGroup | None = None,
+                 cache: Cache | None = None, position: torch.Tensor | None = None,
+                 plan: Plan | None = None, switch: tuple | None = None) -> torch.Tensor:
     """背景：4B有32层，每4层依次执行3次DeltaNet和1次FullAttention。
     前因：35B每层需要专家路由，不能进入此稠密MLP路径。
     过程：先校验结构，再按真实顺序执行两次归一化、子层与残差相加。
@@ -168,24 +212,33 @@ def dense_hidden(ids: torch.Tensor, w: Weights, cfg: dict) -> torch.Tensor:
     assert cfg["intermediate_size"] == DENSE_MLP and cfg["num_key_value_heads"] == DENSE_KV, "4B要求9216维MLP和4个KV头"
     assert cfg["layer_types"] == (["linear_attention"] * 3 + ["full_attention"]) * (DENSE_LAYERS // 4), "注意力顺序必须为3比1"
     assert ids.ndim == 2 and ids.size(1) and ids.dtype == torch.long, "只接受非空无填充的二维Token编号"
-    x = F.embedding(ids, w["embed_tokens.weight"])  # [B,T,H | 1,16,2560 | bf16 | 末维连续]
+    assert position is None or (ids.size(1) == 1 and cache and position.shape == (1,)), "单步需要有效缓存及1个位置"
+    assert cache is None or (ids.size(1) <= CAPACITY and not torch.is_grad_enabled()), "缓存只用于限长采样"
+    x = embed(ids, w["embed_tokens.weight"], group)  # [B,T,H | 1,16,2560 | bf16 | 末维连续]
     frequencies = torch.arange(0, ROTARY, 2, device=x.device, dtype=torch.float32)  # [R/2 | 32 | fp32 | 连续]
     inv = 1.0 / (THETA ** (frequencies / ROTARY))  # [R/2 | 32 | fp32 | 连续]
-    positions = torch.arange(ids.size(1), dtype=torch.float32, device=x.device)  # [T | 16 | fp32 | 连续]
+    positions = torch.arange(ids.size(1), dtype=torch.float32, device=x.device) if position is None else position.float()
     angles = torch.outer(positions, inv)  # [T,R/2 | 16,32 | fp32 | 行主序]
     phase = torch.cat((angles, angles), dim=-1)  # [T,R | 16,64 | fp32 | 末维连续]
     cos, sin = phase.cos().to(x.dtype), phase.sin().to(x.dtype)  # [T,R | 16,64 | bf16 | 广播]
     for layer, kind in enumerate(cfg["layer_types"]):
         prefix = f"layers.{layer}."
         norm = rms(x, w[prefix + "input_layernorm.weight"])  # [B,T,H | 1,16,2560 | bf16 | 末维连续]
+        norm = exchange(norm, group, True)
         if kind == "linear_attention":
-            x = x + delta(norm, w, prefix + "linear_attn.")
+            projected = delta(norm, w, prefix + "linear_attn.", cache, position is not None)
         else:
-            x = x + full_attention(norm, w, prefix + "self_attn.", cos, sin)
+            projected = full_attention(norm, w, prefix + "self_attn.", cos, sin, cache, position)
+        x = x + exchange(projected, group, False, switch)
         norm = rms(x, w[prefix + "post_attention_layernorm.weight"])  # [B,T,H | 1,16,2560 | bf16 | 末维连续]
-        gate = F.silu(F.linear(norm, w[prefix + "mlp.gate_proj.weight"]))  # [B,T,I | 1,16,9216 | bf16 | 末维连续]
-        up = F.linear(norm, w[prefix + "mlp.up_proj.weight"])  # [B,T,I | 1,16,9216 | bf16 | 末维连续]
-        x = x + F.linear(gate * up, w[prefix + "mlp.down_proj.weight"])  # [B,T,H | 1,16,2560 | bf16 | 末维连续]
+        norm = exchange(norm, group, True)
+        if plan is None:
+            gate = F.silu(F.linear(norm, w[prefix + "mlp.gate_proj.weight"]))  # [B,T,I | 64,1,2304 | bf16 | TP4列分片]
+            up = F.linear(norm, w[prefix + "mlp.up_proj.weight"])  # [B,T,I | 64,1,2304 | bf16 | TP4列分片]
+            down = F.linear(gate * up, w[prefix + "mlp.down_proj.weight"])  # [B,T,H | 64,1,2560 | bf16 | 部分和]
+        else:
+            down = mlp(norm, prefix, plan)
+        x = x + exchange(down, group, False, switch)
     return rms(x, w["norm.weight"])
 
 
