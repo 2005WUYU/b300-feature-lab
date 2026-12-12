@@ -1,0 +1,10 @@
+2 72
+
+error[CONTAINER_STRUCTURE_CHANGED]: `args` has a different structure at the end of this `if` than at the start. A value carried through a `if` must keep the same shape (same fields and the same number of parts) on every pass.
+  --> 01_kernels_cute_ptx/moe_clc.py:34
+   |
+32 |     if cl.const_expr(indexed):
+33 |         expert, bx = entry % 64, entry // 64 + lane
+34 |     if wid == 5:
+   |     ^
+  suggestion: Give `args` the same structure on every branch and every pass of the `if`.

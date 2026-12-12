@@ -1,0 +1,31 @@
+{
+  "version": "Version 2025.4.0.0 (build 36690805) (public-release)",
+  "command": [
+    "ncu",
+    "--cache-control",
+    "none",
+    "--clock-control",
+    "none",
+    "--nvtx",
+    "--profile-from-start",
+    "off",
+    "--target-processes",
+    "application-only",
+    "--devices",
+    "0",
+    "--metrics",
+    "gpu__time_duration.sum,sm__cycles_elapsed.avg.per_second,sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed,sm__ops_path_tensor_op_utcomma_src_fp4_dst_fp32_sparsity_off.sum,sm__inst_executed_pipe_tensor_subpipe_hmma_op_utchmma_utcqmma_utcomma_scope_1cta.sum,sm__inst_executed_pipe_tensor_subpipe_hmma_op_utchmma_utcqmma_utcomma_scope_2cta.sum,sm__warps_active.avg.pct_of_peak_sustained_active,smsp__issue_active.avg.pct_of_peak_sustained_active,smsp__warp_issue_stalled_barrier_per_warp_active.pct,smsp__warp_issue_stalled_long_scoreboard_per_warp_active.pct,smsp__warp_issue_stalled_short_scoreboard_per_warp_active.pct,smsp__warp_issue_stalled_wait_per_warp_active.pct,dram__throughput.avg.pct_of_peak_sustained_elapsed,dram__bytes_read.sum,dram__bytes_write.sum,lts__throughput.avg.pct_of_peak_sustained_elapsed,lts__t_sector_hit_rate.pct,lts__t_sectors.sum,launch__waves_per_multiprocessor,launch__registers_per_thread,launch__shared_mem_per_block_dynamic,launch__block_size,launch__grid_size,sm__inst_executed_pipe_tma.sum,sm__mem_tensor_writes_op_utccp.sum,sm__ops_path_tensor_op_utcomma_src_fp4_dst_fp32.avg.pct_of_peak_sustained_elapsed,lts__t_sectors_op_read.sum,lts__t_sectors_op_write.sum,sm__throughput.avg.pct_of_peak_sustained_elapsed,smsp__warp_issue_stalled_membar_per_warp_active.pct,smsp__warp_issue_stalled_no_instruction_per_warp_active.pct,smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct,smsp__warp_issue_stalled_drain_per_warp_active.pct,launch__cluster_size",
+    "--export",
+    ".lab/runs/profile-moe-tail-ydujm9cr/kernels",
+    "python3",
+    "03_countdown_ablation/profile_moe_tail.py",
+    "--routes",
+    ".lab/runs/moe-routes-wmc3ciq1",
+    "--shards",
+    "2",
+    "--ncu",
+    "ncu",
+    "--child",
+    ".lab/runs/profile-moe-tail-ydujm9cr"
+  ]
+}

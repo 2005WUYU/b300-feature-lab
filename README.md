@@ -213,3 +213,7 @@ run=03_countdown_ablation/run_local.sh
 ## 九、35B真实路由与Blackwell簇启动控制
 
 [35B第0层记录与复跑入口](03_countdown_ablation/profiling/2026-12-12-moe/README.md)从9024个真实提示词恢复72192次专家分派，单卡分别测量四个EP4分片的分组down投影。对照普通网格、固定跨步、硬件CLC及原生BF16和NVFP4。分片2的双CTA确实接手734个任务，耗时仍接近固定跨步。包含描述符预取的反例、原生缩放形状失败与复测、逐任务检查及5轮原版报告的位置。[实验索引](03_countdown_ablation/profiling/README.md)按硬件、代码和训推范围列出证据。
+
+## 十、35B专家下投影的访存与调度
+
+[混合分块、索引提前读取与两轮Nsight实测](03_countdown_ablation/profiling/2026-12-12-moe-tail/README.md)沿用第0层的72192次专家分派。按专家拆出双CTA主体和单CTA尾块可省16000行填充。四个分片各自最快的实现都是固定跨步单CTA，同时提前读取下一行块的索引和当前增益，比同轮原生NVFP4分组下投影少用16.61%至26.29%的时间。只计单卡已路由、已打包的分组计算。

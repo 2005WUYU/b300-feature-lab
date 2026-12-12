@@ -1,0 +1,52 @@
+{
+  "utc": "2026-12-12T16:05:57.690938+00:00",
+  "gpu": "NVIDIA B300 SXM6 AC",
+  "sms": 148,
+  "model": "Qwen/Qwen3.5-35B-A3B-Base",
+  "torch": "2.13.0+cu130",
+  "cuda": "13.0",
+  "cutlass": "4.6.2",
+  "driver": "590.44.01",
+  "repeats": 64,
+  "step": 96,
+  "shards": [
+    2,
+    0,
+    1,
+    3
+  ],
+  "controls": {
+    "[]": {
+      "pairs": 0,
+      "tails": 0
+    },
+    "[1, 128]": {
+      "pairs": 0,
+      "tails": 2
+    },
+    "[129, 256]": {
+      "pairs": 2,
+      "tails": 0
+    },
+    "[0, 127, 128, 129, 255, 256, 257]": {
+      "pairs": 4,
+      "tails": 3
+    },
+    "跨专家配对": "已拒绝",
+    "重复行块": "已拒绝",
+    "缺少行块": "已拒绝",
+    "越界行块": "已拒绝"
+  },
+  "sources": {
+    "profile_moe_tail.py": "7448e595a242a9cce867e8a015ad80251bfebe6ddf80c19243939870c97ae325",
+    "moe_tail.py": "a059b10de87b805dccf5d8eafbcfd8f34e9748ad3328ea8e30042c6606ae6d83",
+    "profile_moe.py": "05aabefd0ef77f06b2f554f4a71aca296d4c1f03fb33c22cee8c988f1c495e1e",
+    "moe_reference.py": "40feedd390e652a483663f4621936b75df9209c843eabbb1e6e0e439ed883054",
+    "profile_gemm.py": "b570fad082576be23c812a4def1e395fe95f1761258de80d80e47b248ab7f0e2",
+    "compare_gemm.py": "136b4a6022cd05c52922db847a8ac7d89f8be4077a31f0c8619478c394b6f7b0",
+    "moe_clc.py": "b82833b059b0ac53b32773eb9d5150405e02e6802b10081742e51cedae60fcc2",
+    "blackwell_gemm.py": "98f7c180615ea37487dea6cb0a318768c0e5d65495cb01d1fdc15b6b207c812e"
+  },
+  "commit": "2422e326ad050b8e199f9857bf29c954e9cf24f5",
+  "dirty": true
+}

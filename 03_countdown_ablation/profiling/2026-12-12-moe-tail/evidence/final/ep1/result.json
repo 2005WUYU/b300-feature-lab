@@ -1,0 +1,712 @@
+{
+  "time": {
+    "bf16": {
+      "median_us": 47.80950024724007,
+      "p90_us": 47.98249900341034,
+      "tflops": 693.3263125651168,
+      "flop_per_sm_cycle": 2305.4317160736223
+    },
+    "native-pad128": {
+      "median_us": 49.25750009715557,
+      "p90_us": 49.45199936628342,
+      "tflops": 672.9449210093824,
+      "flop_per_sm_cycle": 2237.660010804767
+    },
+    "native-pad256": {
+      "median_us": 50.89700035750866,
+      "p90_us": 51.10650137066841,
+      "tflops": 651.2679387619323,
+      "flop_per_sm_cycle": 2165.5802390200456
+    },
+    "cta1-stride": {
+      "median_us": 46.63825035095215,
+      "p90_us": 46.71499878168106,
+      "tflops": 710.7381658309416,
+      "flop_per_sm_cycle": 2363.3291851688577
+    },
+    "cta2-stride": {
+      "median_us": 49.063000828027725,
+      "p90_us": 49.106501042842865,
+      "tflops": 675.6126603056068,
+      "flop_per_sm_cycle": 2246.530712337754
+    },
+    "mix-stride": {
+      "median_us": 44.96699944138527,
+      "p90_us": 45.105498284101486,
+      "tflops": 737.1535775965674,
+      "flop_per_sm_cycle": 2451.1650670241256
+    },
+    "cta1-clc": {
+      "median_us": 46.50050029158592,
+      "p90_us": 46.571001410484314,
+      "tflops": 712.8436103728957,
+      "flop_per_sm_cycle": 2370.3301579222166
+    },
+    "cta2-clc": {
+      "median_us": 48.83524961769581,
+      "p90_us": 48.908498138189316,
+      "tflops": 678.7634909516,
+      "flop_per_sm_cycle": 2257.0077774247184
+    },
+    "mix-clc": {
+      "median_us": 44.994499534368515,
+      "p90_us": 45.12149840593338,
+      "tflops": 736.703038260946,
+      "flop_per_sm_cycle": 2449.6669446323217
+    },
+    "cta1-stride-2x": {
+      "median_us": 46.8905009329319,
+      "p90_us": 46.96099832653999,
+      "tflops": 706.9147023916726,
+      "flop_per_sm_cycle": 2350.615497950603
+    },
+    "mix-stride-2x": {
+      "median_us": 45.549750328063965,
+      "p90_us": 45.64649984240532,
+      "tflops": 727.7226389444602,
+      "flop_per_sm_cycle": 2419.805540222854
+    },
+    "cta1-gain": {
+      "median_us": 45.535750687122345,
+      "p90_us": 45.63000053167343,
+      "tflops": 727.9463720661629,
+      "flop_per_sm_cycle": 2420.5494921331765
+    },
+    "cta1-index": {
+      "median_us": 38.86375017464161,
+      "p90_us": 39.00400176644325,
+      "tflops": 852.917805488278,
+      "flop_per_sm_cycle": 2836.101449405053
+    },
+    "cta1-both": {
+      "median_us": 37.419501692056656,
+      "p90_us": 37.63749822974205,
+      "tflops": 885.8371440856603,
+      "flop_per_sm_cycle": 2945.564029865597
+    },
+    "cta2-gain": {
+      "median_us": 47.96900041401386,
+      "p90_us": 48.05450141429901,
+      "tflops": 691.020955740327,
+      "flop_per_sm_cycle": 2297.765999881381
+    },
+    "cta2-index": {
+      "median_us": 47.703251242637634,
+      "p90_us": 47.77650162577629,
+      "tflops": 694.8705517659216,
+      "flop_per_sm_cycle": 2310.5665825372475
+    },
+    "cta2-both": {
+      "median_us": 46.559249982237816,
+      "p90_us": 46.64649814367294,
+      "tflops": 711.9441254883977,
+      "flop_per_sm_cycle": 2367.339212759356
+    },
+    "mix-gain": {
+      "median_us": 43.75774972140789,
+      "p90_us": 43.85349899530411,
+      "tflops": 757.5248892605414,
+      "flop_per_sm_cycle": 2518.9032548831583
+    },
+    "mix-index": {
+      "median_us": 43.38250122964382,
+      "p90_us": 43.48450154066086,
+      "tflops": 764.0773024251038,
+      "flop_per_sm_cycle": 2540.691179057724
+    },
+    "mix-both": {
+      "median_us": 42.335499078035355,
+      "p90_us": 42.4405001103878,
+      "tflops": 782.9737509625284,
+      "flop_per_sm_cycle": 2603.525188080337
+    }
+  },
+  "mean_mhz": 2032.0,
+  "rounds": 40,
+  "mean_watts": 690.0178541666667,
+  "origin": {
+    "route": "fa98fe99ae35242defcde9bcdeddcadd3acb55eec137aee4a70387ef503193a9",
+    "weights": {
+      "gate_up_proj": "77cb9f09a93da522021bde8a6b4e81f9be56eae995fcea55e603283039fe5edd",
+      "down_proj": "1890e2dc146386cb52d7704a38b172d1186bb34c90a504c69b58348b9586fc5e"
+    },
+    "counts": [
+      64,
+      128,
+      0,
+      391,
+      128,
+      148,
+      320,
+      64,
+      64,
+      256,
+      64,
+      128,
+      576,
+      0,
+      0,
+      1344,
+      225,
+      512,
+      64,
+      157,
+      6,
+      64,
+      64,
+      0,
+      128,
+      384,
+      579,
+      384,
+      320,
+      1,
+      16,
+      0,
+      193,
+      576,
+      17,
+      0,
+      941,
+      512,
+      0,
+      64,
+      832,
+      640,
+      64,
+      141,
+      706,
+      479,
+      409,
+      0,
+      704,
+      576,
+      576,
+      512,
+      80,
+      128,
+      128,
+      249,
+      0,
+      0,
+      64,
+      316,
+      320,
+      0,
+      0,
+      0
+    ],
+    "rank": 1
+  },
+  "checks": {
+    "native-pad128": {
+      "padded": 18560,
+      "relative_l2": 0.0016551235457882285,
+      "tasks": "-",
+      "launches": "-",
+      "extra": "-"
+    },
+    "native-pad256": {
+      "padded": 23040,
+      "relative_l2": 0.0016551235457882285,
+      "tasks": "-",
+      "launches": "-",
+      "extra": "-"
+    },
+    "cta1-stride": {
+      "parts": [
+        {
+          "tasks": 2320,
+          "launches": 148,
+          "extra": 2172,
+          "max_tasks": 16,
+          "relative_l2": 0.0016551235457882285,
+          "part": "cta1",
+          "sass": {
+            "UTCOMMA.BLOCK16": 6,
+            "UTMALDG.2D": 4,
+            "UTMALDG.3D": 2,
+            "UTCCP.T.S": 18,
+            "UGETNEXTWORKID": 0,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 18560
+        }
+      ],
+      "padded": 18560,
+      "relative_l2": 0.0016551235457882285
+    },
+    "cta2-stride": {
+      "parts": [
+        {
+          "tasks": 720,
+          "launches": 74,
+          "extra": 646,
+          "max_tasks": 10,
+          "relative_l2": 0.0016551235457882285,
+          "part": "cta2",
+          "sass": {
+            "UTCOMMA.2CTA.BLOCK16": 6,
+            "UTMALDG.2D.2CTA": 4,
+            "UTMALDG.3D.2CTA": 2,
+            "UTCCP.T.S.2CTA": 27,
+            "UGETNEXTWORKID": 0,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 23040
+        }
+      ],
+      "padded": 23040,
+      "relative_l2": 0.0016551235457882285
+    },
+    "mix-stride": {
+      "parts": [
+        {
+          "tasks": 440,
+          "launches": 74,
+          "extra": 366,
+          "max_tasks": 6,
+          "relative_l2": 0.0016551235457882285,
+          "part": "main",
+          "sass": {
+            "UTCOMMA.2CTA.BLOCK16": 6,
+            "UTMALDG.2D.2CTA": 4,
+            "UTMALDG.3D.2CTA": 2,
+            "UTCCP.T.S.2CTA": 27,
+            "UGETNEXTWORKID": 0,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 14080
+        },
+        {
+          "tasks": 560,
+          "launches": 148,
+          "extra": 412,
+          "max_tasks": 4,
+          "relative_l2": 0.0016551235457882285,
+          "part": "tail",
+          "sass": {
+            "UTCOMMA.BLOCK16": 6,
+            "UTMALDG.2D": 4,
+            "UTMALDG.3D": 2,
+            "UTCCP.T.S": 18,
+            "UGETNEXTWORKID": 0,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 4480
+        }
+      ],
+      "padded": 18560,
+      "relative_l2": 0.0016551235457882285
+    },
+    "cta1-clc": {
+      "parts": [
+        {
+          "tasks": 2320,
+          "launches": 148,
+          "extra": 2172,
+          "max_tasks": 16,
+          "relative_l2": 0.0016551235457882285,
+          "part": "cta1",
+          "sass": {
+            "UTCOMMA.BLOCK16": 6,
+            "UTMALDG.2D": 4,
+            "UTMALDG.3D": 2,
+            "UTCCP.T.S": 18,
+            "UGETNEXTWORKID": 1,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 18560
+        }
+      ],
+      "padded": 18560,
+      "relative_l2": 0.0016551235457882285
+    },
+    "cta2-clc": {
+      "parts": [
+        {
+          "tasks": 720,
+          "launches": 74,
+          "extra": 646,
+          "max_tasks": 10,
+          "relative_l2": 0.0016551235457882285,
+          "part": "cta2",
+          "sass": {
+            "UTCOMMA.2CTA.BLOCK16": 6,
+            "UTMALDG.2D.2CTA": 4,
+            "UTMALDG.3D.2CTA": 2,
+            "UTCCP.T.S.2CTA": 27,
+            "UGETNEXTWORKID": 1,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 23040
+        }
+      ],
+      "padded": 23040,
+      "relative_l2": 0.0016551235457882285
+    },
+    "mix-clc": {
+      "parts": [
+        {
+          "tasks": 440,
+          "launches": 74,
+          "extra": 366,
+          "max_tasks": 6,
+          "relative_l2": 0.0016551235457882285,
+          "part": "main",
+          "sass": {
+            "UTCOMMA.2CTA.BLOCK16": 6,
+            "UTMALDG.2D.2CTA": 4,
+            "UTMALDG.3D.2CTA": 2,
+            "UTCCP.T.S.2CTA": 27,
+            "UGETNEXTWORKID": 1,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 14080
+        },
+        {
+          "tasks": 560,
+          "launches": 148,
+          "extra": 412,
+          "max_tasks": 4,
+          "relative_l2": 0.0016551235457882285,
+          "part": "tail",
+          "sass": {
+            "UTCOMMA.BLOCK16": 6,
+            "UTMALDG.2D": 4,
+            "UTMALDG.3D": 2,
+            "UTCCP.T.S": 18,
+            "UGETNEXTWORKID": 1,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 4480
+        }
+      ],
+      "padded": 18560,
+      "relative_l2": 0.0016551235457882285
+    },
+    "cta1-stride-2x": {
+      "parts": [
+        {
+          "tasks": 2320,
+          "launches": 296,
+          "extra": 2024,
+          "max_tasks": 8,
+          "relative_l2": 0.0016551235457882285,
+          "part": "cta1",
+          "sass": {
+            "UTCOMMA.BLOCK16": 6,
+            "UTMALDG.2D": 4,
+            "UTMALDG.3D": 2,
+            "UTCCP.T.S": 18,
+            "UGETNEXTWORKID": 0,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 18560
+        }
+      ],
+      "padded": 18560,
+      "relative_l2": 0.0016551235457882285
+    },
+    "mix-stride-2x": {
+      "parts": [
+        {
+          "tasks": 440,
+          "launches": 74,
+          "extra": 366,
+          "max_tasks": 6,
+          "relative_l2": 0.0016551235457882285,
+          "part": "main",
+          "sass": {
+            "UTCOMMA.2CTA.BLOCK16": 6,
+            "UTMALDG.2D.2CTA": 4,
+            "UTMALDG.3D.2CTA": 2,
+            "UTCCP.T.S.2CTA": 27,
+            "UGETNEXTWORKID": 0,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 14080
+        },
+        {
+          "tasks": 560,
+          "launches": 296,
+          "extra": 264,
+          "max_tasks": 2,
+          "relative_l2": 0.0016551235457882285,
+          "part": "tail",
+          "sass": {
+            "UTCOMMA.BLOCK16": 6,
+            "UTMALDG.2D": 4,
+            "UTMALDG.3D": 2,
+            "UTCCP.T.S": 18,
+            "UGETNEXTWORKID": 0,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 4480
+        }
+      ],
+      "padded": 18560,
+      "relative_l2": 0.0016551235457882285
+    },
+    "cta1-gain": {
+      "parts": [
+        {
+          "tasks": 2320,
+          "launches": 148,
+          "extra": 2172,
+          "max_tasks": 16,
+          "relative_l2": 0.0016551235457882285,
+          "part": "cta1",
+          "sass": {
+            "UTCOMMA.BLOCK16": 6,
+            "UTMALDG.2D": 4,
+            "UTMALDG.3D": 2,
+            "UTCCP.T.S": 18,
+            "UGETNEXTWORKID": 0,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 18560
+        }
+      ],
+      "padded": 18560,
+      "relative_l2": 0.0016551235457882285
+    },
+    "cta1-index": {
+      "parts": [
+        {
+          "tasks": 2320,
+          "launches": 148,
+          "extra": 2172,
+          "max_tasks": 16,
+          "relative_l2": 0.0016551235457882285,
+          "part": "cta1",
+          "sass": {
+            "UTCOMMA.BLOCK16": 6,
+            "UTMALDG.2D": 4,
+            "UTMALDG.3D": 2,
+            "UTCCP.T.S": 18,
+            "UGETNEXTWORKID": 0,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 18560
+        }
+      ],
+      "padded": 18560,
+      "relative_l2": 0.0016551235457882285
+    },
+    "cta1-both": {
+      "parts": [
+        {
+          "tasks": 2320,
+          "launches": 148,
+          "extra": 2172,
+          "max_tasks": 16,
+          "relative_l2": 0.0016551235457882285,
+          "part": "cta1",
+          "sass": {
+            "UTCOMMA.BLOCK16": 6,
+            "UTMALDG.2D": 4,
+            "UTMALDG.3D": 2,
+            "UTCCP.T.S": 18,
+            "UGETNEXTWORKID": 0,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 18560
+        }
+      ],
+      "padded": 18560,
+      "relative_l2": 0.0016551235457882285
+    },
+    "cta2-gain": {
+      "parts": [
+        {
+          "tasks": 720,
+          "launches": 74,
+          "extra": 646,
+          "max_tasks": 10,
+          "relative_l2": 0.0016551235457882285,
+          "part": "cta2",
+          "sass": {
+            "UTCOMMA.2CTA.BLOCK16": 6,
+            "UTMALDG.2D.2CTA": 4,
+            "UTMALDG.3D.2CTA": 2,
+            "UTCCP.T.S.2CTA": 27,
+            "UGETNEXTWORKID": 0,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 23040
+        }
+      ],
+      "padded": 23040,
+      "relative_l2": 0.0016551235457882285
+    },
+    "cta2-index": {
+      "parts": [
+        {
+          "tasks": 720,
+          "launches": 74,
+          "extra": 646,
+          "max_tasks": 10,
+          "relative_l2": 0.0016551235457882285,
+          "part": "cta2",
+          "sass": {
+            "UTCOMMA.2CTA.BLOCK16": 6,
+            "UTMALDG.2D.2CTA": 4,
+            "UTMALDG.3D.2CTA": 2,
+            "UTCCP.T.S.2CTA": 27,
+            "UGETNEXTWORKID": 0,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 23040
+        }
+      ],
+      "padded": 23040,
+      "relative_l2": 0.0016551235457882285
+    },
+    "cta2-both": {
+      "parts": [
+        {
+          "tasks": 720,
+          "launches": 74,
+          "extra": 646,
+          "max_tasks": 10,
+          "relative_l2": 0.0016551235457882285,
+          "part": "cta2",
+          "sass": {
+            "UTCOMMA.2CTA.BLOCK16": 6,
+            "UTMALDG.2D.2CTA": 4,
+            "UTMALDG.3D.2CTA": 2,
+            "UTCCP.T.S.2CTA": 27,
+            "UGETNEXTWORKID": 0,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 23040
+        }
+      ],
+      "padded": 23040,
+      "relative_l2": 0.0016551235457882285
+    },
+    "mix-gain": {
+      "parts": [
+        {
+          "tasks": 440,
+          "launches": 74,
+          "extra": 366,
+          "max_tasks": 6,
+          "relative_l2": 0.0016551235457882285,
+          "part": "main",
+          "sass": {
+            "UTCOMMA.2CTA.BLOCK16": 6,
+            "UTMALDG.2D.2CTA": 4,
+            "UTMALDG.3D.2CTA": 2,
+            "UTCCP.T.S.2CTA": 27,
+            "UGETNEXTWORKID": 0,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 14080
+        },
+        {
+          "tasks": 560,
+          "launches": 148,
+          "extra": 412,
+          "max_tasks": 4,
+          "relative_l2": 0.0016551235457882285,
+          "part": "tail",
+          "sass": {
+            "UTCOMMA.BLOCK16": 6,
+            "UTMALDG.2D": 4,
+            "UTMALDG.3D": 2,
+            "UTCCP.T.S": 18,
+            "UGETNEXTWORKID": 0,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 4480
+        }
+      ],
+      "padded": 18560,
+      "relative_l2": 0.0016551235457882285
+    },
+    "mix-index": {
+      "parts": [
+        {
+          "tasks": 440,
+          "launches": 74,
+          "extra": 366,
+          "max_tasks": 6,
+          "relative_l2": 0.0016551235457882285,
+          "part": "main",
+          "sass": {
+            "UTCOMMA.2CTA.BLOCK16": 6,
+            "UTMALDG.2D.2CTA": 4,
+            "UTMALDG.3D.2CTA": 2,
+            "UTCCP.T.S.2CTA": 27,
+            "UGETNEXTWORKID": 0,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 14080
+        },
+        {
+          "tasks": 560,
+          "launches": 148,
+          "extra": 412,
+          "max_tasks": 4,
+          "relative_l2": 0.0016551235457882285,
+          "part": "tail",
+          "sass": {
+            "UTCOMMA.BLOCK16": 6,
+            "UTMALDG.2D": 4,
+            "UTMALDG.3D": 2,
+            "UTCCP.T.S": 18,
+            "UGETNEXTWORKID": 0,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 4480
+        }
+      ],
+      "padded": 18560,
+      "relative_l2": 0.0016551235457882285
+    },
+    "mix-both": {
+      "parts": [
+        {
+          "tasks": 440,
+          "launches": 74,
+          "extra": 366,
+          "max_tasks": 6,
+          "relative_l2": 0.0016551235457882285,
+          "part": "main",
+          "sass": {
+            "UTCOMMA.2CTA.BLOCK16": 6,
+            "UTMALDG.2D.2CTA": 4,
+            "UTMALDG.3D.2CTA": 2,
+            "UTCCP.T.S.2CTA": 27,
+            "UGETNEXTWORKID": 0,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 14080
+        },
+        {
+          "tasks": 560,
+          "launches": 148,
+          "extra": 412,
+          "max_tasks": 4,
+          "relative_l2": 0.0016551235457882285,
+          "part": "tail",
+          "sass": {
+            "UTCOMMA.BLOCK16": 6,
+            "UTMALDG.2D": 4,
+            "UTMALDG.3D": 2,
+            "UTCCP.T.S": 18,
+            "UGETNEXTWORKID": 0,
+            "UTMACCTL.PF": 4
+          },
+          "rows": 4480
+        }
+      ],
+      "padded": 18560,
+      "relative_l2": 0.0016551235457882285
+    }
+  },
+  "native_bf16_error": 0.0,
+  "layouts_bitwise_equal": true
+}

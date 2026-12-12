@@ -8,6 +8,7 @@
 |怎样把块刻度、权重与激活送入Tensor Core|Blackwell的TMA、双CTA、UTCCP与TMEM，CUTLASS流水线和CuTe布局|[行分组与缓存](2026-12-12-nvfp4/README.md)以及[关掉TMA描述符预取的对照](2026-12-12-moe/evidence/prefetch-off/record.md)|各个开销对全部模型的独立贡献|
 |减少发射是否改善4B解码|CUDA C++向量读取、Warp归约与网格屏障，CuTe的TMEM回写|[从布局失败到单层和八卡复测](2026-12-12-decode/README.md)含BF16及原生NVFP4，四核版在单层慢于六核版|免补行的白盒投影、完整原生引擎上限|
 |专家分布不均时怎样分工|Blackwell CLC、双CTA多播、CuTe的异步取消与mbarrier|[35B真实路由、所有者和计数器](2026-12-12-moe/README.md)，固定跨步在部分分片快于CLC|跨卡专家通信、共享专家和完整35B训推|
+|分组下投影中哪些等待可以隐藏|TMA间接索引、双CTA物理簇号、Warp等待和TMEM回写|[尾块与提前读取对照](2026-12-12-moe-tail/README.md)，单CTA提前读取比双CTA主体加单CTA尾块更快|冷缓存、其它层或其它路由分布|
 |跨卡归约与模型更新耗时多少|内联PTX的multimem、NVSwitch、CUDA IPC和CUDA图地址复用|[四训四采的逐步记录](2026-12-12-4b/README.md)，多播路径含缓冲复制与屏障，IPC另做逐字节核对|通信与计算重叠、单链路上限|
 |低精度采样怎样影响训练|NVFP4采样MLP与BF16训练重算、概率漂移和优化器更新|[4B逐批轨迹摘要](2026-12-12-decode/steps.csv)及[训练前后题目准确率](2026-12-12-decode/README.md)|全链路NVFP4训练、长期收敛和多种子稳定性|
 

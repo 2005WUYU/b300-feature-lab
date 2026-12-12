@@ -18,8 +18,8 @@ from blackwell_gemm import dot, scale_copy, store, transfer
 
 @cute.jit
 def compute(mma: cute.TiledMma, args: tuple, shared: tuple, pipes: tuple, acc: cute.Tensor, c: cute.Tensor,
-            gains: cute.Tensor, expert: cl.Int32, bx: cl.Int32, by: cl.Int32, pair: cl.Constexpr,
-            step: cl.Constexpr) -> None:
+            gains: cute.Tensor, entry: cl.Int32, row: cl.Int32, by: cl.Int32, lane: cl.Int32,
+            pair: cl.Constexpr, step: cl.Constexpr, indexed: cl.Constexpr, early: cl.Constexpr) -> None:
     """背景：单专家输出2048列，双CTA为8个列块，单CTA为16个。
     前因：A和C使用整张路由表行号，B和SFB要额外平移至专家起点。
     过程：传入本轮流水线状态的副本，完成2次数据传输和1次缩放表传输后等待释放。
@@ -28,9 +28,19 @@ def compute(mma: cute.TiledMma, args: tuple, shared: tuple, pipes: tuple, acc: c
     wid = cute.arch.make_warp_uniform(cute.arch.warp_idx())
     pab, cab, psf, csf, pac, cac = pipes
     a, b, sa, sb = shared
+    expert, bx = entry, row * pair + lane
+    if cl.const_expr(indexed):
+        expert, bx = entry % 64, entry // 64 + lane
     if wid == 5:
-        transfer(args, shared, pab, psf, 2, pair, bx, by + expert * (16 // pair))
-    if wid == 4 and bx % pair == 0:
+        if cl.const_expr(indexed and pair == 2):
+            # 压紧后双CTA可始于奇数行块。B按物理簇内编号分半，抵消公共搬运函数中按行号取余的偏移。
+            ta, (tb, gb), tx, tw = args
+            gb = cute.domain_offset(((lane - bx % pair) * ROWS, 0), gb)  # [N,K/2 | 131072,256 | uint8 | TMA坐标]
+            src = (ta, (tb, gb), tx, tw)
+        else:
+            src = args
+        transfer(src, shared, pab, psf, 2, pair, bx, by + expert * (16 // pair))
+    if wid == 4 and lane == 0:
         sx = scale_copy(mma, sa, acc.iterator + ROWS * pair, 1, False)
         swt = scale_copy(mma, sb, acc.iterator + ROWS * pair + SF_COLS, pair, True)
         empty = pac.acquire_and_advance()
@@ -39,8 +49,13 @@ def compute(mma: cute.TiledMma, args: tuple, shared: tuple, pipes: tuple, acc: c
         empty.commit()
         pac.tail()
     if wid < 4:
+        if cl.const_expr(early):
+            # 本任务的专家编号已经确定，先发全局读取，避免在TMEM完成后才等增益。
+            gain = cute.make_rmem_tensor(1, cl.Float32)  # [G | 1 | fp32 | 单线程寄存器]
+            gain[0] = gains[expert]
+        else:
+            gain = cute.make_tensor(gains.iterator + expert, cute.make_layout(1))  # [G | 1 | fp32 | 每专家独立]
         done = cac.wait_and_advance()
-        gain = cute.make_tensor(gains.iterator + expert, cute.make_layout(1))  # [G | 1 | fp32 | 每专家独立]
         store(acc, c, (gain,), pair, bx, by)
         done.release()
     pl.sync(barrier_id=2)
@@ -93,10 +108,10 @@ def advance(bar: cute.Pointer, reply: cute.Pointer, work: cl.Int32, phase: cl.In
 @cute.kernel
 def grouped(mma: cute.TiledMma, args: tuple, c: cute.Tensor, gains: cute.Tensor, table: cute.Tensor,
             owners: cute.Tensor, step: cl.Constexpr, pair: cl.Constexpr, policy: cl.Constexpr,
-            stride: cl.Constexpr, trace: cl.Constexpr, prefetch: cl.Constexpr) -> None:
+            stride: cl.Constexpr, trace: cl.Constexpr, prefetch: cl.Constexpr, indexed: cl.Constexpr, early: cl.Constexpr, ahead: cl.Constexpr) -> None:
     """背景：单个二维网格可线性化为行块数乘以16或8个列块。
-    前因：CLC返回被取消簇的首个CTA坐标，两CTA必须共同处理同一任务。
-    过程：簇首异步请求下一任务，本轮结束后等待16字节回复，失败则退出。
+    前因：只有跨步模式能提前确定下一索引，末轮预取折回表内但不消费。
+    过程：跨步可在本轮计算前预取下一条。CLC由簇首异步请求任务，等16字节回复，失败则退出。
     后果：工作窃取只改变块归属，输出、专家号与路由表都按原始任务寻址。
     【执行线程范围】Warp5发TMA，Warp4的簇首发MMA，Warp0至3回写，线程0管理取消。
     【片上物理坐标】共享内存保存独立的16字节CLC响应和8字节屏障，TMEM占256或512列。
@@ -105,8 +120,7 @@ def grouped(mma: cute.TiledMma, args: tuple, c: cute.Tensor, gains: cute.Tensor,
     wid = cute.arch.make_warp_uniform(cute.arch.warp_idx())
     tx, _, _ = cute.arch.thread_idx()
     block, _, _ = cute.arch.block_idx()
-    lane = block % pair
-    work = block // pair
+    lane, work = block % pair, block // pair
     cols = 16 // pair
     if cl.const_expr(prefetch):
         if wid == 5:
@@ -148,6 +162,8 @@ def grouped(mma: cute.TiledMma, args: tuple, c: cute.Tensor, gains: cute.Tensor,
     fmt = mma.make_fragment_C(mma.partition_shape_C((ROWS * pair, ROWS * pair)))
     acc = cute.make_tensor(base, fmt.layout)  # [M,N | 128,256 | fp32 | TMEM]
     phase = cl.Int32(0)
+    if cl.const_expr(ahead):
+        queued = table[work // cols]
     while work >= 0:
         if cl.const_expr(policy == "clc"):
             if tx == 0:
@@ -155,12 +171,17 @@ def grouped(mma: cute.TiledMma, args: tuple, c: cute.Tensor, gains: cute.Tensor,
                 if lane == 0:
                     cute.arch.issue_clc_query(bar, reply, multicast=pair == 2)
         bx, by = work // cols, work % cols
+        if cl.const_expr(ahead):
+            entry = queued
+            queued = table[((work + stride) // cols) % table.shape[0]]
+        else:
+            entry = table[bx]
         if cl.const_expr(trace):
             if tx == 0 and lane == 0:
                 cute.arch.atomic_add(owners.iterator + work, cl.Int32(1), sem="relaxed", scope="gpu")
                 owners[work + table.shape[0] * cols] = block // pair
         pipes = (pab.clone(), cab.clone(), psf.clone(), csf.clone(), pac.clone(), cac.clone())
-        compute(mma, args, (a, b, sa, sb), pipes, acc, c, gains, table[bx], bx * pair + lane, by, pair, step)
+        compute(mma, args, (a, b, sa, sb), pipes, acc, c, gains, entry, bx, by, lane, pair, step, indexed, early)
         work, phase = advance(bar, reply, work, phase, table.shape[0] * cols, stride, policy, pair)
         pab, cab, psf, csf, pac, cac = advance_pipes(pab, cab, psf, csf, pac, cac)
     tm.relinquish_alloc_permit()
@@ -170,18 +191,24 @@ def grouped(mma: cute.TiledMma, args: tuple, c: cute.Tensor, gains: cute.Tensor,
 @cute.jit
 def project(a: cute.Tensor, b: cute.Tensor, sx: cute.Tensor, sw: cute.Tensor, c: cute.Tensor, gain: cute.Tensor,
             table: cute.Tensor, owners: cute.Tensor, stream: cuda.CUstream, step: cl.Constexpr,
-            pair: cl.Constexpr, policy: cl.Constexpr, resident: cl.Constexpr, trace: cl.Constexpr, prefetch: cl.Constexpr) -> None:
+            pair: cl.Constexpr, policy: cl.Constexpr, resident: cl.Constexpr, trace: cl.Constexpr,
+            prefetch: cl.Constexpr, indexed: cl.Constexpr = False, early: cl.Constexpr = False, ahead: cl.Constexpr = False) -> None:
     """背景：EP4分片的64个专家共用一个A和一个叠放的B，内积固定为512。
     前因：启动数必须与整行块的二维任务总数一致，簇不允许跨专家边界。
     过程：将M与列块展平成簇编号，预先建立四份TMA描述符，按调度方式选择网格。
-    后果：分组下投影只需一次发射，缩放表仍按128行交错。
+    后果：每张表一次发射，混合布局两张表共享相同的输入、输出与交错缩放。
     """
     assert step in (64, 96) and pair in (1, 2) and policy in ("grid", "stride", "clc"), "不支持的步长、分块或调度"
     assert a.shape[1] == b.shape[1] == 256 and b.shape[0] == 2048 * 64, "每片64个专家，K为512"
     assert c.shape == (a.shape[0], 2048) and cute.size(gain) == 64, "专家输出或增益数量错误"
-    assert a.shape[0] == table.shape[0] * ROWS * pair, "行块必须与专家表对应"
+    if cl.const_expr(indexed):
+        # 主机先校验行块覆盖，再编码为起始行块号×64+分片内专家号，表可只含主体或尾部。
+        assert a.shape[0] % ROWS == 0 and a.shape[0] >= table.shape[0] * ROWS * pair, "索引表超过激活范围"
+    else:
+        assert a.shape[0] == table.shape[0] * ROWS * pair, "行块必须与专家表对应"
     assert sx.shape == (a.shape[0] * 32,) and sw.shape == (b.shape[0] * 32,), "缩放字节数不符"
     assert table.element_type == owners.element_type == cl.Int32, "任务表与审计缓冲区均为32位整数"
+    assert not ahead or policy == "stride", "只能提前读取固定跨步的下一任务"
     k = 512
     group = tc.CtaGroup.TWO if pair == 2 else tc.CtaGroup.ONE
     size = ROWS * pair
@@ -206,5 +233,5 @@ def project(a: cute.Tensor, b: cute.Tensor, sx: cute.Tensor, sw: cute.Tensor, c:
     total = table.shape[0] * (16 // pair)
     stride = min(total, resident) if policy == "stride" else total
     assert owners.shape[0] == 2 * total and stride > 0, "每个任务需要执行计数与所有者两个位置"
-    grouped(mma, args, c, gain, table, owners, step, pair, policy, stride, trace, prefetch).launch(
+    grouped(mma, args, c, gain, table, owners, step, pair, policy, stride, trace, prefetch, indexed, early, ahead).launch(
         grid=(stride * pair, 1, 1), block=(THREADS, 1, 1), cluster=(pair, 1, 1), stream=stream)
