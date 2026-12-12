@@ -17,7 +17,7 @@ from ablation import AblationConfig, DENSE, model_ladder
 from b300_fp4_train import Packed, build_pair, native, paired
 from b300_mlp import Plan, create, product
 
-MODES = {"sampler": "v5", "rn": "v5", "block": "v6", "sr": "v7"}
+MODES = {"sampler": "v5", "rn": "v5", "block": "v6", "sr": "v7", "rht": "v8"}
 PARTS = {"mlp": ("gate_proj", "up_proj", "down_proj"),
          "linear_attn": ("in_proj_qkv", "in_proj_z", "out_proj"),
          "self_attn": ("q_proj", "k_proj", "v_proj", "o_proj")}
@@ -33,6 +33,7 @@ class Projections:
     backend: str
     counts: Counter
     pow2: bool = False
+    seed: int = 2026
     comparison: list | None = None
     reuse: bool = False
     refresh: torch.cuda.CUDAGraph | None = None
@@ -48,7 +49,8 @@ def create_projections(mode: str, backend: str, training: bool, pow2: bool = Fal
     assert not training or mode != "sampler", "仅采样组的训练仍使用BF16"
     cfg = model_ladder(DENSE)[MODES[mode]]
     engine = create(96, True)
-    lib, ops = build_pair(engine.directory)
+    # 仅寄存器变换分支启用双路FP32及归一化折叠，其他投影仍走各自的原始特化。
+    lib, ops = build_pair(engine.directory, wide=True, fold=True)
     (engine.directory / "packing.json").write_text(json.dumps(ops, indent=2))
     return Projections(engine, cfg, lib, training, backend, Counter(), pow2)
 
@@ -133,7 +135,12 @@ class TrainLinear(torch.autograd.Function):
         assert plan.training and x.dtype == w.dtype == torch.bfloat16, "需训练计划与BF16激活"
         rows = x.size(0)
         padded = F.pad(x, (0, 0, 0, -rows % 256))
-        a, at = paired(padded, "activation", plan.cfg, plan.lib, pow2=plan.pow2)
+        # 每批每卡200个投影。按前向编号生成密钥，跳步也占用自己的编号。
+        # 只保存一个整数，不保存整张符号表，也不消耗采样或梯度随机数流。
+        ctx.key = None
+        if plan.cfg.use_wgrad_hadamard_16x16:
+            ctx.key = (plan.seed + plan.counts["y"] * 0x85ebca6b) & 0xffffffff
+        a, at = paired(padded, "activation", plan.cfg, plan.lib, pow2=plan.pow2, key=ctx.key)
         b, bt = paired(w, "weight", plan.cfg, plan.lib)
         ctx.save_for_backward(*at, *bt)
         ctx.plan = plan
@@ -151,7 +158,9 @@ class TrainLinear(torch.autograd.Function):
         at, bt = ctx.saved_tensors[:3], ctx.saved_tensors[3:]
         rows = dy.size(0)
         padded = F.pad(dy.contiguous(), (0, 0, 0, -rows % 256))
-        grad, transposed = paired(padded, "gradient", plan.cfg, plan.lib, philox=True)
+        grad, transposed = paired(padded, "gradient", plan.cfg, plan.lib, philox=True, key=ctx.key)
+        if ctx.key is not None:
+            plan.counts["rht"] += 1
         dx = multiply(grad, bt, plan, 2)[:rows]
         dw = multiply(transposed, at, plan, 2)
         plan.counts["dx"] += 1

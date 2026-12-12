@@ -1,0 +1,140 @@
+{
+  "prefill_mode": "shared",
+  "batch_repack": false,
+  "setup_by_width_ms": {
+    "144": 5165.556640625,
+    "145": 240.7518310546875,
+    "141": 239.63954162597656,
+    "140": 249.705078125,
+    "139": 247.9176025390625,
+    "143": 231.05015563964844,
+    "142": 231.29220581054688,
+    "146": 249.9755096435547
+  },
+  "requested_updates": 300,
+  "eval_every": 100,
+  "batch_limit": 1024,
+  "utc": "2026-12-12T21:54:10.042594+00:00",
+  "seed": 2026,
+  "model": "Qwen/Qwen3.5-4B-Base",
+  "steps": 371,
+  "updates": 300,
+  "shard_bytes": 2103142528,
+  "peak_bytes": [
+    47018451456,
+    47018451456,
+    47018451456,
+    47018451456,
+    10867688448,
+    10867688448,
+    10867688448,
+    10867688448
+  ],
+  "learning_rate": 2e-07,
+  "projections": "rn",
+  "backend": "cute",
+  "tis": false,
+  "trace_batch": 0,
+  "pow2_activation": false,
+  "reuse_pack": true,
+  "multimem": false,
+  "mlp_step": 0,
+  "fused_pack": false,
+  "decode_pack": "plain",
+  "join_gate_up": false,
+  "inline_gain": false,
+  "mean_after_first": {
+    "prefill_ms": 15.843373342462488,
+    "decode_ms": 340.6602629790435,
+    "rollout_ms": 356.60135529280916,
+    "judge_ms": 5.709470267332083,
+    "train_ms": 367.37935610644115,
+    "refresh_ms": 4.660199093003128,
+    "verify_ms": 5.593908457337199,
+    "repack_ms": 2.7450173803781337,
+    "total_ms": 742.6893065973009
+  },
+  "evaluation": {
+    "before": {
+      "version": 0,
+      "total": 1024,
+      "correct": 183,
+      "novel": 917,
+      "novel_correct": 142
+    },
+    "update-100": {
+      "version": 100,
+      "total": 1024,
+      "correct": 277,
+      "novel": 917,
+      "novel_correct": 221
+    },
+    "update-200": {
+      "version": 200,
+      "total": 1024,
+      "correct": 327,
+      "novel": 917,
+      "novel_correct": 268
+    },
+    "after": {
+      "version": 300,
+      "total": 1024,
+      "correct": 329,
+      "novel": 917,
+      "novel_correct": 265
+    }
+  },
+  "max_drift": 27.846332550048828,
+  "completed": true,
+  "commit": "8dbffe52889b8b0d0f7f77a15435db7625597dec",
+  "dirty": false,
+  "model_revision": "1001bb4d826a52d1f399e183466143f4da7b741b",
+  "task_revision": "408f70d177020686d34a56bba5952feb45aaaee4",
+  "projection_counts": [
+    {
+      "y": 74200,
+      "dx": 60000,
+      "dw": 60000
+    },
+    {
+      "y": 74200,
+      "dx": 60000,
+      "dw": 60000
+    },
+    {
+      "y": 74200,
+      "dx": 60000,
+      "dw": 60000
+    },
+    {
+      "y": 74200,
+      "dx": 60000,
+      "dw": 60000
+    },
+    {
+      "refresh": 372,
+      "verified": 2
+    },
+    {
+      "refresh": 372,
+      "verified": 2
+    },
+    {
+      "refresh": 372,
+      "verified": 2
+    },
+    {
+      "refresh": 372,
+      "verified": 2
+    }
+  ],
+  "gpu": "NVIDIA B300 SXM6 AC",
+  "torch": "2.13.0+cu130",
+  "cuda": "13.0",
+  "width": 64,
+  "generated": 32,
+  "equations": false,
+  "ipc_verified": true,
+  "sources_sha256": "58c95f0b7434650ddc986ae966a46275c7238e35a64d9ce0706237ec04c3d5f3",
+  "batches_sha256": "63e13c84ae780c0b48cc315887bb51df4a43cc3558f4c01aeefb500eee59d95f"
+}

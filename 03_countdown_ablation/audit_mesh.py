@@ -90,7 +90,7 @@ def devices(run: Path, csv_path: Path, steady: bool = False) -> list[dict]:
     后果：整窗包含阶段之间的开销，不应与各段相加。
     """
     info, rows = read(run)
-    assert info["model"] == MOE, "需要35B训练数据"
+    assert info["model"] in (DENSE, MOE), "需要4B或35B的八卡训练数据"
     groups = {i: [] for i in range(8)}
     with csv_path.open() as f:
         for r in csv.DictReader(f):

@@ -154,6 +154,7 @@ if __name__ == "__main__":
                 plan.reuse = args.reuse_pack
             elif args.projections != "sampler":
                 trainer = create_projections(args.projections, args.backend, True, args.pow2_activation)
+                trainer.seed = args.seed
         if not training and args.mlp_step:
             plan = create(args.mlp_step, args.fused_pack, args.decode_pack, args.join_gate_up, args.inline_gain, args.batch_repack)
         local = trainer if training else plan

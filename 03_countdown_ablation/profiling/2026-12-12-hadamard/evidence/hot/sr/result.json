@@ -1,0 +1,184 @@
+{
+  "time": {
+    "lt130101_default": {
+      "median_us": 25.395500473678112,
+      "p90_us": 25.44200047850609,
+      "tflops": 5113.333047899276,
+      "flop_per_sm_cycle": 17391.44139650542
+    },
+    "lt131100_default": {
+      "median_us": 28.510999865829945,
+      "p90_us": 28.705500066280365,
+      "tflops": 4554.5807741253675,
+      "flop_per_sm_cycle": 15491.016109618355
+    },
+    "lt131100_tuned": {
+      "median_us": 23.12575001269579,
+      "p90_us": 23.50750006735325,
+      "tflops": 5615.197421433278,
+      "flop_per_sm_cycle": 19098.379857104286
+    },
+    "k64_cta1": {
+      "median_us": 38.788000121712685,
+      "p90_us": 39.56050053238869,
+      "tflops": 3347.8305515243514,
+      "flop_per_sm_cycle": 11386.623616505154
+    },
+    "k96_cta1": {
+      "median_us": 34.85025092959404,
+      "p90_us": 35.46350076794624,
+      "tflops": 3726.103783365575,
+      "flop_per_sm_cycle": 12673.20453775692
+    },
+    "k64_cta2": {
+      "median_us": 33.84224884212017,
+      "p90_us": 34.59849953651428,
+      "tflops": 3837.0869632747704,
+      "flop_per_sm_cycle": 13050.679943975874
+    },
+    "k96_cta2": {
+      "median_us": 29.320750385522842,
+      "p90_us": 29.970500618219376,
+      "tflops": 4428.7970168770435,
+      "flop_per_sm_cycle": 15063.201057806857
+    }
+  },
+  "mean_mhz": 1986.5833333333333,
+  "rounds": 40,
+  "mean_watts": 556.2275,
+  "checks": {
+    "lt130101_default": {
+      "relative_l2": 0.0016569915460422635,
+      "edge_max": 0.0018670884892344475
+    },
+    "lt131100_default": {
+      "relative_l2": 0.0016569915460422635,
+      "edge_max": 0.0018670884892344475
+    },
+    "lt131100_tuned": {
+      "relative_l2": 0.0016569915460422635,
+      "edge_max": 0.0018670884892344475
+    },
+    "k64_cta1": {
+      "relative_l2": 0.0016569915460422635,
+      "edge_max": 0.0018670884892344475
+    },
+    "k96_cta1": {
+      "relative_l2": 0.0016569915460422635,
+      "edge_max": 0.0018670884892344475
+    },
+    "k64_cta2": {
+      "relative_l2": 0.0016569915460422635,
+      "edge_max": 0.0018670884892344475
+    },
+    "k96_cta2": {
+      "relative_l2": 0.0016569915460422635,
+      "edge_max": 0.0018670884892344475
+    }
+  },
+  "searches": {
+    "lt130101": {
+      "recommended": 3,
+      "unique": 214,
+      "selected": {
+        "index": 0,
+        "config": {
+          "id": 66,
+          "tile": 20,
+          "split_k": 1,
+          "reduction": 0,
+          "swizzle": 0,
+          "custom": 3,
+          "stages": 37,
+          "inner": 0,
+          "cluster": 9,
+          "workspace": 0
+        },
+        "screen_us": 25.167999789118767,
+        "finalist_us": 25.340000167489052
+      },
+      "first": {
+        "index": 0,
+        "config": {
+          "id": 66,
+          "tile": 20,
+          "split_k": 1,
+          "reduction": 0,
+          "swizzle": 0,
+          "custom": 3,
+          "stages": 37,
+          "inner": 0,
+          "cluster": 9,
+          "workspace": 0
+        },
+        "screen_us": 25.167999789118767,
+        "finalist_us": 25.340000167489052
+      },
+      "rejected": 0
+    },
+    "lt131100": {
+      "recommended": 8,
+      "unique": 436,
+      "selected": {
+        "index": 136,
+        "config": {
+          "id": 66,
+          "tile": 20,
+          "split_k": 1,
+          "reduction": 0,
+          "swizzle": 0,
+          "custom": 3,
+          "stages": 38,
+          "inner": 0,
+          "cluster": 9,
+          "workspace": 0
+        },
+        "screen_us": 23.3559999614954,
+        "finalist_us": 23.51399976760149
+      },
+      "first": {
+        "index": 0,
+        "config": {
+          "id": 66,
+          "tile": 24,
+          "split_k": 1,
+          "reduction": 0,
+          "swizzle": 0,
+          "custom": 0,
+          "stages": 37,
+          "inner": 0,
+          "cluster": 8,
+          "workspace": 0
+        },
+        "screen_us": 28.411999344825745
+      },
+      "rejected": 0
+    }
+  },
+  "sass": {
+    "k64_cta1": {
+      "UTCOMMA.4X": 172,
+      "UTMALDG.2D": 86,
+      "UTMALDG.3D": 30,
+      "UTCCP.T.S": 344
+    },
+    "k96_cta1": {
+      "UTCOMMA.BLOCK16": 115,
+      "UTMALDG.2D": 86,
+      "UTMALDG.3D": 30,
+      "UTCCP.T.S": 346
+    },
+    "k64_cta2": {
+      "UTCOMMA.2CTA.4X": 172,
+      "UTMALDG.2D.2CTA": 86,
+      "UTMALDG.3D.2CTA": 30,
+      "UTCCP.T.S.2CTA": 516
+    },
+    "k96_cta2": {
+      "UTCOMMA.2CTA.BLOCK16": 115,
+      "UTMALDG.2D.2CTA": 86,
+      "UTMALDG.3D.2CTA": 30,
+      "UTCCP.T.S.2CTA": 519
+    }
+  }
+}

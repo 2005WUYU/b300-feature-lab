@@ -21,10 +21,10 @@ Pair = tuple[Packed, Packed]
 ROLES = {"x": "activation", "w": "weight", "dy": "gradient"}
 
 
-def build_pair(folder: Path, xor: bool = False) -> tuple[ct.CDLL, dict]:
+def build_pair(folder: Path, xor: bool = False, wide: bool = False, fold: bool = False) -> tuple[ct.CDLL, dict]:
     """背景：随机舍入的PTX要求架构特化目标。
     前因：仅指定-arch=sm_103a还可能让汇编器处理通用sm_103目标。
-    过程：单独生成sm_103a机器码，保存编译日志，核对四种特化的随机指令和向量加载。
+    过程：单独生成sm_103a机器码，保存编译日志，核对八种特化的随机指令和向量加载。
     后果：只有随机梯度分支每线程执行16条双元素随机转换。
     """
     check_storage(folder, 1 << 24)
@@ -34,6 +34,10 @@ def build_pair(folder: Path, xor: bool = False) -> tuple[ct.CDLL, dict]:
            "-Xptxas=-v", "-O3", str(source), "-o", str(binary)]
     if xor:
         cmd.append("-DTRAIN_XOR")
+    if wide:
+        cmd.append("-DTRAIN_F32X2")
+    if fold:
+        cmd.append("-DTRAIN_FOLD")
     with (folder / "ptxas.log").open("x") as log:
         subprocess.run(cmd, stderr=log, check=True)
     asm = subprocess.check_output(["cuobjdump", "--dump-sass", str(binary)], text=True)
@@ -45,10 +49,14 @@ def build_pair(folder: Path, xor: bool = False) -> tuple[ct.CDLL, dict]:
         rs = code.count("PACK_AB_MERGE_C.RS")
         assert rs == (16 if "train_pairILb0ELb1E" in name else 0), "随机舍入指令未隔离"
         assert "LDG.E.ENL2.256" in code, "未发射256位输入加载"
-        stats[name] = dict(rs=rs, ldg256=code.count("LDG.E.ENL2.256"))
-    assert len(stats) == 5, "需包含归约和四种打包内核"
+        shuffle = code.count("SHFL.BFLY")
+        assert shuffle == (64 if "ELi1EE" in name else 0), "洗牌应只出现在16列四级Warp交换特化"
+        add2 = code.count("FADD2 ")
+        assert add2 == (24 if wide and "ELi2EE" in name else 0), "双路加减应覆盖后三层蝶形变换"
+        stats[name] = dict(rs=rs, ldg256=code.count("LDG.E.ENL2.256"), shuffle=shuffle, add2=add2)
+    assert len(stats) == 9, "需包含归约和八种打包内核"
     lib = ct.CDLL(str(binary))
-    lib.launch_train.argtypes = [ct.c_void_p] * 8 + [ct.c_int] * 5 + [ct.c_void_p]
+    lib.launch_train.argtypes = [ct.c_void_p] * 8 + [ct.c_int] * 6 + [ct.c_uint, ct.c_void_p, ct.c_void_p]
     lib.launch_train.restype = ct.c_int
     return lib, stats
 
@@ -70,7 +78,7 @@ def reference(x: torch.Tensor, role: str, cfg: AblationConfig, lib: ct.CDLL) -> 
 
 
 def paired(x: torch.Tensor, role: str, cfg: AblationConfig, lib: ct.CDLL, philox: bool = False,
-           pow2: bool = False) -> Pair:
+           pow2: bool = False, key: int | None = None, shuffle: bool = False) -> Pair:
     """背景：训练需要两种不同的K连续视图和同一个张量增益。
     前因：梯度两方向复用相同随机字会引入不必要的相关性。
     过程：按角色独立选取2D权重或随机梯度，选择原始随机字表或单密钥Philox子序列。
@@ -96,12 +104,21 @@ def paired(x: torch.Tensor, role: str, cfg: AblationConfig, lib: ct.CDLL, philox
     elif stochastic:
         bits = torch.randint(-(2**31), 2**31, (m*k//4,), dtype=torch.int32, device=x.device)
         bits_t = torch.randint_like(bits, -(2**31), 2**31)
+    # 采样不产生权重梯度，故同一配置在采样时不传密钥。反传必须与训练前向使用同一密钥。
+    assert key is None or cfg.use_wgrad_hadamard_16x16 and role != "weight", "正交变换只能作用于dW的两个输入"
+    if role == "gradient" and cfg.use_wgrad_hadamard_16x16:
+        assert key is not None and counter, "变换后的梯度必须使用前向密钥与独立Philox舍入"
+    assert not shuffle or key is not None, "只有打开正交变换才可选洗牌实现"
+    rotate = 0 if key is None else 1 if shuffle else 2
+    assert key is None or 0 <= key < 2**32, "符号密钥必须为32位无符号整数"
+    gt = torch.empty_like(gain) if rotate else gain
     status = lib.launch_train(x.data_ptr(), gain.data_ptr(), None if bits is None else bits.data_ptr(),
                               None if bits_t is None else bits_t.data_ptr(), a.data_ptr(), sa.data_ptr(),
-                              b.data_ptr(), sb.data_ptr(), m, k, square, counter, pow2, torch.cuda.current_stream().cuda_stream)
+                              b.data_ptr(), sb.data_ptr(), m, k, square, counter, pow2, rotate, key or 0,
+                              gt.data_ptr() if rotate else None, torch.cuda.current_stream().cuda_stream)
     if status:
         raise RuntimeError(f"训练双向打包发射失败，CUDA错误码{status}")
-    return (a, sa, gain), (b, sb, gain)
+    return (a, sa, gain), (b, sb, gt)
 
 
 def products(pack: dict[str, Pair]) -> dict[str, tuple[Packed, Packed]]:

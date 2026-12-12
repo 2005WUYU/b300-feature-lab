@@ -267,3 +267,11 @@ Qwen3.5-35B-A3B-Base 的 40 层在八张 B300 上按 4+4 运行，使用 BF16、
 八卡 3.5 短测中，沿用上轮融合和直接 IPC，28 个配对更新批的整步中位数从 783.13 降到 717.43 毫秒，稳态 GPU 能耗降低 4.3%。`--parallel-shared` 可单独开启。`--decode-reduce multicast` 仅供本机实验，跨映射的原子性仍需验证，默认保留 NCCL。
 
 新路径在 3.5 上用 350 批完成 300 次实际更新。第 0、100、200、300 次更新的 Countdown 正确数分别为 217、359、382、391，总计 1,024 题。排除训练等价题后，最终为 325/917。仅测单种子 BF16 短答。
+
+## 十九、B300 的 NVFP4 权重梯度与 4B 训推
+
+[离线交互报告](03_countdown_ablation/profiling/2026-12-12-hadamard/report.html)　·　[原生调优、反例、计数器与复跑](03_countdown_ablation/profiling/2026-12-12-hadamard/README.md)　·　[免 GPU 复核](03_countdown_ablation/verify_hadamard_evidence.py)
+
+16×16 随机 Hadamard 只作用于权重梯度的两个输入。转置后复用寄存器，用 PTX 双路 FP32 加减并合并归一化，两轮打包相对 Warp 洗牌缩短 34.3% 和 33.6%。固定输入重复量化 32 次，平均梯度的相对误差从 7.67% 降到 3.19%。变换后单独执行 dW 乘法，CuTe K96 双 CTA 为 30.19 微秒，调优后的 cuBLASLt 为 24.44 微秒。
+
+八张 B300 上五组各跑 300 次更新。Countdown 的 1024 题中，一维刻度、二维刻度、再加随机舍入、再加正交变换、再加 TIS 依次答对 329、340、344、331、335 题。单种子、32 词元短答，未达到 75% 目标。正交变换未提高本轮最终得分，保留可选开关 `--projections rht`。

@@ -1,0 +1,22 @@
+{
+  "trainer": {
+    "scope_ns": 736062324,
+    "count": 173,
+    "sum_ns": 441354713,
+    "longest_ns": 403988063,
+    "symbol": "ncclDevKernel_AllReduce_Sum_f32_RING_LL",
+    "offset_ns": 322310775,
+    "same_count": 44,
+    "same_median_ns": 12176.0
+  },
+  "sampler": {
+    "scope_ns": 364099393,
+    "count": 2114,
+    "sum_ns": 38596463,
+    "longest_ns": 49792,
+    "symbol": "ncclDevKernel_AllReduce_Sum_bf16_RING_LL",
+    "offset_ns": 495909,
+    "same_count": 2080,
+    "same_median_ns": 17408.0
+  }
+}

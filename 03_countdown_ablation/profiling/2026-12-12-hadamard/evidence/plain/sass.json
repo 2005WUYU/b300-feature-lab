@@ -1,0 +1,110 @@
+{
+  "_Z10train_pairILb0ELb0ELb0ELi0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_Pfj": {
+    "registers": 57,
+    "spill": 0,
+    "LDG.E.ENL2.256": 1,
+    "SHFL.BFLY": 0,
+    "FADD": 0,
+    "FADD2": 0,
+    "FMUL": 35,
+    "FSEL": 2,
+    "F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C.RS": 0,
+    "non_nop": 459
+  },
+  "_Z10train_pairILb1ELb0ELb0ELi0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_Pfj": {
+    "registers": 56,
+    "spill": 0,
+    "LDG.E.ENL2.256": 1,
+    "SHFL.BFLY": 0,
+    "FADD": 0,
+    "FADD2": 0,
+    "FMUL": 35,
+    "FSEL": 2,
+    "F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C.RS": 0,
+    "non_nop": 484
+  },
+  "_Z10train_pairILb0ELb1ELb0ELi0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_Pfj": {
+    "registers": 65,
+    "spill": 0,
+    "LDG.E.ENL2.256": 1,
+    "SHFL.BFLY": 0,
+    "FADD": 0,
+    "FADD2": 0,
+    "FMUL": 35,
+    "FSEL": 2,
+    "F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C.RS": 16,
+    "non_nop": 449
+  },
+  "_Z10train_pairILb0ELb1ELb1ELi0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_Pfj": {
+    "registers": 63,
+    "spill": 0,
+    "LDG.E.ENL2.256": 1,
+    "SHFL.BFLY": 0,
+    "FADD": 0,
+    "FADD2": 0,
+    "FMUL": 35,
+    "FSEL": 2,
+    "F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C.RS": 16,
+    "non_nop": 537
+  },
+  "_Z10train_pairILb0ELb0ELb0ELi2EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_Pfj": {
+    "registers": 54,
+    "spill": 0,
+    "LDG.E.ENL2.256": 1,
+    "SHFL.BFLY": 0,
+    "FADD": 64,
+    "FADD2": 0,
+    "FMUL": 53,
+    "FSEL": 18,
+    "F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C.RS": 0,
+    "non_nop": 581
+  },
+  "_Z10train_pairILb0ELb1ELb1ELi2EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_Pfj": {
+    "registers": 61,
+    "spill": 0,
+    "LDG.E.ENL2.256": 1,
+    "SHFL.BFLY": 0,
+    "FADD": 64,
+    "FADD2": 0,
+    "FMUL": 53,
+    "FSEL": 18,
+    "F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C.RS": 16,
+    "non_nop": 657
+  },
+  "_Z10train_pairILb0ELb0ELb0ELi1EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_Pfj": {
+    "registers": 54,
+    "spill": 0,
+    "LDG.E.ENL2.256": 1,
+    "SHFL.BFLY": 64,
+    "FADD": 64,
+    "FADD2": 0,
+    "FMUL": 53,
+    "FSEL": 82,
+    "F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C.RS": 0,
+    "non_nop": 704
+  },
+  "_Z10train_pairILb0ELb1ELb1ELi1EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_Pfj": {
+    "registers": 62,
+    "spill": 0,
+    "LDG.E.ENL2.256": 1,
+    "SHFL.BFLY": 64,
+    "FADD": 64,
+    "FADD2": 0,
+    "FMUL": 53,
+    "FSEL": 82,
+    "F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C.RS": 16,
+    "non_nop": 785
+  },
+  "_Z10train_gainPK14ulonglong4_32aiPfi": {
+    "registers": 22,
+    "spill": 0,
+    "LDG.E.ENL2.256": 1,
+    "SHFL.BFLY": 0,
+    "FADD": 0,
+    "FADD2": 0,
+    "FMUL": 1,
+    "FSEL": 0,
+    "F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C.RS": 0,
+    "non_nop": 79
+  }
+}

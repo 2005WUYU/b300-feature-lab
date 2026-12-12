@@ -109,6 +109,8 @@ def summarize(folder: Path, rows: list[dict], args: argparse.Namespace, size: in
             assert hits == {"refresh": 1 + len(train), "verified": 2}, "采样权重刷新次数不符"
         elif rank < 4 and args.projections not in ("off", "sampler"):
             assert hits.get("y") == 200 * len(train), "训练前向投影数不符"
+            expected = 200 * info["updates"] if args.projections == "rht" else 0
+            assert hits.get("rht", 0) == expected, "权重梯度正交变换次数不符"
             assert hits.get("dx", 0) == hits.get("dw", 0) == 200 * info["updates"], "训练反向投影数不符"
         else:
             assert not hits, "BF16组不应执行FP4训练或采样"

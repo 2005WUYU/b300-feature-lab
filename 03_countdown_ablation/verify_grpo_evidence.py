@@ -17,7 +17,7 @@ GROUPS = ("base", "sr", "native", "reuse")
 STAGES = ("rollout", "judge", "train", "refresh", "verify", "repack")
 
 
-def verify_rows(tag: str, rows: list[dict], info: dict) -> set[int]:
+def warmed_rows(rows: list[dict], info: dict, outside: bool) -> set[int]:
     """背景：采样版本必须与上一次实际更新号一致，连续同分不能计为新更新。
     前因：新长度会录图，新训练矩阵形状可能首次编译，均需显式标注。
     过程：重算版本、奖励与整步时长，排除首次按宽度准备和首次更新的补齐形状。
@@ -32,7 +32,7 @@ def verify_rows(tag: str, rows: list[dict], info: dict) -> set[int]:
         counts = [int(row[k]) for k in ("zero", "legal_wrong", "correct")]
         assert sum(counts) == 64 and math.isclose(64 * float(row["reward"]), counts[1] * 0.1 + counts[2]), "奖励不符"
         assert 0 < int(row["active"]) <= 2048, "有效词数量错误"
-        if tag != "bf":
+        if outside:
             assert 0 <= int(row["outside"]) <= int(row["active"]), "越界词数量错误"
         total = sum(float(row[k + "_ms"]) for k in STAGES)
         assert abs(total - float(row["total_ms"])) < 0.001, "整步时延拆分不符"
@@ -44,6 +44,17 @@ def verify_rows(tag: str, rows: list[dict], info: dict) -> set[int]:
             warmed.add(padded)
         assert int(row["optimizer_step"]) == version, "更新次数不符"
     assert info["steps"] == len(rows) and info["updates"] == version, "停止位置错误"
+    return usable
+
+
+def verify_rows(tag: str, rows: list[dict], info: dict) -> set[int]:
+    """背景：最早的学习率反例缺少截断区间统计。
+    前因：后续同形状实验沿用逐批判定，量化路径和预算各有约束。
+    过程：先取已预热的更新批号，再按本轮组别核对后台与终止条件。
+    后果：原始四组与失败样本保留各自的数据要求。
+    """
+    usable = warmed_rows(rows, info, tag != "bf")
+    version = info["updates"]
     if tag == "bf":
         assert not info["completed"] and (len(rows), version) == (512, 258), "首轮未完成样例丢失"
     else:
@@ -60,13 +71,13 @@ def verify_rows(tag: str, rows: list[dict], info: dict) -> set[int]:
     return usable
 
 
-def scores(tag: str, info: dict) -> dict:
+def scores(tag: str, info: dict, root: Path = ROOT) -> dict:
     """背景：测试窗口按实际更新触发，标准集与排除等价题后的集合分母固定。
     前因：同一个问题可能在某一评测点由对变错。
     过程：校验相对初始版本的双向变化与每次计数，交叉检查运行日志的摘要。
     后果：只展示真实存在的检查点，未跑到的终值不插值。
     """
-    with (ROOT / tag / "eval.csv").open() as file:
+    with (root / tag / "eval.csv").open() as file:
         results = list(csv.DictReader(file))
     report = {}
     for subset, size in (("all", 1024), ("novel", 917)):

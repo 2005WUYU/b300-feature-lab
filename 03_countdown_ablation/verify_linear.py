@@ -6,6 +6,7 @@
 """
 
 import argparse
+from collections import Counter
 from dataclasses import replace
 import json
 import os
@@ -29,7 +30,7 @@ def run(x: torch.Tensor, w: torch.Tensor, dy: torch.Tensor, plan: Projections, s
     后果：三路输出可与独立打包和原生scaled_mm直接比较。
     """
     torch.manual_seed(seed)
-    y = TrainLinear.apply(x, w, plan)
+    y = TrainLinear.apply(x, w, replace(plan, counts=Counter()))
     dx, dw = torch.autograd.grad(y, (x, w), dy)
     return dict(y=y.detach(), dx=dx, dw=dw)
 
@@ -45,9 +46,18 @@ def check(x: torch.Tensor, w: torch.Tensor, dy: torch.Tensor, plan: Projections)
     other = run(x, w, dy, plan, 2027)
     torch.manual_seed(2026)
     extra = -x.size(0) % 256
-    pack = {"x": paired(F.pad(x.detach(), (0, 0, 0, extra)), "activation", plan.cfg, plan.lib),
+    key = plan.seed if plan.cfg.use_wgrad_hadamard_16x16 else None
+    pack = {"x": paired(F.pad(x.detach(), (0, 0, 0, extra)), "activation", plan.cfg, plan.lib, key=key),
             "w": paired(w.detach(), "weight", plan.cfg, plan.lib),
-            "dy": paired(F.pad(dy, (0, 0, 0, extra)), "gradient", plan.cfg, plan.lib, True)}
+            "dy": paired(F.pad(dy, (0, 0, 0, extra)), "gradient", plan.cfg, plan.lib, True, key=key)}
+    if key is not None:
+        original = replace(plan, cfg=model_ladder(DENSE)["v7"])
+        base = run(x, w, dy, original, 2026)
+        assert torch.equal(white["y"], base["y"]) and torch.equal(white["dx"], base["dx"]), "变换误改前向或输入梯度"
+        assert not torch.equal(white["dw"], base["dw"]), "权重梯度未执行变换"
+        changed = run(x, w, dy, replace(plan, seed=2027), 2026)
+        assert all(torch.equal(white[t], changed[t]) for t in ("y", "dx")), "符号种子改变了原向路径"
+        assert not torch.equal(white["dw"], changed["dw"]), "符号种子没有进入dW"
     if plan.cfg.use_weight_2d_16x16_scale:
         assert torch.equal(decode(pack["w"][0]).T, decode(pack["w"][1])), "2D量化转置不一致"
     report = {}
@@ -156,11 +166,11 @@ if __name__ == "__main__":
         covered.add((n, k))
         x = torch.randn((257, k), device="cuda", dtype=torch.bfloat16, requires_grad=True)
         dy = torch.randn((257, n), device="cuda", dtype=torch.bfloat16)
-        for mode in ("rn", "block", "sr"):
+        for mode in ("rn", "block", "sr", "rht"):
             plan.cfg = model_ladder(DENSE)[MODES[mode]]
             stats = check(x, w[name].detach().requires_grad_(), dy, plan)
             results[f"{name}-{mode}"] = stats
         print(name, n, k, flush=True)
-    assert len(covered) == 6 and len(results) == 18, "缺少真实投影形状"
+    assert len(covered) == 6 and len(results) == 24, "缺少真实投影形状"
     check_replay(w, plan)
     (folder / "checks.json").write_text(json.dumps(dict(cases=results, replay=True, scale=check_scale(plan)), indent=2, allow_nan=False))

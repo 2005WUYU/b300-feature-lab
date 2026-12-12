@@ -98,17 +98,99 @@ __device__ __forceinline__ int shared_column(int col) {
 #endif
 }
 
+// 背景：11008个词对应688组16行，每组内所有特征和两次打包必须共用16个符号。
+// 前因：若沿特征列或线程号取随机数，dY与X会乘不同的对角阵，精确乘积也会变化。
+// 过程：将本投影密钥与行组序号按无符号32位混合，低16位依次指定各词的符号。
+// 后果：符号与列宽无关，前向保留密钥供反向使用，不占用随机舍入的Philox计数。
+__device__ __forceinline__ unsigned signs(unsigned key, unsigned group) {
+    unsigned u = key + 0x9e3779b9u * (group + 1);
+    u = (u ^ (u >> 16)) * 0x7feb352du;
+    u = (u ^ (u >> 15)) * 0x846ca68bu;
+    return u ^ (u >> 16);
+}
+
+// 【执行线程范围】每16个相邻线程各取同一列的1个词，完整Warp参与四次异或交换。
+// 【片上物理坐标】组内0..15号线程的配对间隔依次为1、2、4、8，末级除以4完成归一化。
+// 【硬件同步不变量】32个线程均执行交换。先统一符号，再计算左加右与左减右，不能反转减法。
+__device__ __forceinline__ float shuffle16(float value, unsigned mask, int row) {
+    float x = (mask >> (row & 15)) & 1u ? -value : value;
+    #pragma unroll
+    for (int step = 1; step < 16; step *= 2) {
+        float peer = __shfl_xor_sync(0xffffffffu, x, step, 16);
+        x = (row & step) ? peer - x : x + peer;
+    }
+    return x * 0.25f;
+}
+
+#ifdef TRAIN_F32X2
+// 【执行线程范围】每个线程在第二至四级各执行4对双路加减，首级仍按相邻标量配对。
+// 【片上物理坐标】两个相邻词占一个64位寄存器对，低位是偶数词，高位是奇数词。
+// 【硬件同步不变量】先把两组输入移入局部寄存器，再拆出和与差，不跨线程且不改变归约顺序。
+__device__ __forceinline__ void butterfly2(float* left, float* right) {
+    asm volatile(
+        "{ .reg .b64 a, b, p, q;\n\t"
+        "mov.b64 a, {%4,%5};\n\t"
+        "mov.b64 b, {%6,%7};\n\t"
+        "add.rn.f32x2 p, a, b;\n\t"
+        "sub.rn.f32x2 q, a, b;\n\t"
+        "mov.b64 {%0,%1}, p;\n\t"
+        "mov.b64 {%2,%3}, q; }"
+        : "=f"(left[0]),  // %0为偶数词之和
+          "=f"(left[1]),  // %1为奇数词之和
+          "=f"(right[0]), // %2为偶数词之差
+          "=f"(right[1])  // %3为奇数词之差
+        : "f"(left[0]),   // %4为左半段偶数词
+          "f"(left[1]),   // %5为左半段奇数词
+          "f"(right[0]),  // %6为右半段偶数词
+          "f"(right[1])   // %7为右半段奇数词
+    );
+}
+#endif
+
+// 【执行线程范围】共享内存转置后，每个线程独占同一列的16个相邻词。
+// 【片上物理坐标】16个FP32寄存器原位执行4级共32对加减，使用与洗牌方案相同的符号。
+// 【硬件同步不变量】转置屏障已经完成，无跨线程读写。两个旧值都要先读出再覆盖。
+__device__ __forceinline__ void butterfly16(float* v, unsigned mask) {
+    #pragma unroll
+    for (int i = 0; i < 16; ++i) {
+        v[i] = mask & (1u << i) ? -v[i] : v[i];
+    }
+    #pragma unroll
+    for (int step = 1; step < 16; step *= 2) {
+        #pragma unroll
+        for (int i = 0; i < 16; ++i) {
+            if (!(i & step)) {
+#ifdef TRAIN_F32X2
+                if (step >= 2) {
+                    if (!(i & 1)) butterfly2(v + i, v + i + step);
+                    continue;
+                }
+#endif
+                float x = v[i], y = v[i + step];
+                v[i] = x + y;
+                v[i + step] = x - y;
+            }
+        }
+    }
+#ifndef TRAIN_FOLD
+    #pragma unroll
+    for (int i = 0; i < 16; ++i) v[i] *= 0.25f;
+#endif
+}
+
 // 背景：每个CTA覆盖32×64个BF16值，即8个16×16块。
 // 前因：转置后1D16沿另一条轴取峰值，只有2D块可以在两个方向共用峰值。
 // 过程：共享内存以65列存储原值，屏障后分别读出每行16值和每列16值。
 // 后果：两个方向各有128个独占写入，转置方向无需全局临时矩阵。
-template<bool square, bool stochastic, bool philox = false>
+template<bool square, bool stochastic, bool philox = false, int rotate = 0>
 __global__ void train_pair(const Vec* x, const float* gain, const uint4* noise, const uint4* noise_t,
-                           uint64_t* out, uint8_t* sf, uint64_t* out_t, uint8_t* sf_t) {
+                           uint64_t* out, uint8_t* sf, uint64_t* out_t, uint8_t* sf_t,
+                           float* gain_t = nullptr, unsigned key = 0) {
     __shared__ float tile[32][65];
     __shared__ float maxima[8][16];
     const int t = threadIdx.x;
-    const int r = t / 4, c = t % 4, row = blockIdx.y * 32 + r, group = blockIdx.x * 4 + c;
+    const int r = rotate == 1 ? t % 32 : t / 4, c = rotate == 1 ? t / 32 : t % 4;
+    const int row = blockIdx.y * 32 + r, group = blockIdx.x * 4 + c;
     const int cols = gridDim.x * 4;
     const Vec raw = x[row * cols + group];
     const uint64_t pieces[] = {raw.x, raw.y, raw.z, raw.w};
@@ -118,21 +200,39 @@ __global__ void train_pair(const Vec* x, const float* gain, const uint4* noise, 
         const uint32_t bits = (pieces[j / 4] >> ((j % 4) * 16)) & 0xffff;
         a[j] = __uint_as_float(bits << 16);
         pa = fmaxf(pa, fabsf(a[j]));
-        tile[r][shared_column(16*c+j)] = a[j];
+        float value = a[j];
+        if constexpr (rotate == 1) value = shuffle16(value, signs(key, row / 16), r);
+        tile[r][shared_column(16*c+j)] = value;
     }
     if constexpr (square) maxima[(r/16)*4+c][r%16] = pa;
     __syncthreads();
-    const int rt = t / 2, ct = t % 2;
+    // 洗牌布局改变线程与输入行的绑定。用原行列还原转置的线程编号，保证Philox子序列仍对应同一位置。
+    const int logical = rotate == 1 ? r * 4 + c : t;
+    const int rt = logical / 2, ct = logical % 2;
     #pragma unroll
     for (int j = 0; j < 16; ++j) {
         b[j] = tile[16*ct+j][shared_column(rt)];
         if constexpr (square) {
             pa = fmaxf(pa, maxima[(r/16)*4+c][j]);
             pb = fmaxf(pb, maxima[ct*4+rt/16][j]);
-        } else {
-            pb = fmaxf(pb, fabsf(b[j]));
         }
     }
+    if constexpr (rotate == 2) butterfly16(b, signs(key, blockIdx.y * 2 + ct));
+    if constexpr (!square) {
+        #pragma unroll
+        for (int j = 0; j < 16; ++j) pb = fmaxf(pb, fabsf(b[j]));
+    }
+    // 每个变换结果是16个带符号值之和除以4，故上界为原峰值的4倍。
+    // 只对转置方向采用这个上界，避免改变前向和dX，也不用额外归约。次正规刻度需另测。
+    float gt = *gain;
+    if constexpr (rotate) {
+        gt *= 4.0f;
+        if (!t && !blockIdx.x && !blockIdx.y) *gain_t = gt;
+    }
+#ifdef TRAIN_FOLD
+    // 寄存器版本省去16次除以4。把同一因子补入量化分母，外部增益仍为原来的4倍。
+    if constexpr (rotate == 2) gt *= 4.0f;
+#endif
     const int id = row * cols + group;
     const int id_t = (blockIdx.x * 64 + rt) * (gridDim.y * 2) + blockIdx.y * 2 + ct;
     uint4 seed_a = {}, seed_b = {};
@@ -148,7 +248,7 @@ __global__ void train_pair(const Vec* x, const float* gain, const uint4* noise, 
         seed_b = noise_t[id_t];
     }
     emit_train<stochastic>(a, pa, *gain, row, group, cols, seed_a, out, sf);
-    emit_train<stochastic>(b, pb, *gain, blockIdx.x * 64 + rt, blockIdx.y * 2 + ct,
+    emit_train<stochastic>(b, pb, gt, blockIdx.x * 64 + rt, blockIdx.y * 2 + ct,
                            gridDim.y * 2, seed_b, out_t, sf_t);
 }
 
@@ -158,7 +258,9 @@ __global__ void train_pair(const Vec* x, const float* gain, const uint4* noise, 
 // 后果：支持同流CUDA图重放，调用方持有缓冲区直到发射完成。
 extern "C" int launch_train(const Vec* x, float* gain, const uint4* noise, const uint4* noise_t, uint64_t* out,
                             uint8_t* sf, uint64_t* out_t, uint8_t* sf_t, int m, int k, int square, int philox,
-                            int pow2, cudaStream_t stream) {
+                            int pow2, int rotate, unsigned key, float* gain_t, cudaStream_t stream) {
+    if (rotate < 0 || rotate > 2 || bool(rotate) != bool(gain_t) || uintptr_t(gain_t) % 4 ||
+        (rotate && (square || (noise && !philox) || gain == gain_t))) return cudaErrorInvalidValue;
     if ((pow2 && (noise || square)) || !x || !gain || !out || !sf || !out_t || !sf_t || m <= 0 || m % 128 || k <= 0 || k % 128 ||
         m > 32 * 65535 || m > INT32_MAX / k || (philox ? (!noise || noise_t) : bool(noise) != bool(noise_t)) || (square && noise) ||
         uintptr_t(x) % 32 || uintptr_t(gain) % 4 || uintptr_t(noise) % 16 || uintptr_t(noise_t) % 16 ||
@@ -170,7 +272,15 @@ extern "C" int launch_train(const Vec* x, float* gain, const uint4* noise, const
     auto code = cudaGetLastError();
     if (code != cudaSuccess) return code;
     const dim3 blocks(k/64, m/32);
-    if (philox)
+    if (rotate == 1 && philox)
+        train_pair<false, true, true, 1><<<blocks, lanes, 0, stream>>>(x, gain, noise, noise_t, out, sf, out_t, sf_t, gain_t, key);
+    else if (rotate == 1)
+        train_pair<false, false, false, 1><<<blocks, lanes, 0, stream>>>(x, gain, noise, noise_t, out, sf, out_t, sf_t, gain_t, key);
+    else if (rotate == 2 && philox)
+        train_pair<false, true, true, 2><<<blocks, lanes, 0, stream>>>(x, gain, noise, noise_t, out, sf, out_t, sf_t, gain_t, key);
+    else if (rotate == 2)
+        train_pair<false, false, false, 2><<<blocks, lanes, 0, stream>>>(x, gain, noise, noise_t, out, sf, out_t, sf_t, gain_t, key);
+    else if (philox)
         train_pair<false, true, true><<<blocks, lanes, 0, stream>>>(x, gain, noise, noise_t, out, sf, out_t, sf_t);
     else if (noise)
         train_pair<false, true><<<blocks, lanes, 0, stream>>>(x, gain, noise, noise_t, out, sf, out_t, sf_t);

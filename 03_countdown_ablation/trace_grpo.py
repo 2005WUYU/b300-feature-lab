@@ -25,7 +25,7 @@ EP_KERNELS = ("select_ep8", "histogram", "place", "dispatch", "activate", "combi
 
 
 def launch(folder: Path, rank: int, backend: str, reuse: bool, direct: bool, fusion: str,
-           train_norm: bool, parallel_shared: bool, decode_reduce: str) -> None:
+           train_norm: bool, parallel_shared: bool, decode_reduce: str, rht: bool) -> None:
     """背景：常规采集每组保留一张卡的时间线。定位晚到时保留全部采样卡的时间线。
     前因：直接把启动器放进分析器将收集所有卡，重复追踪还会放大时间线。
     过程：各进程透传相同参数，仅在指定卡启用Nsight的CUDA图节点追踪。
@@ -43,7 +43,7 @@ def launch(folder: Path, rank: int, backend: str, reuse: bool, direct: bool, fus
         if direct:
             cmd.append("--direct-ipc")
     else:
-        cmd.extend(["--projections", "sr", "--backend", backend])
+        cmd.extend(["--projections", "rht" if rht else "sr", "--backend", backend])
     if reuse:
         cmd.append("--reuse-pack")
     if len(ROLES) > 2:
@@ -131,7 +131,8 @@ def analyze(folder: Path, backend: str) -> dict:
     assert step["updated"] and step["width"] in [b["width"] for b in batches[:4]], "需要有更新且已预热的第5批"
     meta = json.loads((run / "summary.json").read_text())
     reuse = meta["reuse_pack"]
-    info = dict(backend=backend, reuse_pack=reuse, directory=run.name, step=5, width=step["width"], active=step["active"],
+    info = dict(backend=backend, reuse_pack=reuse, directory=run.name, step=5, projections=meta["projections"],
+                width=step["width"], active=step["active"],
                 nsys=subprocess.check_output(["nsys", "--version"], text=True).strip(),
                 sources={p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (Path(__file__), LOOP)})
     for role in ROLES.values():
@@ -168,6 +169,10 @@ def analyze(folder: Path, backend: str) -> dict:
             expected = int(role.startswith("sampler") or not meta["mesh"]["direct_ipc"])
             assert sum(n for _, size, n in copies if size == meta["shard_bytes"]) == expected, "IPC整片复制次数不符"
         return info
+    expected = 200 if meta["projections"] == "rht" else 0
+    rotated = {k: n for k, n in train.items() if k.startswith("train_pair<") and k.endswith("(int)2>")}
+    assert len(rotated) == 2 * bool(expected) and all(n == expected for n in rotated.values()), "训练变换次数不符"
+    assert not any(k.endswith("(int)2>") and k.startswith("train_pair<") for k in sample), "采样不应旋转激活"
     assert train["train_gain"] == 600 and sample["train_gain"] == 32 * (128 if reuse else 200), "训练或生成打包数不符"
     assert info["sampler"]["repack"]["counts"]["train_gain"] == 200, "同步后未刷新200个权重"
     if backend == "cute":
@@ -186,6 +191,7 @@ def analyze(folder: Path, backend: str) -> dict:
 if __name__ == "__main__":
     cli = argparse.ArgumentParser()
     cli.add_argument("--backend", choices=("cute", "native", "mesh"), default="cute")
+    cli.add_argument("--rht", action="store_true")
     cli.add_argument("--reuse-pack", action="store_true")
     cli.add_argument("--direct-ipc", action="store_true")
     cli.add_argument("--train-norm", action="store_true")
@@ -200,14 +206,14 @@ if __name__ == "__main__":
     check_storage(LAB / "runs", 5 << 30)
     assert args.backend == "mesh" or not args.direct_ipc, "35B专用直接导出"
     assert args.backend == "mesh" or args.fusion == "off" and not args.train_norm, "融合仅用于35B"
-    assert args.backend != "mesh" or not args.reuse_pack, "35B本轮使用BF16"
+    assert args.backend != "mesh" or not (args.reuse_pack or args.rht), "35B本轮使用BF16"
     assert args.backend == "mesh" or not args.parallel_shared and args.decode_reduce == "nccl", "通信选项仅用于35B"
     if args.trace_group:
         assert args.backend == "mesh", "四卡时间线仅用于35B"
         ROLES.update({5: "sampler1", 6: "sampler2", 7: "sampler3"})
     if args.worker:
         launch(args.worker, int(os.environ["LOCAL_RANK"]), args.backend, args.reuse_pack, args.direct_ipc,
-               args.fusion, args.train_norm, args.parallel_shared, args.decode_reduce)
+               args.fusion, args.train_norm, args.parallel_shared, args.decode_reduce, args.rht)
     folder = Path(tempfile.mkdtemp(prefix="trace-grpo-", dir=LAB / "runs"))
     print(folder, flush=True)
     cmd = ["torchrun", "--standalone", "--nproc-per-node=8", __file__, "--worker", str(folder), "--backend", args.backend]
@@ -220,6 +226,8 @@ if __name__ == "__main__":
         cmd.append("--train-norm")
     if args.direct_ipc:
         cmd.append("--direct-ipc")
+    if args.rht:
+        cmd.append("--rht")
     if args.reuse_pack:
         cmd.append("--reuse-pack")
     with (folder / "profiler.log").open("x") as log:

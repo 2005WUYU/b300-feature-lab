@@ -1,0 +1,29 @@
+{
+  "m11008-n2304-k2560-cta2": {
+    "sha256": "21cf39c210646de153ec1e8174b9aa10f530ca863cfb6857e4b1ae1ed04055c7",
+    "ops": {
+      "UTCOMMA.2CTA.BLOCK16": 27,
+      "UTMALDG.2D.2CTA": 20,
+      "UTMALDG.3D.2CTA": 8,
+      "UTCCP.T.S.2CTA": 123
+    }
+  },
+  "m11008-n2560-k2304-cta2": {
+    "sha256": "75759be338ff26352ed1a0f9380080e154c197a8a95708fc4f9a5e61ad727456",
+    "ops": {
+      "UTCOMMA.2CTA.BLOCK16": 24,
+      "UTMALDG.2D.2CTA": 18,
+      "UTMALDG.3D.2CTA": 6,
+      "UTCCP.T.S.2CTA": 108
+    }
+  },
+  "m2560-n2304-k11008-cta2": {
+    "sha256": "fc10ccf86350772aac5191c091a8e91f030af446ae7a315240320dfb2123f250",
+    "ops": {
+      "UTCOMMA.2CTA.BLOCK16": 115,
+      "UTMALDG.2D.2CTA": 86,
+      "UTMALDG.3D.2CTA": 30,
+      "UTCCP.T.S.2CTA": 519
+    }
+  }
+}

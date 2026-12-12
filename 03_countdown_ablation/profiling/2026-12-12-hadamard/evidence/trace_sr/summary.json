@@ -1,0 +1,122 @@
+{
+  "prefill_mode": "shared",
+  "batch_repack": false,
+  "setup_by_width_ms": {
+    "144": 4998.16845703125,
+    "145": 257.8250427246094,
+    "141": 245.14077758789062,
+    "140": 252.8230743408203
+  },
+  "requested_updates": 0,
+  "eval_every": 0,
+  "batch_limit": 6,
+  "utc": "2026-12-12T22:08:45.223976+00:00",
+  "seed": 2026,
+  "model": "Qwen/Qwen3.5-4B-Base",
+  "steps": 6,
+  "updates": 6,
+  "shard_bytes": 2103142528,
+  "peak_bytes": [
+    46708436992,
+    46708436992,
+    46708436992,
+    46708436992,
+    10867688448,
+    10867688448,
+    10867688448,
+    10867688448
+  ],
+  "learning_rate": 2e-07,
+  "projections": "sr",
+  "backend": "cute",
+  "tis": false,
+  "trace_batch": 5,
+  "pow2_activation": false,
+  "reuse_pack": true,
+  "multimem": false,
+  "mlp_step": 0,
+  "fused_pack": false,
+  "decode_pack": "plain",
+  "join_gate_up": false,
+  "inline_gain": false,
+  "mean_after_first": {
+    "prefill_ms": 15.574233245849609,
+    "decode_ms": 329.44793701171875,
+    "rollout_ms": 354.06571766361594,
+    "judge_ms": 6.150174513459206,
+    "train_ms": 4909.448112919927,
+    "refresh_ms": 4.703617375344038,
+    "verify_ms": 7.713676709681749,
+    "repack_ms": 266.55163522809744,
+    "total_ms": 5548.632934410125
+  },
+  "evaluation": {
+    "before": {
+      "version": 0,
+      "total": 0,
+      "correct": 0,
+      "novel": 0,
+      "novel_correct": 0
+    },
+    "after": {
+      "version": 6,
+      "total": 0,
+      "correct": 0,
+      "novel": 0,
+      "novel_correct": 0
+    }
+  },
+  "max_drift": 5.888273239135742,
+  "completed": true,
+  "commit": "8dbffe52889b8b0d0f7f77a15435db7625597dec",
+  "dirty": true,
+  "model_revision": "1001bb4d826a52d1f399e183466143f4da7b741b",
+  "task_revision": "408f70d177020686d34a56bba5952feb45aaaee4",
+  "projection_counts": [
+    {
+      "y": 1200,
+      "dx": 1200,
+      "dw": 1200
+    },
+    {
+      "y": 1200,
+      "dx": 1200,
+      "dw": 1200
+    },
+    {
+      "y": 1200,
+      "dx": 1200,
+      "dw": 1200
+    },
+    {
+      "y": 1200,
+      "dx": 1200,
+      "dw": 1200
+    },
+    {
+      "refresh": 7,
+      "verified": 2
+    },
+    {
+      "refresh": 7,
+      "verified": 2
+    },
+    {
+      "refresh": 7,
+      "verified": 2
+    },
+    {
+      "refresh": 7,
+      "verified": 2
+    }
+  ],
+  "gpu": "NVIDIA B300 SXM6 AC",
+  "torch": "2.13.0+cu130",
+  "cuda": "13.0",
+  "width": 64,
+  "generated": 32,
+  "equations": false,
+  "ipc_verified": true,
+  "sources_sha256": "7bd0a225f99986160a9970a4e4ce0274757e02c0e7b3fd9a540dc135f17611bd",
+  "batches_sha256": "7de56f0c56ab103052cbfa2121707ce0dab42561f9a30740ac38d6ca570cad4c"
+}
