@@ -18,3 +18,25 @@
     5. `04_slime_traces`：存放容器`slimerl/slime:latest-cu130`内置工业级框架`slime`0.4.0在八卡B300运行`Qwen3.5-35B-A3B-Base`与`Qwen3.6-35B-A3B`时的机器码审计脚本与双配置离线Trace打包脚本。
   - **后果**：此目录结构与必读门禁专用于保障跨环境协作一致性与人类逐行Review效率，无GPU运行性能收益。
 - **实测数据对账**：`main`分支旧杂碎草稿已全部清理完毕，硬件探测类任务数量严格为0。
+
+## 三、逐版Review与本机准备
+
+每个`prep-XX`是一份可单独审查的Git提交。实验档位`v0`至`v13`只表示消融配置。修复下载、切分或测量代码不会消耗一个实验档位。上文列出的性能、收敛和硬件命中均为验收目标，须由独立实测结果确认。
+
+### prep-01　只读盘点与可续传下载
+
+在仓库根目录运行。使用容器自带的Python、requests、safetensors。只读盘点缺文件时返回1，下载需加`--fetch`。优先检查`/infra`和其`models`或`datasets`子目录下的仓库名与短名称。只对本地`.lab/`加锁写入，拒绝系统盘、软链接跳转和剩余不足64GiB的写入。后续脚本通过`run_local.sh`将常用缓存和临时文件定位到同一数据盘。
+
+```bash
+python3 -B 03_countdown_ablation/check_readability_gate.py
+python3 -B 03_countdown_ablation/prepare_assets.py Qwen/Qwen3.5-4B-Base
+run=03_countdown_ablation/run_local.sh
+for repo in Jiayi-Pan/Countdown-Tasks-3to4 openai/gsm8k Qwen/Qwen3.5-4B-Base Qwen/Qwen3.5-35B-A3B-Base Qwen/Qwen3.6-35B-A3B
+do
+  "$run" python3 03_countdown_ablation/prepare_assets.py "$repo" --fetch || break
+done
+```
+
+仅准备配置与分词器时对模型加`--metadata-only`。可加`--source modelscope`从Qwen的ModelScope仓库拉取大文件。两个下载源统一核验固定HuggingFace提交的LFS SHA-256或Git对象摘要。中断后重跑同一命令，已通过校验的文件不会重写。共享副本只核对配置、索引和分片头，不在共享目录执行修复。
+
+审查脚本扫描Git跟踪与未忽略的新源码。自动检查Python函数签名、注释、变形标注、同文件直接调用深度、部分消融分支以及CUDA汇编注释。Markdown只检查行末空白，规范内的反例保留原文。跨文件调用、张量维度真值与硬件时序仍需逐行核实。

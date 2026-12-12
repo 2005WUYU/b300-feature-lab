@@ -7,3 +7,9 @@
 *.sqlite
 *.log
 __pycache__/
+/.lab/
+/.pytest_cache/
+*.pyc
+*.cubin
+*.sass
+*.so
