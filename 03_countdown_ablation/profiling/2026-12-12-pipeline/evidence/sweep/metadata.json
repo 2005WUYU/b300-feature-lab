@@ -1,0 +1,61 @@
+{
+  "mode": "sweep",
+  "source": null,
+  "utc": "2026-12-12T16:33:13.609365+00:00",
+  "inputs": {
+    "model": "Qwen/Qwen3.5-4B-Base",
+    "seed": 2026,
+    "prompt_indices": [
+      62453,
+      300190,
+      307505,
+      150596,
+      51407,
+      257051,
+      208256,
+      197312
+    ],
+    "layer": 0,
+    "tp4_slice": 0,
+    "prompts": [
+      64,
+      141
+    ],
+    "responses": [
+      64,
+      32
+    ],
+    "targets": 998,
+    "nonzero_advantages": 64,
+    "loss": -0.15821702778339386,
+    "shapes": {
+      "x": [
+        11008,
+        2304
+      ],
+      "w": [
+        2560,
+        2304
+      ],
+      "dy": [
+        11008,
+        2560
+      ]
+    },
+    "sha256": "66f60ed029160a1a532b7e4dc7fb3c31d744af8d21c4e5e9b3a4e41ee33ef770"
+  },
+  "seed": 2026,
+  "repeats": 64,
+  "gpu": "NVIDIA B300 SXM6 AC",
+  "sms": 148,
+  "power_mw": 1100000,
+  "driver": "590.44.01",
+  "cutlass": "4.6.2",
+  "torch": "2.13.0+cu130",
+  "cuda": "13.0",
+  "cublas_lt": 131100,
+  "sha256": {
+    "01_kernels_cute_ptx/blackwell_gemm.py": "f5ab4fd8325cbda06f12c1f3ffa7fc46f094888928e22b61fcf75a77acd4ade4",
+    "03_countdown_ablation/profile_pipeline.py": "7d56b0bcaef855a57e8bdd83585efd75c9be764f4e5c4ee6f338463a60935391"
+  }
+}

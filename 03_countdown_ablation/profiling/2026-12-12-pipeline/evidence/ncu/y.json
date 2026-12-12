@@ -1,0 +1,215 @@
+{
+  "operation": "y",
+  "native": "lt131100_tuned",
+  "native_config": {
+    "id": 66,
+    "tile": 23,
+    "split_k": 1,
+    "reduction": 0,
+    "swizzle": 0,
+    "custom": 3,
+    "stages": 37,
+    "inner": 0,
+    "cluster": 9,
+    "workspace": 0
+  },
+  "machines": {
+    "old": {
+      "schedule": [
+        0,
+        5,
+        2,
+        0,
+        false
+      ],
+      "cubin_sha256": "75759be338ff26352ed1a0f9380080e154c197a8a95708fc4f9a5e61ad727456",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "ab3": {
+      "schedule": [
+        0,
+        3,
+        2,
+        0,
+        false
+      ],
+      "cubin_sha256": "e1cf98818a4e54d435e2e1b1873cc03862f225b0e72d4f8e2f2b148fabdf0687",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "sf3": {
+      "schedule": [
+        0,
+        5,
+        3,
+        0,
+        false
+      ],
+      "cubin_sha256": "2b7565ad58777b13957471be50c55e39adbf42c58723d768eea010a6c4279037",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "lead2": {
+      "schedule": [
+        0,
+        5,
+        2,
+        2,
+        false
+      ],
+      "cubin_sha256": "186f431de69857f5c22e05ce23fd5f0612bb537c46417d34d099852cda4e3c55",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "warp": {
+      "schedule": [
+        0,
+        5,
+        2,
+        0,
+        true
+      ],
+      "cubin_sha256": "cf1c0422f8686e9ecfcb5bd304de3eca977d69703538d98c31869ae2a0c3db50",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "warp_ab6_sf1_lead2": {
+      "schedule": [
+        0,
+        6,
+        1,
+        2,
+        true
+      ],
+      "cubin_sha256": "32f59eb6bc277cb37df24ddad7e3cbbe055f9c014d4353aedadab241a42074fc",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "warp_sf3": {
+      "schedule": [
+        0,
+        5,
+        3,
+        0,
+        true
+      ],
+      "cubin_sha256": "f2dee0b212f167b03020d11f6b3f76fc98666a14b0a79a02c95f47d651f8aaeb",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    }
+  },
+  "checks": {
+    "old": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "ab3": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "sf3": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "lead2": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "warp": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "warp_ab6_sf1_lead2": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "warp_sf3": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "lt131100_tuned": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    }
+  },
+  "ops": 129855651840,
+  "entries": [
+    {
+      "scope": "y-old",
+      "ops": 129855651840,
+      "us": 38.07700052857399
+    },
+    {
+      "scope": "y-ab3",
+      "ops": 129855651840,
+      "us": 42.50125028192997
+    },
+    {
+      "scope": "y-sf3",
+      "ops": 129855651840,
+      "us": 36.943498998880386
+    },
+    {
+      "scope": "y-lead2",
+      "ops": 129855651840,
+      "us": 38.069501519203186
+    },
+    {
+      "scope": "y-warp",
+      "ops": 129855651840,
+      "us": 37.82125003635883
+    },
+    {
+      "scope": "y-warp_ab6_sf1_lead2",
+      "ops": 129855651840,
+      "us": 41.237249970436096
+    },
+    {
+      "scope": "y-warp_sf3",
+      "ops": 129855651840,
+      "us": 36.7639996111393
+    },
+    {
+      "scope": "y-lt131100_tuned",
+      "ops": 129855651840,
+      "us": 21.623999811708927
+    }
+  ]
+}

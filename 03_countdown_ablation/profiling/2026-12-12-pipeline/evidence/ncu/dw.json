@@ -1,0 +1,189 @@
+{
+  "operation": "dw",
+  "native": "lt131100_tuned",
+  "native_config": {
+    "id": 66,
+    "tile": 20,
+    "split_k": 1,
+    "reduction": 0,
+    "swizzle": 0,
+    "custom": 3,
+    "stages": 38,
+    "inner": 0,
+    "cluster": 9,
+    "workspace": 0
+  },
+  "machines": {
+    "old": {
+      "schedule": [
+        0,
+        5,
+        2,
+        0,
+        false
+      ],
+      "cubin_sha256": "fc10ccf86350772aac5191c091a8e91f030af446ae7a315240320dfb2123f250",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 115,
+        "UTMALDG.2D.2CTA": 86,
+        "UTMALDG.3D.2CTA": 30,
+        "UTCCP.T.S.2CTA": 519
+      }
+    },
+    "ab3": {
+      "schedule": [
+        0,
+        3,
+        2,
+        0,
+        false
+      ],
+      "cubin_sha256": "2777c7ed4d17dd60c5b65ff7ceeeee5ddf20c34906d0351758154f84745074d7",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 115,
+        "UTMALDG.2D.2CTA": 86,
+        "UTMALDG.3D.2CTA": 30,
+        "UTCCP.T.S.2CTA": 519
+      }
+    },
+    "sf3": {
+      "schedule": [
+        0,
+        5,
+        3,
+        0,
+        false
+      ],
+      "cubin_sha256": "bd31a8f71d55074cfeec769ee3a786ce344a4c6df7cbc237184a054301b9c934",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 115,
+        "UTMALDG.2D.2CTA": 86,
+        "UTMALDG.3D.2CTA": 30,
+        "UTCCP.T.S.2CTA": 519
+      }
+    },
+    "lead2": {
+      "schedule": [
+        0,
+        5,
+        2,
+        2,
+        false
+      ],
+      "cubin_sha256": "6d93f70692badd228146b999eb649c79fc52533bff211bb6acb2774307c87b6f",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 115,
+        "UTMALDG.2D.2CTA": 86,
+        "UTMALDG.3D.2CTA": 30,
+        "UTCCP.T.S.2CTA": 519
+      }
+    },
+    "warp": {
+      "schedule": [
+        0,
+        5,
+        2,
+        0,
+        true
+      ],
+      "cubin_sha256": "d921ac9ac8d8db5096b86d03732c1146dec1a00c10a111eba2691c5438be86c6",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 115,
+        "UTMALDG.2D.2CTA": 86,
+        "UTMALDG.3D.2CTA": 30,
+        "UTCCP.T.S.2CTA": 519
+      }
+    },
+    "warp_ab6_sf1_lead2": {
+      "schedule": [
+        0,
+        6,
+        1,
+        2,
+        true
+      ],
+      "cubin_sha256": "e1e406844b538ce151f7099e48ccb05ade7c7f72957a5bc5b963edfb5c30da80",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 115,
+        "UTMALDG.2D.2CTA": 86,
+        "UTMALDG.3D.2CTA": 30,
+        "UTCCP.T.S.2CTA": 519
+      }
+    }
+  },
+  "checks": {
+    "old": {
+      "relative_l2": 0.0016594449989497662,
+      "edge_max": 0.0019143613753840327,
+      "different_bits_vs_old": 0
+    },
+    "ab3": {
+      "relative_l2": 0.0016594449989497662,
+      "edge_max": 0.0019143613753840327,
+      "different_bits_vs_old": 0
+    },
+    "sf3": {
+      "relative_l2": 0.0016594449989497662,
+      "edge_max": 0.0019143613753840327,
+      "different_bits_vs_old": 0
+    },
+    "lead2": {
+      "relative_l2": 0.0016594449989497662,
+      "edge_max": 0.0019143613753840327,
+      "different_bits_vs_old": 0
+    },
+    "warp": {
+      "relative_l2": 0.0016594449989497662,
+      "edge_max": 0.0019143613753840327,
+      "different_bits_vs_old": 0
+    },
+    "warp_ab6_sf1_lead2": {
+      "relative_l2": 0.0016594449989497662,
+      "edge_max": 0.0019143613753840327,
+      "different_bits_vs_old": 0
+    },
+    "lt131100_tuned": {
+      "relative_l2": 0.0016594449989497662,
+      "edge_max": 0.0019143613753840327,
+      "different_bits_vs_old": 0
+    }
+  },
+  "ops": 129855651840,
+  "entries": [
+    {
+      "scope": "dw-old",
+      "ops": 129855651840,
+      "us": 29.071749188005924
+    },
+    {
+      "scope": "dw-ab3",
+      "ops": 129855651840,
+      "us": 32.579001039266586
+    },
+    {
+      "scope": "dw-sf3",
+      "ops": 129855651840,
+      "us": 29.680749401450157
+    },
+    {
+      "scope": "dw-lead2",
+      "ops": 129855651840,
+      "us": 28.74199952930212
+    },
+    {
+      "scope": "dw-warp",
+      "ops": 129855651840,
+      "us": 28.734750114381313
+    },
+    {
+      "scope": "dw-warp_ab6_sf1_lead2",
+      "ops": 129855651840,
+      "us": 37.52549923956394
+    },
+    {
+      "scope": "dw-lt131100_tuned",
+      "ops": 129855651840,
+      "us": 22.640000097453594
+    }
+  ]
+}

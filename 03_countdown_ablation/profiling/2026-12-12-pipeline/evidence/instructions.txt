@@ -1,0 +1,63 @@
+y/old
+  18x /*1190*/                   UTMALDG.2D.2CTA [UR4], [UR8], desc[URZ]
+   6x /*0f30*/                   UTMALDG.3D.2CTA [UR24], [UR4], desc[URZ]
+ 108x /*3000*/                   UTCCP.T.S.2CTA.4x32dp128bit tmem[UR20+0x100], gdesc[UR24]
+  24x /*3520*/                   UTCOMMA.2CTA.BLOCK16 gdesc[UR12], gdesc[UR14], tmem[UR20], tmem[UR10], idesc[UR11], tmem[UR18], !UPT
+  13x /*3cc0*/                   UTCBAR.2CTA.MULTICAST [UR7], URZ, UR6
+  UTCCP before each of the first 8 UTCOMMA instructions: 6, 3, 6, 3, 6, 3, 6, 3
+y/warp_sf3
+  18x /*0e20*/                   UTMALDG.2D.2CTA [UR8], [UR14], desc[URZ]
+   6x /*1d70*/                   UTMALDG.3D.2CTA [UR16], [UR14], desc[URZ]
+ 108x /*2610*/                   UTCCP.T.S.2CTA.4x32dp128bit tmem[UR74+0x100], gdesc[UR40]
+  24x /*27c0*/                   UTCOMMA.2CTA.BLOCK16 gdesc[UR36], gdesc[UR38], tmem[UR74], tmem[UR6], idesc[UR7], tmem[UR32], !UPT
+  13x /*2d60*/                   UTCBAR.2CTA.MULTICAST [UR72], URZ, UR16
+  UTCCP before each of the first 8 UTCOMMA instructions: 6, 3, 6, 3, 6, 3, 6, 3
+y/warp_ab6_sf1_lead2
+  18x /*0ed0*/                   UTMALDG.2D.2CTA [UR8], [UR6], desc[URZ]
+   6x /*2710*/                   UTMALDG.3D.2CTA [UR16], [UR6], desc[URZ]
+ 108x /*2f00*/                   UTCCP.T.S.2CTA.4x32dp128bit tmem[UR15+0x100], gdesc[UR16]
+  24x /*36d0*/                   UTCOMMA.2CTA.BLOCK16 gdesc[UR12], gdesc[UR54], tmem[UR15], tmem[UR10], idesc[UR11], tmem[UR28], !UPT
+  13x /*3bb0*/                   UTCBAR.2CTA.MULTICAST [UR4], URZ, UR5
+  UTCCP before each of the first 8 UTCOMMA instructions: 12, 3, 6, 3, 6, 3, 3, 0
+dx/old
+  20x /*1190*/                   UTMALDG.2D.2CTA [UR4], [UR8], desc[URZ]
+   8x /*0f30*/                   UTMALDG.3D.2CTA [UR16], [UR4], desc[URZ]
+ 123x /*3900*/                   UTCCP.T.S.2CTA.4x32dp128bit tmem[UR12+0x100], gdesc[UR14]
+  27x /*39b0*/                   UTCOMMA.2CTA.BLOCK16 gdesc[UR42], gdesc[UR44], tmem[UR12], tmem[UR38], idesc[UR39], tmem[UR8], !UPT
+  15x /*4120*/                   UTCBAR.2CTA.MULTICAST [UR5], URZ, UR4
+  UTCCP before each of the first 8 UTCOMMA instructions: 6, 3, 6, 3, 6, 3, 6, 3
+dx/sf3_lead2
+  20x /*0fc0*/                   UTMALDG.2D.2CTA [UR20], [UR10], desc[URZ]
+   8x /*0e40*/                   UTMALDG.3D.2CTA [UR24], [UR14], desc[URZ]
+ 123x /*2630*/                   UTCCP.T.S.2CTA.4x32dp128bit tmem[UR30+0x100], gdesc[UR6]
+  27x /*2c50*/                   UTCOMMA.2CTA.BLOCK16 gdesc[UR18], gdesc[UR20], tmem[UR30], tmem[UR6], idesc[UR7], tmem[UR44], !UPT
+  15x /*3170*/                   UTCBAR.2CTA.MULTICAST [UR17], URZ, UR23
+  UTCCP before each of the first 8 UTCOMMA instructions: 12, 3, 6, 3, 6, 3, 3, 0
+dx/warp_ab6_sf1_lead2
+  20x /*0ee0*/                   UTMALDG.2D.2CTA [UR4], [UR8], desc[URZ]
+   8x /*2980*/                   UTMALDG.3D.2CTA [UR16], [UR4], desc[URZ]
+ 123x /*33e0*/                   UTCCP.T.S.2CTA.4x32dp128bit tmem[UR12+0x100], gdesc[UR14]
+  27x /*3ba0*/                   UTCOMMA.2CTA.BLOCK16 gdesc[UR10], gdesc[UR56], tmem[UR12], tmem[UR8], idesc[UR9], tmem[UR26], !UPT
+  15x /*40c0*/                   UTCBAR.2CTA.MULTICAST [UR8], URZ, UR73
+  UTCCP before each of the first 8 UTCOMMA instructions: 12, 3, 6, 3, 6, 3, 3, 0
+dw/old
+  86x /*1160*/                   UTMALDG.2D.2CTA [UR28], [UR6], desc[URZ]
+  30x /*0f00*/                   UTMALDG.3D.2CTA [UR32], [UR6], desc[URZ]
+ 519x /*a320*/                   UTCCP.T.S.2CTA.4x32dp128bit tmem[UR5+0x100], gdesc[UR14]
+ 115x /*a400*/                   UTCOMMA.2CTA.BLOCK16 gdesc[UR38], gdesc[UR40], tmem[UR5], tmem[UR8], idesc[UR9], tmem[UR10], !UPT
+  59x /*aa70*/                   UTCBAR.2CTA.MULTICAST [UR56], URZ, UR53
+  UTCCP before each of the first 8 UTCOMMA instructions: 6, 3, 6, 3, 6, 3, 6, 3
+dw/warp
+  86x /*0ee0*/                   UTMALDG.2D.2CTA [UR8], [UR6], desc[URZ]
+  30x /*7710*/                   UTMALDG.3D.2CTA [UR32], [UR6], desc[URZ]
+ 519x /*a430*/                   UTCCP.T.S.2CTA.4x32dp128bit tmem[UR5+0x100], gdesc[UR14]
+ 115x /*a4f0*/                   UTCOMMA.2CTA.BLOCK16 gdesc[UR38], gdesc[UR40], tmem[UR5], tmem[UR8], idesc[UR9], tmem[UR10], !UPT
+  59x /*ab90*/                   UTCBAR.2CTA.MULTICAST [UR56], URZ, UR53
+  UTCCP before each of the first 8 UTCOMMA instructions: 6, 3, 6, 3, 6, 3, 6, 3
+dw/warp_ab6_sf1_lead2
+  86x /*0ee0*/                   UTMALDG.2D.2CTA [UR8], [UR6], desc[URZ]
+  30x /*7780*/                   UTMALDG.3D.2CTA [UR16], [UR6], desc[URZ]
+ 519x /*9cb0*/                   UTCCP.T.S.2CTA.4x32dp128bit tmem[UR5+0x100], gdesc[UR12]
+ 115x /*a3f0*/                   UTCOMMA.2CTA.BLOCK16 gdesc[UR50], gdesc[UR52], tmem[UR5], tmem[UR10], idesc[UR11], tmem[UR24], !UPT
+  59x /*a9d0*/                   UTCBAR.2CTA.MULTICAST [UR11], URZ, UR66
+  UTCCP before each of the first 8 UTCOMMA instructions: 12, 3, 6, 3, 6, 3, 3, 0

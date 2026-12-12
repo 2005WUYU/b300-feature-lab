@@ -1,0 +1,417 @@
+{
+  "operation": "y",
+  "native": "lt131100_tuned",
+  "native_config": {
+    "id": 66,
+    "tile": 23,
+    "split_k": 1,
+    "reduction": 0,
+    "swizzle": 0,
+    "custom": 3,
+    "stages": 37,
+    "inner": 0,
+    "cluster": 9,
+    "workspace": 0
+  },
+  "machines": {
+    "old": {
+      "schedule": [
+        0,
+        5,
+        2,
+        0,
+        false
+      ],
+      "cubin_sha256": "75759be338ff26352ed1a0f9380080e154c197a8a95708fc4f9a5e61ad727456",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "ab3": {
+      "schedule": [
+        0,
+        3,
+        2,
+        0,
+        false
+      ],
+      "cubin_sha256": "e1cf98818a4e54d435e2e1b1873cc03862f225b0e72d4f8e2f2b148fabdf0687",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "ab4": {
+      "schedule": [
+        0,
+        4,
+        2,
+        0,
+        false
+      ],
+      "cubin_sha256": "857e50ab7706db0b7340c0d333d9483ac20b59f7efb9633c60423d7e9f8eef86",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "sf3": {
+      "schedule": [
+        0,
+        5,
+        3,
+        0,
+        false
+      ],
+      "cubin_sha256": "2b7565ad58777b13957471be50c55e39adbf42c58723d768eea010a6c4279037",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "lead2": {
+      "schedule": [
+        0,
+        5,
+        2,
+        2,
+        false
+      ],
+      "cubin_sha256": "186f431de69857f5c22e05ce23fd5f0612bb537c46417d34d099852cda4e3c55",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "lead12": {
+      "schedule": [
+        0,
+        5,
+        2,
+        12,
+        false
+      ],
+      "cubin_sha256": "b9bd54c915c3027851a0f24b2f8092ff9c6f4c98c5a43ad2fbe56681623a0278",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "sf3_lead2": {
+      "schedule": [
+        0,
+        5,
+        3,
+        2,
+        false
+      ],
+      "cubin_sha256": "64aed7c0fbb44075cecf936ad990665cb133a15511a3e91ff639e125ddc7d9ca",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "warp": {
+      "schedule": [
+        0,
+        5,
+        2,
+        0,
+        true
+      ],
+      "cubin_sha256": "cf1c0422f8686e9ecfcb5bd304de3eca977d69703538d98c31869ae2a0c3db50",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "warp_sf3": {
+      "schedule": [
+        0,
+        5,
+        3,
+        0,
+        true
+      ],
+      "cubin_sha256": "f2dee0b212f167b03020d11f6b3f76fc98666a14b0a79a02c95f47d651f8aaeb",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "warp_sf3_lead2": {
+      "schedule": [
+        0,
+        5,
+        3,
+        2,
+        true
+      ],
+      "cubin_sha256": "30b1ed47cf2f4a1936a27dbd3fb63ee11d812dadc154d9eccf439422cfc9b466",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "warp_ab6_sf1_lead2": {
+      "schedule": [
+        0,
+        6,
+        1,
+        2,
+        true
+      ],
+      "cubin_sha256": "32f59eb6bc277cb37df24ddad7e3cbbe055f9c014d4353aedadab241a42074fc",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "warp_ab6_sf1_lead12": {
+      "schedule": [
+        0,
+        6,
+        1,
+        12,
+        true
+      ],
+      "cubin_sha256": "a0bbaec3053de38ebabf7dc2198cb6469afdf40b609022cc5df927fc1a520aec",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "gm1": {
+      "schedule": [
+        1,
+        5,
+        2,
+        0,
+        false
+      ],
+      "cubin_sha256": "6ffd9088bac4104de89f997b27d7b9b63141ca4f7555bff57ef57486706bfa67",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "gm1_sf3": {
+      "schedule": [
+        1,
+        5,
+        3,
+        0,
+        false
+      ],
+      "cubin_sha256": "abe769fa2ef25e4847fa80eeacab4d2a22772c27300efa1f6c62266b2b0de5ae",
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    }
+  },
+  "checks": {
+    "old": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "ab3": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "ab4": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "sf3": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "lead2": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "lead12": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "sf3_lead2": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "warp": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "warp_sf3": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "warp_sf3_lead2": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "warp_ab6_sf1_lead2": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "warp_ab6_sf1_lead12": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "gm1": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "gm1_sf3": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    },
+    "lt131100_tuned": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408,
+      "different_bits_vs_old": 0
+    }
+  },
+  "ops": 129855651840,
+  "time": {
+    "old": {
+      "median_us": 38.0842499434948,
+      "p90_us": 38.116998970508575,
+      "tflops": 3409.694349571423,
+      "flop_per_sm_cycle": 11337.832349873055
+    },
+    "ab3": {
+      "median_us": 42.493999004364014,
+      "p90_us": 42.576998472213745,
+      "tflops": 3055.8585890366353,
+      "flop_per_sm_cycle": 10161.266323408689
+    },
+    "ab4": {
+      "median_us": 40.611499920487404,
+      "p90_us": 40.67949950695038,
+      "tflops": 3197.5093777437983,
+      "flop_per_sm_cycle": 10632.280065385583
+    },
+    "sf3": {
+      "median_us": 36.93000040948391,
+      "p90_us": 37.00700029730797,
+      "tflops": 3516.264565397949,
+      "flop_per_sm_cycle": 11692.197027951255
+    },
+    "lead2": {
+      "median_us": 38.0722489207983,
+      "p90_us": 38.102999329566956,
+      "tflops": 3410.769143428819,
+      "flop_per_sm_cycle": 11341.40622814967
+    },
+    "lead12": {
+      "median_us": 38.753001019358635,
+      "p90_us": 38.80950063467026,
+      "tflops": 3350.854086761746,
+      "flop_per_sm_cycle": 11142.178145488888
+    },
+    "sf3_lead2": {
+      "median_us": 36.87850013375282,
+      "p90_us": 36.92949935793877,
+      "tflops": 3521.1749764505853,
+      "flop_per_sm_cycle": 11708.525006818556
+    },
+    "warp": {
+      "median_us": 37.7847496420145,
+      "p90_us": 37.90200129151344,
+      "tflops": 3436.721245219205,
+      "flop_per_sm_cycle": 11427.701522994272
+    },
+    "warp_sf3": {
+      "median_us": 36.77825070917606,
+      "p90_us": 36.85250133275986,
+      "tflops": 3530.7729251952,
+      "flop_per_sm_cycle": 11740.439871499255
+    },
+    "warp_sf3_lead2": {
+      "median_us": 36.79300099611282,
+      "p90_us": 36.83700039982796,
+      "tflops": 3529.3574409360963,
+      "flop_per_sm_cycle": 11735.733137822197
+    },
+    "warp_ab6_sf1_lead2": {
+      "median_us": 41.22849926352501,
+      "p90_us": 41.30600020289421,
+      "tflops": 3149.6574980812784,
+      "flop_per_sm_cycle": 10473.16416418812
+    },
+    "warp_ab6_sf1_lead12": {
+      "median_us": 38.10549899935722,
+      "p90_us": 38.14300149679184,
+      "tflops": 3407.7929760791335,
+      "flop_per_sm_cycle": 11331.509949188436
+    },
+    "gm1": {
+      "median_us": 38.07475045323372,
+      "p90_us": 38.10349851846695,
+      "tflops": 3410.5450539852786,
+      "flop_per_sm_cycle": 11340.661091406677
+    },
+    "gm1_sf3": {
+      "median_us": 36.83450073003769,
+      "p90_us": 36.86799854040146,
+      "tflops": 3525.3810766085853,
+      "flop_per_sm_cycle": 11722.511028305842
+    },
+    "lt131100_tuned": {
+      "median_us": 21.614499390125275,
+      "p90_us": 21.66149951517582,
+      "tflops": 6007.802887136281,
+      "flop_per_sm_cycle": 19976.999385295676
+    }
+  },
+  "mean_mhz": 2032.0,
+  "rounds": 40,
+  "mean_watts": 861.6230344827586,
+  "picked": "warp_sf3",
+  "observed_best": "warp_sf3"
+}

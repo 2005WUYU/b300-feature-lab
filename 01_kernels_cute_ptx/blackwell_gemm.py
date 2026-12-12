@@ -26,16 +26,16 @@ TMEM_COLS = 512
 
 @cute.jit
 def scale_copy(mma: cute.TiledMma, data: cute.Tensor, base: cute.Pointer, groups: cl.Constexpr,
-               operand_b: cl.Constexpr) -> tuple:
+               operand_b: cl.Constexpr, sf_depth: cl.Constexpr = SF_BUFFERS) -> tuple:
     """背景：每组128行的4个缩放列共512字节，按32行分区复制到TMEM。
     前因：双CTA的B有256行，源端第二组跨6144字节，目标端每4列跨8个TMEM列。
     过程：显式标记16个元素共享1字节的零步长，再让UTCCP在4个分区广播。
     后果：返回同一组复制指令所需的SMEM描述符和TMEM目标坐标。
     """
-    shape = (((32, 4 * groups), (SCALE, 4)), 1, SF_COLS // 4, SF_BUFFERS)
+    shape = (((32, 4 * groups), (SCALE, 4)), 1, SF_COLS // 4, sf_depth)
     stride = (((16, 4), (0, 1)), 0, 512, ROWS * SF_COLS * groups)
     if cl.const_expr(groups == 2):
-        shape = (((32, 4, 2), (SCALE, 4)), 1, SF_COLS // 4, SF_BUFFERS)
+        shape = (((32, 4, 2), (SCALE, 4)), 1, SF_COLS // 4, sf_depth)
         stride = (((16, 4, ROWS * SF_COLS), (0, 1)), 0, 512, ROWS * SF_COLS * groups)
     source = cute.make_tensor(data.iterator, cute.make_layout(shape, stride=stride))  # [R,K,G,S | 128,768,2,2 | UE4M3 | 每16项广播]
     layout = cute.slice_(source.layout, (None, None, None, 0))
@@ -58,24 +58,35 @@ def scale_copy(mma: cute.TiledMma, data: cute.Tensor, base: cute.Pointer, groups
 @cute.jit
 def dot(mma: cute.TiledMma, acc: cute.Tensor, a: cute.Tensor, b: cute.Tensor, sa: tuple, sb: tuple,
         ab: pl.PipelineConsumer, scales: pl.PipelineConsumer, count: cl.Constexpr, step: cl.Constexpr,
-        pair: cl.Constexpr) -> None:
+        pair: cl.Constexpr, ahead: cl.Constexpr = 0) -> None:
     """背景：完整768周期有3个数据块，K=512的末周期只有2个有效块。
     前因：提前归还第0块会损坏第2次乘加，等待不存在的第2块会死锁。
     过程：按步长展开单个周期，仅在第一次引用时等待，在最后一次引用后归还。
     后果：尾部跨界复用仍被占用的当前地址，多读部分由TMA越界补零的缩放列屏蔽。
     """
     full = scales.wait_and_advance()
-    cur = ab.wait_and_advance()
     length = count * BLOCK_K
+    groups = ((length + step - 1) // step * step + 63) // 64
+    # 先将ahead组刻度送入TMEM，再等待首块A和B。每组覆盖64个K元素，短尾不能多读。
+    for p in cl.range_constexpr(min(ahead, groups)):
+        for copy, src, dst in (sa, sb):
+            part = src[None, None, None, p, full.index]  # [U | 512或1024 | UE4M3 | SMEM描述符]
+            dest = dst[None, None, None, p]  # [U | 512或1024 | UE4M3 | TMEM分区]
+            cute.copy(copy, part, dest)
+    if cl.const_expr(ahead >= groups):
+        full.release()
+    cur = ab.wait_and_advance()
     for i in cl.range_constexpr((length + step - 1) // step):
         end = (i + 1) * step
         # 每4个缩放字节控制64个FP4元素。K=96时相邻两次依次新取2组和1组，末尾仅取实际消费组。
-        for p in cl.range_constexpr((i * step + 63) // 64, (end + 63) // 64):
+        first = min(ahead + (i * step + 63) // 64, groups)
+        last = min(ahead + (end + 63) // 64, groups)
+        for p in cl.range_constexpr(first, last):
             for copy, src, dst in (sa, sb):
                 part = src[None, None, None, p, full.index]  # [U | 512或1024 | UE4M3 | SMEM描述符]
                 dest = dst[None, None, None, p]  # [U | 512或1024 | UE4M3 | TMEM分区]
                 cute.copy(copy, part, dest)
-        if cl.const_expr(end >= length):
+        if cl.const_expr(first < groups and last == groups):
             full.release()
         crosses = i * step // BLOCK_K != (end - 1) // BLOCK_K and end < length
         stage = cur.index
@@ -155,7 +166,8 @@ def store(acc: cute.Tensor, c: cute.Tensor, factor: tuple, pair: cl.Constexpr,
 
 @cute.jit
 def transfer(args: tuple, shared: tuple, ab: pl.PipelineProducer, scales: pl.PipelineProducer,
-             blocks: cl.Constexpr, pair: cl.Constexpr, bx: cl.Int32, by: cl.Int32) -> None:
+             blocks: cl.Constexpr, pair: cl.Constexpr, bx: cl.Int32, by: cl.Int32,
+             producer: cl.Constexpr = 0) -> None:
     """背景：双CTA的两个SM分别负责A的128行和B的128行，各自需要全部B缩放。
     前因：使用相同的B起始行会把一半输出列错误复制。
     过程：根据CTA在簇内的编号分配B的不同半块，A按行切分，B缩放按整个列块读取。
@@ -172,25 +184,31 @@ def transfer(args: tuple, shared: tuple, ab: pl.PipelineProducer, scales: pl.Pip
     dx, rx = cpasync.tma_partition(tx, 0, cute.make_layout(1), cute.group_modes(sa, 0, 3), cute.group_modes(fx, 0, 3))
     dw, rw = cpasync.tma_partition(tw, 0, cute.make_layout(1), cute.group_modes(sb, 0, 3), cute.group_modes(fw, 0, 3))
     for tile in cl.range_constexpr((blocks + 2) // 3):
-        sf_slot = scales.acquire_and_advance()
-        cute.copy(tx, rx[None, tile], dx[None, sf_slot.index], tma_bar_ptr=sf_slot.barrier)  # [B | 6144 | UE4M3 | 交错]
-        cute.copy(tw, rw[None, tile], dw[None, sf_slot.index], tma_bar_ptr=sf_slot.barrier)  # [B | 12288 | UE4M3 | 交错]
-        for i in cl.range_constexpr(tile * 3, min(tile * 3 + 3, blocks)):
-            slot = ab.acquire_and_advance()
-            cute.copy(ta, ra[None, i], da[None, slot.index], tma_bar_ptr=slot.barrier)  # [B | 16384 | uint8 | K_SW128]
-            cute.copy(tb, rb[None, i], db[None, slot.index], tma_bar_ptr=slot.barrier)  # [B | 16384 | uint8 | K_SW128]
-    ab.tail()
-    scales.tail()
+        if cl.const_expr(producer != 1):
+            sf_slot = scales.acquire_and_advance()
+            cute.copy(tx, rx[None, tile], dx[None, sf_slot.index], tma_bar_ptr=sf_slot.barrier)  # [B | 6144 | UE4M3 | 交错]
+            cute.copy(tw, rw[None, tile], dw[None, sf_slot.index], tma_bar_ptr=sf_slot.barrier)  # [B | 12288 | UE4M3 | 交错]
+        if cl.const_expr(producer != 2):
+            for i in cl.range_constexpr(tile * 3, min(tile * 3 + 3, blocks)):
+                slot = ab.acquire_and_advance()
+                cute.copy(ta, ra[None, i], da[None, slot.index], tma_bar_ptr=slot.barrier)  # [B | 16384 | uint8 | K_SW128]
+                cute.copy(tb, rb[None, i], db[None, slot.index], tma_bar_ptr=slot.barrier)  # [B | 16384 | uint8 | K_SW128]
+    if cl.const_expr(producer != 2):
+        ab.tail()
+    if cl.const_expr(producer != 1):
+        scales.tail()
 
 
 @cute.kernel
 def blackwell(mma: cute.TiledMma, args: tuple, c: cute.Tensor, factor: tuple,
-              blocks: cl.Constexpr, step: cl.Constexpr, pair: cl.Constexpr, group_m: cl.Constexpr) -> None:
+              blocks: cl.Constexpr, step: cl.Constexpr, pair: cl.Constexpr, group_m: cl.Constexpr,
+              ab_depth: cl.Constexpr, sf_depth: cl.Constexpr, ahead: cl.Constexpr,
+              separate: cl.Constexpr) -> None:
     """背景：256×256双CTA每个SM每阶段持有32KiB的A加B。
     前因：K=512仅需2个阶段，K=9216需要反复复用共享内存。
     过程：用两个独立的TMA完成屏障和一个累加完成屏障分离不同粒度的读写。
     后果：CTA间只共享屏障和硬件指令，不需要全局中间张量。
-    【执行线程范围】Warp5发TMA，簇首CTA的Warp4发MMA，Warp0至3取回本CTA累加结果。
+    【执行线程范围】Warp5发TMA，可分离Warp6独立搬刻度，簇首CTA的Warp4发MMA，Warp0至3取回本CTA累加结果。
     【片上物理坐标】双CTA时TMEM列0至255为累加，256至303为A缩放，304至399为B缩放。
     【硬件同步不变量】消费完成才提交归还，所有回写线程完成TMEM读取后才由Warp0释放。
     """
@@ -204,15 +222,15 @@ def blackwell(mma: cute.TiledMma, args: tuple, c: cute.Tensor, factor: tuple,
         for atom, _ in args:
             cpasync.prefetch_descriptor(atom)
     # 每SM保留两份18KiB缩放表，5份32KiB数据合计196KiB，6份则达228KiB且还未计屏障。
-    stages = min(5, blocks)
+    stages = min(ab_depth, blocks)
     sm = cu.SmemAllocator()
     layout = cute.tiled_divide(cute.make_layout((pair, 1, 1)), (mma.thr_id.shape,))
     one = pl.CooperativeGroup(pl.Agent.Thread)
     pab, cab = pl.PipelineTmaUmma.create(num_stages=stages, producer_group=one, consumer_group=one,
         tx_count=ROWS * BLOCK_K * pair, barrier_storage=sm.allocate_array(cl.Int64, stages * 2),
         cta_layout_vmnk=layout, defer_sync=True).make_participants()
-    psf, csf = pl.PipelineTmaUmma.create(num_stages=SF_BUFFERS, producer_group=one, consumer_group=one,
-        tx_count=ROWS * SF_COLS * (1 + pair) * pair, barrier_storage=sm.allocate_array(cl.Int64, SF_BUFFERS * 2),
+    psf, csf = pl.PipelineTmaUmma.create(num_stages=sf_depth, producer_group=one, consumer_group=one,
+        tx_count=ROWS * SF_COLS * (1 + pair) * pair, barrier_storage=sm.allocate_array(cl.Int64, sf_depth * 2),
         cta_layout_vmnk=layout, defer_sync=True).make_participants()
     pac, cac = pl.PipelineUmmaAsync.create(num_stages=1, producer_group=one,
         consumer_group=pl.CooperativeGroup(pl.Agent.Thread, ROWS * pair), barrier_storage=sm.allocate_array(cl.Int64, 2),
@@ -224,26 +242,34 @@ def blackwell(mma: cute.TiledMma, args: tuple, c: cute.Tensor, factor: tuple,
     ab = tc.tile_to_mma_shape(sw, ((ROWS, 16), 1, 8, stages), order=(0, 1, 2))
     a = sm.allocate_tensor(cl.Uint8, ab.outer, 1024, swizzle=ab.inner)  # [M,B,S | 128,128,5 | uint8 | K_SW128]
     b = sm.allocate_tensor(cl.Uint8, ab.outer, 1024, swizzle=ab.inner)  # [N,B,S | 128,128,5 | uint8 | K_SW128]
-    sa = sm.allocate_tensor(SF_TYPE, cute.make_layout((ROWS, SF_COLS, 1, SF_BUFFERS)), 128)  # [B,C,G,S | 128,48,1,2 | UE4M3 | 交错]
-    sb = sm.allocate_tensor(SF_TYPE, cute.make_layout((ROWS, SF_COLS, pair, SF_BUFFERS)), 128)  # [B,C,G,S | 128,48,2,2 | UE4M3 | 交错]
+    sa = sm.allocate_tensor(SF_TYPE, cute.make_layout((ROWS, SF_COLS, 1, sf_depth)), 128)  # [B,C,G,S | 128,48,1,2 | UE4M3 | 交错]
+    sb = sm.allocate_tensor(SF_TYPE, cute.make_layout((ROWS, SF_COLS, pair, sf_depth)), 128)  # [B,C,G,S | 128,48,2,2 | UE4M3 | 交错]
     pl.pipeline_init_wait(cluster_shape_mn=(pair, 1))
     # 单CTA只需128+48+48=224列，分配256列。双CTA需256+48+96=400列，分配512列。
     tm.allocate(TMEM_COLS if pair == 2 else TMEM_COLS // 2)
     # 只有消费TMEM的5个Warp在编号1的屏障会合，Warp5可以提前发出首组TMA。
-    if wid == 5:
-        transfer(args, (a, b, sa, sb), pab, psf, blocks, pair, bx, by)
+    if cl.const_expr(separate):
+        if wid == 5:
+            transfer(args, (a, b, sa, sb), pab, psf, blocks, pair, bx, by, 1)
+        elif wid == 6:
+            transfer(args, (a, b, sa, sb), pab, psf, blocks, pair, bx, by, 2)
+        else:
+            tm.wait_for_alloc()
     else:
-        tm.wait_for_alloc()
+        if wid == 5:
+            transfer(args, (a, b, sa, sb), pab, psf, blocks, pair, bx, by)
+        else:
+            tm.wait_for_alloc()
     base = tm.retrieve_ptr(cl.Float32)
     fmt = mma.make_fragment_C(mma.partition_shape_C((ROWS * pair, ROWS * pair)))
     acc = cute.make_tensor(base, fmt.layout)  # [M,N | 128,256 | fp32 | TMEM]
     if wid == 4 and leader:
-        sx = scale_copy(mma, sa, base + ROWS * pair, 1, False)
-        swt = scale_copy(mma, sb, base + ROWS * pair + SF_COLS, pair, True)
+        sx = scale_copy(mma, sa, base + ROWS * pair, 1, False, sf_depth)
+        swt = scale_copy(mma, sb, base + ROWS * pair + SF_COLS, pair, True, sf_depth)
         empty = pac.acquire_and_advance()
         mma.set(tc.Field.ACCUMULATE, False)
         for tile in cl.range_constexpr((blocks + 2) // 3):
-            dot(mma, acc, a, b, sx, swt, cab, csf, min(3, blocks - tile * 3), step, pair)
+            dot(mma, acc, a, b, sx, swt, cab, csf, min(3, blocks - tile * 3), step, pair, ahead)
         empty.commit()
         pac.tail()
     if wid < 4:
@@ -258,7 +284,8 @@ def blackwell(mma: cute.TiledMma, args: tuple, c: cute.Tensor, factor: tuple,
 @cute.jit
 def gemm(a: cute.Tensor, b: cute.Tensor, sx: cute.Tensor, sw: cute.Tensor, c: cute.Tensor, gain: cute.Tensor | tuple,
          stream: cuda.CUstream, step: cl.Constexpr, early: cl.Constexpr, pair: cl.Constexpr,
-         group_m: cl.Constexpr = 0) -> None:
+         group_m: cl.Constexpr = 0, ab_depth: cl.Constexpr = 5, sf_depth: cl.Constexpr = SF_BUFFERS,
+         ahead: cl.Constexpr = 0, separate: cl.Constexpr = False) -> None:
     """背景：4B投影有2560个输入特征，35B专家输出投影有512个。
     前因：两者都整除256，均不能整除768，额外补齐整行会改变计时与输入占用。
     过程：直接给TMA逻辑边界，越界读取补零，按步长和物理阶段数量生成静态指令。
@@ -268,6 +295,10 @@ def gemm(a: cute.Tensor, b: cute.Tensor, sx: cute.Tensor, sw: cute.Tensor, c: cu
     size = ROWS * pair
     k = a.shape[1] * 2
     assert step in (64, 96) and pair in (1, 2), "仅允许64或96深度及1或2个CTA"
+    # 深度6与双刻度缓冲会超过每CTA预算。跨256边界时至少要同时持有两份数据。
+    assert 2 <= ab_depth <= 6 and 1 <= sf_depth <= 3, "数据与刻度阶段数超出实验范围"
+    assert 0 <= ahead <= SF_COLS // 4, "提前搬运的刻度组数不能跨越768周期"
+    assert 32 * ab_depth + 6 * (1 + pair) * sf_depth <= 226, "共享内存还需为屏障和对齐保留空间"
     assert a.shape[1] == b.shape[1] and k > 0 and k % BLOCK_K == 0, "K必须一致且为256的倍数"
     assert a.element_type == b.element_type == cl.Uint8, "每字节必须是按K维打包的2个FP4元素"
     # 旧接口接收已合并的增益。解码可分别传入权重与激活增益，在回写时相乘。
@@ -308,5 +339,5 @@ def gemm(a: cute.Tensor, b: cute.Tensor, sx: cute.Tensor, sw: cute.Tensor, c: cu
     span = group_m * pair if group_m > 0 else c.shape[0] // ROWS
     assert c.shape[0] % (ROWS * span) == 0, "每个z分组必须包含相同数量的完整CTA簇"
     grid = (span, c.shape[1] // size, c.shape[0] // (ROWS * span))
-    blackwell(mma, args, c, factors, blocks, step, pair, group_m).launch(
-        grid=grid, block=(THREADS, 1, 1), cluster=(pair, 1, 1), stream=stream)
+    blackwell(mma, args, c, factors, blocks, step, pair, group_m, ab_depth, sf_depth, ahead, separate).launch(
+        grid=grid, block=(THREADS + (32 if separate else 0), 1, 1), cluster=(pair, 1, 1), stream=stream)
