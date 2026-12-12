@@ -26,12 +26,28 @@ __global__ void probe_contiguous_width_kernel(
     const size_t step = hal::total_grid_threads();
     uint32_t acc = 0u;
 
-    for (size_t i = idx; i < num_elems; i += step) {
+    // Four independent vector loads per thread before folding the payload.
+    // Keep the tail exact for non-multiple sizes and aligned offset sweeps.
+    if constexpr (OpType == 0 && sizeof(ElemT) == 16) {
+        const uint4* ptr = reinterpret_cast<const uint4*>(src);
+        size_t i = idx;
+        for (; i + 3 * step < num_elems; i += 4 * step) {
+            const uint4 a = hal::ld_global_cg_v4(ptr + i);
+            const uint4 b = hal::ld_global_cg_v4(ptr + i + step);
+            const uint4 c = hal::ld_global_cg_v4(ptr + i + 2 * step);
+            const uint4 d = hal::ld_global_cg_v4(ptr + i + 3 * step);
+            acc ^= (a.x ^ a.y ^ a.z ^ a.w) ^ (b.x ^ b.y ^ b.z ^ b.w)
+                 ^ (c.x ^ c.y ^ c.z ^ c.w) ^ (d.x ^ d.y ^ d.z ^ d.w);
+        }
+        for (; i < num_elems; i += step) {
+            const uint4 v = hal::ld_global_cg_v4(ptr + i);
+            acc ^= v.x ^ v.y ^ v.z ^ v.w;
+        }
+    } else for (size_t i = idx; i < num_elems; i += step) {
         if constexpr (OpType == 0) {
             const ElemT v = src[i];
-            if constexpr (sizeof(ElemT) == 16) {
-                const uint4 u = *reinterpret_cast<const uint4*>(&v);
-                acc ^= u.x ^ u.y ^ u.z ^ u.w;
+            if constexpr (sizeof(ElemT) == 8) {
+                acc ^= static_cast<uint32_t>(v) ^ static_cast<uint32_t>(v >> 32);
             } else {
                 acc ^= static_cast<uint32_t>(v);
             }
@@ -55,9 +71,9 @@ __global__ void probe_contiguous_width_kernel(
         } else if constexpr (OpType == 4) {
             ElemT v = dst[i];
             if constexpr (sizeof(ElemT) == 16) {
-                uint4 u = *reinterpret_cast<uint4*>(&v);
-                u.x += 1u;
-                dst[i] = *reinterpret_cast<ElemT*>(&u);
+                // Force all four words through the RMW, including the unchanged words.
+                v.x += 1u;
+                hal::st_global_wb_v4(reinterpret_cast<uint4*>(dst + i), v);
             } else {
                 dst[i] = static_cast<ElemT>(v + static_cast<ElemT>(1));
             }
@@ -109,7 +125,12 @@ __global__ void probe_global_strided_kernel(
 
     for (size_t r = 0; r < total_accesses_per_thread; ++r) {
         const size_t logical = tid + r * total_threads;
-        const size_t pos = (logical * stride_elems) & mask_elems;
+        // Transpose each warp-by-stride tile. A flat multiplicative mask
+        // aliases high-stride writes and shrinks the working set by stride.
+        const size_t lane = logical % hal::kWaveSize;
+        const size_t row = (logical / hal::kWaveSize) & (stride_elems - 1);
+        const size_t tile = logical & ~(stride_elems * hal::kWaveSize - 1);
+        const size_t pos = (tile + lane * stride_elems + row) & mask_elems;
         if constexpr (OpMode == 0) {
             acc ^= hal::ld_global_cg_u32(buf + pos);
         } else if constexpr (OpMode == 1) {
@@ -138,33 +159,38 @@ __global__ void probe_shared_bank_conflict_kernel(
 
     // Separate waves into distinct 1024-word regions while controlling intra-wave bank stride
     const uint32_t base_idx = ((wave * 1024u) + lane * bank_stride) & 4095u;
-    const uint32_t base_addr = hal::cvta_smem_u32(&smem[base_idx]);
+    // Volatile *memory* forces every LDS / STS to remain in the timed loop.
+    // A volatile asm block by itself still allows ptxas to hoist invariant loads.
+    volatile uint32_t* const slot = smem + base_idx;
+    __shared__ volatile uint64_t warp_elapsed[4];
     uint32_t acc = tid;
-
     hal::cta_barrier();
     const uint64_t c0 = hal::read_clock64();
-
     #pragma unroll 1
     for (int i = 0; i < iters; ++i) {
-        if constexpr (OpMode == 0) {
-            CALIB_REP_64({
-                acc ^= hal::ld_shared_u32(base_addr);
-            })
-        } else {
-            CALIB_REP_64({
-                hal::st_shared_u32(base_addr, acc);
-                acc += 1u;
-            })
+        #pragma unroll
+        for (int k = 0; k < 64; ++k) {
+            if constexpr (OpMode == 0) {
+                acc ^= *slot;
+            } else {
+                *slot = acc;
+            }
         }
     }
-
-    hal::cta_barrier();
+    // Each warp times its own work. The longest warp defines CTA throughput
+    // even when the compiler defers blocking after a CTA barrier.
     const uint64_t c1 = hal::read_clock64();
-
-    hal::prevent_dce_u32(acc ^ smem[lane], sink);
-    if (tid == 0u && blockIdx.x == 0u) {
-        out_cycles[0] = c1 - c0;
+    if (lane == 0u) warp_elapsed[wave] = c1 - c0;
+    hal::cta_barrier();
+    if (tid == 0u) {
+        uint64_t longest = 0;
+        for (int w = 0; w < 4; ++w) {
+            const uint64_t elapsed = warp_elapsed[w];
+            if (elapsed > longest) longest = elapsed;
+        }
+        out_cycles[0] = longest;
     }
+    hal::prevent_dce_u32(acc, sink);
 }
 
 // ============================================================================
@@ -286,7 +312,7 @@ JsonValue run_access_matrix_benchmarks(
             l2_flusher.flush();
             CUDA_CHECK(cudaDeviceSynchronize());
             CUDA_CHECK(cudaEventRecord(ev0));
-            probe_contiguous_width_kernel<T, Op><<<blocks, kThreads>>>(
+            probe_contiguous_width_kernel<T, Op><<<2 * blocks, kThreads>>>(
                 d_src.data(), d_dst.data(), n_elems, misalign, d_sink.data());
             CUDA_CHECK(cudaEventRecord(ev1));
             CUDA_CHECK(cudaEventSynchronize(ev1));
@@ -440,7 +466,12 @@ JsonValue run_access_matrix_benchmarks(
         row["bank_stride"] = bs;
         row["mode_desc"] = (bs == 0u) ? "wave_broadcast" : "strided_bank_access";
         row["smem_read_bytes_per_cycle_sm"] = measure_smem(std::integral_constant<int, 0>{});
-        row["smem_write_bytes_per_cycle_sm"] = measure_smem(std::integral_constant<int, 1>{});
+        // Simultaneous stores to one address are a race, not a write broadcast.
+        if (bs != 0u) {
+            row["smem_write_bytes_per_cycle_sm"] = measure_smem(std::integral_constant<int, 1>{});
+        } else {
+            row["smem_write_bytes_per_cycle_sm"] = nullptr;
+        }
         smem_bank_lut.push_back(std::move(row));
     }
 
@@ -561,6 +592,8 @@ JsonValue run_access_matrix_benchmarks(
     out["random_gather_lut"] = std::move(spec_rand_gather_lut);
     out["random_rw_mix_lut"] = std::move(spec_rand_rw_mix_lut);
     out["random_access_and_mix"] = std::move(rand_lut);
+    out["random_traffic_semantics"] =
+        "Requested payload only. Colliding writes and RMW are non-atomic, with no correctness guarantee.";
 
     CUDA_CHECK(cudaEventDestroy(ev0));
     CUDA_CHECK(cudaEventDestroy(ev1));

@@ -5,6 +5,7 @@
 // for Loaded Latency (Spec 3.2.4) and Compute-Movement Interference (Spec 4.3.2).
 
 #include <atomic>
+#include <stdexcept>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -18,7 +19,8 @@ struct alignas(64) StressControlBlock {
     uint32_t stop_flag;
     unsigned long long completed_bytes;
     unsigned long long completed_flops;
-    unsigned long long max_elapsed_ns;
+    unsigned long long earliest_ns;
+    unsigned long long latest_ns;
 };
 
 struct BackgroundStressMetrics {
@@ -40,7 +42,7 @@ template <int Tag = 0>
 __global__ void persistent_hbm_rw_stress_kernel(
     const uint4* __restrict__ src_buf,
     uint4* __restrict__ dst_buf,
-    size_t n_vec4,
+    size_t step_mask,
     StressControlBlock* __restrict__ ctrl,
     uint64_t max_iters,
     uint32_t* __restrict__ sink) {
@@ -58,7 +60,7 @@ __global__ void persistent_hbm_rw_stress_kernel(
     constexpr int kChunkPerCheck = 64;
     uint64_t local_chunks = 0;
     uint32_t acc = 0u;
-    size_t cursor = gid % n_vec4;
+    size_t cursor = 0;
 
     for (uint64_t iter = 0; iter < max_iters; ++iter) {
         if (threadIdx.x == 0) {
@@ -67,14 +69,24 @@ __global__ void persistent_hbm_rw_stress_kernel(
         hal::cta_barrier();
         if (s_stop != 0u) break;
 
-        #pragma unroll 4
-        for (int c = 0; c < kChunkPerCheck; ++c) {
-            uint4 v = hal::ld_global_cg_v4(src_buf + cursor);
-            v.x ^= 1u;
-            hal::st_global_cs_v4(dst_buf + cursor, v);
-            acc ^= v.y;
-            cursor += grid_stride;
-            if (cursor >= n_vec4) cursor %= n_vec4;
+        // Round down to whole grid strides. Each thread owns disjoint slots,
+        // even across wraps. Four loads precede stores, no integer division.
+        #pragma unroll 2
+        for (int c = 0; c < kChunkPerCheck; c += 4) {
+            uint4 v[4];
+            size_t index[4];
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                index[j] = gid + ((cursor + j) & step_mask) * grid_stride;
+                v[j] = hal::ld_global_cg_v4(src_buf + index[j]);
+            }
+            #pragma unroll
+            for (int j = 0; j < 4; ++j) {
+                v[j].x ^= 1u;
+                hal::st_global_cs_v4(dst_buf + index[j], v[j]);
+                acc ^= v[j].y;
+            }
+            cursor = (cursor + 4) & step_mask;
         }
         ++local_chunks;
         hal::cta_barrier();
@@ -87,11 +99,8 @@ __global__ void persistent_hbm_rw_stress_kernel(
             local_chunks * static_cast<uint64_t>(kChunkPerCheck) * blockDim.x * 32ull;
         (void)hal::atom_global_add_u64(
             reinterpret_cast<uint64_t*>(&ctrl->completed_bytes), cta_bytes);
-        const uint64_t dt = (t_end > t_start) ? (t_end - t_start) : 1ull;
-        // Record approximate CTA active duration
-        if (blockIdx.x == 0) {
-            ctrl->max_elapsed_ns = static_cast<unsigned long long>(dt);
-        }
+        atomicMin(&ctrl->earliest_ns, static_cast<unsigned long long>(t_start));
+        atomicMax(&ctrl->latest_ns, static_cast<unsigned long long>(t_end));
     }
     hal::prevent_dce_u32(acc, sink);
 }
@@ -150,7 +159,7 @@ __global__ void persistent_streaming_tc_gemm_stress_kernel(
         if (s_stop != 0u) break;
 
         // Stream 12 KB (768 x 16B) per CTA from Cold HBM into Shared Memory via bypass-L1 loads
-        const size_t base = (static_cast<size_t>(blockIdx.x) * 1024ull + iter * 768ull) & mask_vec4;
+        const size_t base = ((static_cast<size_t>(blockIdx.x) + iter * gridDim.x) * 768ull) & mask_vec4;
         for (uint32_t idx = tid; idx < 256u; idx += blockDim.x) {
             smem_a[idx] = hal::ld_global_cg_v4(hbm_tiles + ((base + idx) & mask_vec4));
         }
@@ -211,9 +220,8 @@ __global__ void persistent_streaming_tc_gemm_stress_kernel(
             reinterpret_cast<uint64_t*>(&ctrl->completed_bytes), cta_bytes);
         (void)hal::atom_global_add_u64(
             reinterpret_cast<uint64_t*>(&ctrl->completed_flops), tiles_done * flops_per_tile);
-        if (blockIdx.x == 0) {
-            ctrl->max_elapsed_ns = static_cast<unsigned long long>(t_end > t_start ? (t_end - t_start) : 1ull);
-        }
+        atomicMin(&ctrl->earliest_ns, static_cast<unsigned long long>(t_start));
+        atomicMax(&ctrl->latest_ns, static_cast<unsigned long long>(t_end));
     }
     hal::prevent_dce_f32(d64[0] + d64[63], sink);
 }
@@ -223,21 +231,29 @@ __global__ void persistent_streaming_tc_gemm_stress_kernel(
 class BackgroundStressController {
 public:
     BackgroundStressController() {
-        void* h_ptr = nullptr;
-        void* d_ptr = nullptr;
-        CUDA_CHECK(cudaHostAlloc(&h_ptr, sizeof(StressControlBlock), cudaHostAllocMapped));
-        std::memset(h_ptr, 0, sizeof(StressControlBlock));
-        CUDA_CHECK(cudaHostGetDevicePointer(&d_ptr, h_ptr, 0));
-        ctrl_host_ = static_cast<StressControlBlock*>(h_ptr);
-        ctrl_dev_ = static_cast<StressControlBlock*>(d_ptr);
-
+        // Keep polling and atomic counters in GPU memory. A separate nonblocking
+        // stream transfers readiness before the measurement and stop after it.
+        CUDA_CHECK(cudaMallocHost(reinterpret_cast<void**>(&ctrl_host_), sizeof(StressControlBlock)));
+        CUDA_CHECK(cudaMalloc(reinterpret_cast<void**>(&ctrl_dev_), sizeof(StressControlBlock)));
+        CUDA_CHECK(cudaStreamCreateWithFlags(&control_stream_, cudaStreamNonBlocking));
 #if CALIB_BACKEND_METAX_MACA
         CUDA_CHECK(cudaStreamCreateWithFlags(&bg_stream_, cudaStreamNonBlocking));
 #else
-        int low_p = 0, high_p = 0;
-        CUDA_CHECK(cudaDeviceGetStreamPriorityRange(&low_p, &high_p));
-        CUDA_CHECK(cudaStreamCreateWithPriority(&bg_stream_, cudaStreamNonBlocking, high_p));
-        (void)low_p;
+        // NOTE: must NOT use a high-priority stream here. On B300 (sm_103a) a
+        // persistent saturating grid on a high-priority stream can starve
+        // default-priority foreground kernels from ever being distributed
+        // (empirically racy: 146-block persistent HIGH grid starved a 1-block
+        // default chase kernel indefinitely; equal priorities always co-schedule).
+        // The wedge manifested as host stuck in cudaStreamSynchronize with
+        // SM=100%/mem~4%. Default priority keeps fg/bg co-scheduling reliable.
+        CUDA_CHECK(cudaStreamCreateWithFlags(&bg_stream_, cudaStreamNonBlocking));
+#endif
+#if CALIB_BACKEND_NVIDIA_CUDA
+        // A lazy module load after launching the waiting foreground CTA
+        // can synchronize the device before the host can open the gate.
+        cudaFuncAttributes attrs{};
+        CUDA_CHECK(cudaFuncGetAttributes(&attrs, detail::persistent_hbm_rw_stress_kernel<0>));
+        CUDA_CHECK(cudaFuncGetAttributes(&attrs, detail::persistent_streaming_tc_gemm_stress_kernel<0>));
 #endif
         d_sink_ = DeviceBuffer<uint32_t>(4);
         d_sink_.zero();
@@ -250,6 +266,8 @@ public:
         if (bg_stream_) {
             cudaStreamDestroy(bg_stream_);
         }
+        cudaStreamDestroy(control_stream_);
+        cudaFree(ctrl_dev_);
         if (ctrl_host_) {
             cudaFreeHost(ctrl_host_);
         }
@@ -262,8 +280,12 @@ public:
         const uint4* d_src, uint4* d_dst, size_t n_vec4, int blocks, int threads = 256) {
         reset_control();
         host_t0_ = std::chrono::steady_clock::now();
+        const size_t steps = n_vec4 / (static_cast<size_t>(blocks) * threads);
+        if (steps < 4) throw std::invalid_argument("HBM stress requires four full grid strides");
+        size_t stride_count = 4;
+        while (stride_count <= steps / 2) stride_count *= 2;
         detail::persistent_hbm_rw_stress_kernel<0><<<blocks, threads, 0, bg_stream_>>>(
-            d_src, d_dst, n_vec4, ctrl_dev_, detail::kDefaultMaxStressIters, d_sink_.data());
+            d_src, d_dst, stride_count - 1, ctrl_dev_, detail::kDefaultMaxStressIters, d_sink_.data());
         CUDA_CHECK(cudaGetLastError());
         running_ = true;
         wait_until_ready(static_cast<uint32_t>(blocks));
@@ -284,14 +306,16 @@ public:
         BackgroundStressMetrics m{};
         if (!running_) return m;
 
-        volatile uint32_t* p_stop = &ctrl_host_->stop_flag;
-        *p_stop = 1u;
-        std::atomic_thread_fence(std::memory_order_seq_cst);
+        ctrl_host_->stop_flag = 1u;
+        CUDA_CHECK(cudaMemcpyAsync(&ctrl_dev_->stop_flag, &ctrl_host_->stop_flag, sizeof(uint32_t),
+                                   cudaMemcpyHostToDevice, control_stream_));
+        CUDA_CHECK(cudaStreamSynchronize(control_stream_));
         CUDA_CHECK(cudaStreamSynchronize(bg_stream_));
+        CUDA_CHECK(cudaMemcpy(ctrl_host_, ctrl_dev_, sizeof(*ctrl_host_), cudaMemcpyDeviceToHost));
         const auto host_t1 = std::chrono::steady_clock::now();
         running_ = false;
 
-        double dur_sec = static_cast<double>(ctrl_host_->max_elapsed_ns) * 1e-9;
+        double dur_sec = static_cast<double>(ctrl_host_->latest_ns - ctrl_host_->earliest_ns) * 1e-9;
         if (dur_sec <= 1e-9) {
             dur_sec = std::max(1e-9, std::chrono::duration<double>(host_t1 - host_t0_).count());
         }
@@ -307,17 +331,26 @@ private:
     void reset_control() {
         if (running_) (void)stop();
         std::memset(ctrl_host_, 0, sizeof(StressControlBlock));
-        std::atomic_thread_fence(std::memory_order_seq_cst);
+        ctrl_host_->earliest_ns = ~0ull;
+        CUDA_CHECK(cudaMemcpyAsync(ctrl_dev_, ctrl_host_, sizeof(*ctrl_host_),
+                                   cudaMemcpyHostToDevice, bg_stream_));
+        CUDA_CHECK(cudaStreamSynchronize(bg_stream_));
     }
 
     void wait_until_ready(uint32_t target_blocks) {
-        volatile const uint32_t* p_ready = &ctrl_host_->ready_blocks;
+
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(40);
-        while (*p_ready < target_blocks) {
-            if (std::chrono::steady_clock::now() >= deadline) break;
-        }
+        do {
+            CUDA_CHECK(cudaMemcpyAsync(&ctrl_host_->ready_blocks, &ctrl_dev_->ready_blocks,
+                                       sizeof(uint32_t), cudaMemcpyDeviceToHost, control_stream_));
+            CUDA_CHECK(cudaStreamSynchronize(control_stream_));
+            if (ctrl_host_->ready_blocks >= target_blocks) return;
+            if (std::chrono::steady_clock::now() >= deadline)
+                throw std::runtime_error("stress grid did not reach requested residency");
+        } while (true);
     }
 
+    cudaStream_t control_stream_ = 0;
     StressControlBlock* ctrl_host_ = nullptr;
     StressControlBlock* ctrl_dev_ = nullptr;
     cudaStream_t bg_stream_ = 0;

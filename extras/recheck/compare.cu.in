@@ -1,0 +1,64 @@
+#include <fstream>
+#include <cstring>
+constexpr size_t L=4096;
+__global__ void publish(){asm volatile("fence.proxy.alias; fence.sc.sys;":::"memory");}
+template<int t> __global__ void sample(const unsigned *in,unsigned *out){
+ int i=threadIdx.x;
+ // 4, 8 and 16 byte multimem reductions at the same 4 KiB allocation.
+ #define DO(OP,S) {  \
+  for (int j=i;j<L/4;j+=blockDim.x) { \
+    unsigned a; asm volatile("multimem.ld_reduce.relaxed.sys.global.add." OP S " %0,[%1];":"=r"(a):"l"(in+j):"memory");out[j]=a;} \
+  for (int j=i*2;j<L/4;j+=2*blockDim.x){ \
+    unsigned a,b;asm volatile("multimem.ld_reduce.relaxed.sys.global.add." OP "v2." S " {%0,%1},[%2];":"=r"(a),"=r"(b):"l"(in+j):"memory");out[L/4+j]=a;out[L/4+j+1]=b;} \
+  for (int j=i*4;j<L/4;j+=4*blockDim.x){ \
+    unsigned a,b,c,d;asm volatile("multimem.ld_reduce.relaxed.sys.global.add." OP "v4." S " {%0,%1,%2,%3},[%4];":"=r"(a),"=r"(b),"=r"(c),"=r"(d):"l"(in+j):"memory"); \
+    out[L/2+j]=a;out[L/2+j+1]=b;out[L/2+j+2]=c;out[L/2+j+3]=d;} }
+ asm volatile("fence.proxy.alias;":::"memory");
+ if constexpr(t==0) DO("","e4m3x4")
+ if constexpr(t==1) DO("acc::f16.","e4m3x4")
+ if constexpr(t==2) DO("","e5m2x4")
+ if constexpr(t==3) DO("acc::f16.","e5m2x4")
+ if constexpr(t==4) DO("","bf16x2")
+ if constexpr(t==5) DO("acc::f32.","bf16x2")
+ if constexpr(t==6) DO("","f16x2")
+ if constexpr(t==7) DO("acc::f32.","f16x2")
+ if constexpr(t==8) DO("","f32")
+ #undef DO
+}
+template<int t> void one(Resources &s, ifstream &inputs,ofstream &outputs,ofstream &saved,int trial){
+ vector<unsigned char> x(L*2),back(L),y(3*L),zero(L,0);
+ if(!inputs.read((char*)x.data(),x.size()))throw runtime_error("input");
+ for(int r=0;r<N;r++){
+   auto src=r<2?x.data()+r*L:zero.data();
+   auto dst=(void*)(s.local[r].addr);
+   CK(cudaSetDevice(r));
+   CK(cudaMemcpy(dst,src,L,cudaMemcpyHostToDevice));
+   publish<<<1,32>>>();CK(cudaDeviceSynchronize());
+   CK(cudaMemcpy(back.data(),dst,L,cudaMemcpyDeviceToHost));
+   if(memcmp(back.data(),src,L))throw runtime_error("local check");
+   if(r<2)saved.write((char*)back.data(),L);
+ }
+ for(int r=0;r<N;r++){
+   CK(cudaSetDevice(r));
+   CK(cudaMemset(s.out[r],0xa5,3*L));
+   sample<t><<<1,128>>>((const unsigned*)s.all.addr,(unsigned*)s.out[r]);
+   CK(cudaGetLastError());CK(cudaDeviceSynchronize());
+   CK(cudaMemcpy(y.data(),s.out[r],3*L,cudaMemcpyDeviceToHost));
+   outputs.write((char*)y.data(),3*L);
+ }
+ printf("%d,%d,%d,%llx,%llx,%llx\n",N,t,trial,(unsigned long long)s.all.addr,(unsigned long long)s.local[0].addr,(unsigned long long)s.local[1].addr);
+}
+int main(int argc,char**argv){
+ int ng=0;CK(cudaGetDeviceCount(&ng));if(argc!=2||ng!=N)return 7;
+ string dir=argv[1];
+ ifstream inputs(dir+"/input.bin",ios::binary);ofstream outputs(dir+"/result.bin",ios::binary),saved(dir+"/readback.bin",ios::binary);
+ puts("members,op,step,mc,rank0,rank1");
+ {Resources s;s.init();
+ for(int r=0;r<N;r++){char pci[64];CK(cudaDeviceGetPCIBusId(pci,sizeof pci,r));fprintf(stderr,"%d %s\n",r,pci);}
+ #define BOTH(t) for(int trial=0;trial<9;++trial)one<t>(s,inputs,outputs,saved,trial)
+ BOTH(0);BOTH(1);BOTH(2);BOTH(3);BOTH(4);BOTH(5);BOTH(6);BOTH(7);BOTH(8);
+ #undef BOTH
+ }
+ outputs.flush();saved.flush();
+ return !outputs||!saved||clean_errors!=0;
+}

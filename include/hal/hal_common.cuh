@@ -154,6 +154,10 @@ __device__ __forceinline__ size_t total_grid_waves() {
 
 __device__ __forceinline__ void prevent_dce_u32(
     uint32_t val, uint32_t* sink, uint32_t impossible_magic = 0xdeadbeefu) {
+    // Anti-silent-degradation: without this barrier, value-range analysis can prove
+    // `val == 0xdeadbeef` is impossible (e.g. when val is an XOR-accumulation of u8/u16
+    // loads), eliminate the store, and then DCE the entire measurement loop.
+    asm volatile("" : "+r"(val));
     if (val == impossible_magic && sink != nullptr) {
         *sink = val;
     }
@@ -161,6 +165,7 @@ __device__ __forceinline__ void prevent_dce_u32(
 
 __device__ __forceinline__ void prevent_dce_u64(
     uint64_t val, uint64_t* sink, uint64_t impossible_magic = 0xdeadbeefcafebabeull) {
+    asm volatile("" : "+l"(val));
     if (val == impossible_magic && sink != nullptr) {
         *sink = val;
     }
@@ -169,6 +174,7 @@ __device__ __forceinline__ void prevent_dce_u64(
 __device__ __forceinline__ void prevent_dce_f32(
     float val, uint32_t* sink, uint32_t impossible_magic = 0x7f800001u) {
     uint32_t bits = bitcast_f32_to_u32(val);
+    asm volatile("" : "+r"(bits));
     if (bits == impossible_magic && sink != nullptr) {
         *sink = bits;
     }
@@ -177,9 +183,41 @@ __device__ __forceinline__ void prevent_dce_f32(
 __device__ __forceinline__ void prevent_dce_f64(
     double val, uint64_t* sink, uint64_t impossible_magic = 0x7ff8000000000001ull) {
     uint64_t bits = bitcast_f64_to_u64(val);
+    asm volatile("" : "+l"(bits));
     if (bits == impossible_magic && sink != nullptr) {
         *sink = bits;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Opaque-value helpers to defeat ptxas compile-time alias analysis.
+//
+// ptxas aggressively performs (a) load CSE for repeated loads from the same
+// address, (b) dead-store elimination for consecutive same-address stores, and
+// (c) compile-time store->load forwarding. All three silently destroy memory
+// microbenchmark patterns (same-address dependency chains) even when the ops
+// sit inside `asm volatile` blocks, because ptxas only sees the final
+// instruction stream. Feeding addresses through expressions whose value ptxas
+// cannot prove (derived from a memory read of a zeroed buffer) gives each
+// address a distinct, unprovable provenance while remaining identical at
+// runtime, so every load/store survives and the true pattern is measured.
+// ---------------------------------------------------------------------------
+__device__ __forceinline__ uint32_t opaque_u32(uint32_t v) {
+    asm volatile("" : "+r"(v));
+    return v;
+}
+
+// Read an opaque zero from a host-zeroed buffer: provably unknown to ptxas
+// (memory load), but exactly 0 at runtime.
+__device__ __forceinline__ uint32_t opaque_zero_u32(const uint32_t* zeroed_buf) {
+    return opaque_u32(*reinterpret_cast<const volatile uint32_t*>(zeroed_buf));
+}
+
+// Returns (base ^ (opaque_zero & literal_mask)): at runtime equal to `base`,
+// but ptxas cannot prove the provenance, so it cannot CSE/DSE/forward through
+// the resulting address.
+__device__ __forceinline__ uint32_t opaque_alias_addr(uint32_t base, uint32_t opaque_zero, uint32_t literal_mask) {
+    return base ^ (opaque_zero & literal_mask);
 }
 
 }  // namespace hal
@@ -275,7 +313,15 @@ struct DeviceContext {
 #endif
     }
     size_t reported_l2_bytes() const { return static_cast<size_t>(prop.l2CacheSize); }
-    double prop_sm_clock_mhz() const { return static_cast<double>(prop.clockRate) / 1000.0; }
+
+    // CUDA 13 removed cudaDeviceProp.clockRate / memoryClockRate / memoryBusWidth.
+    // Query them via cudaDeviceGetAttribute instead (works on CUDA 12.x and 13.x).
+    int device_attr(cudaDeviceAttr attr) const {
+        int v = 0;
+        CUDA_CHECK(cudaDeviceGetAttribute(&v, attr, device_id));
+        return v;
+    }
+    double prop_sm_clock_mhz() const { return static_cast<double>(device_attr(cudaDevAttrClockRate)) / 1000.0; }
 
     bool is_hopper_sm90() const {
 #if CALIB_BACKEND_METAX_MACA
@@ -362,7 +408,7 @@ struct DeviceContext {
         j["supports_tcgen05_i8"] = supports_tcgen05_i8();
         j["driver_reported_l2_bytes"] = static_cast<uint64_t>(prop.l2CacheSize);
         j["total_global_mem_bytes"] = static_cast<uint64_t>(prop.totalGlobalMem);
-        j["memory_bus_width_bits"] = prop.memoryBusWidth;
+        j["memory_bus_width_bits"] = device_attr(cudaDevAttrGlobalMemoryBusWidth);
         j["cuda_driver_version"] = driver_version;
         j["cuda_runtime_version"] = runtime_version;
         return j;

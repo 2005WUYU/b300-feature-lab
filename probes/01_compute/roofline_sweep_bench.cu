@@ -83,9 +83,14 @@ __global__ void probe_roofline_sweep_kernel(
                 hal::tcgen05_cp_32x128b_warpx4_1sm(tc5_tmem_sfb, sf_desc);
                 hal::tcgen05_commit_mbar_1sm(tc5_mbar_u32);
                 hal::mbarrier_wait_parity(tc5_mbar_u32, tc5_phase);
-                tc5_phase ^= 1u;
                 hal::tcgen05_fence_before_thread_sync();
             }
+            // The commit above consumes one mbarrier phase. Flip the parity
+            // tracker UNIFORMLY for every thread: keeping the flip inside the
+            // tid==0 branch desyncs tid0 from the rest of the CTA, and the
+            // second compute_body() commit deadlocks the whole kernel (observed
+            // as a 100% SM spin on B300 sm_103a, full-run roofline L2/fp4).
+            tc5_phase ^= 1u;
             hal::cta_barrier();
         }
         if (tid == 0u) hal::tcgen05_fence_after_thread_sync();

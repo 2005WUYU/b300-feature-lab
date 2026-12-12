@@ -51,7 +51,9 @@ $(TARGET): $(CU_OBJECTS)
 
 $(BUILD_DIR)/%.o: %.cu
 	@mkdir -p $(dir $@)
-	$(NVCC) $(NVCC_FLAGS) -c $< -o $@
+	$(NVCC) $(NVCC_FLAGS) -MMD -MP -c $< -o $@
+
+-include $(CU_OBJECTS:.o=.d)
 
 verify-isa: $(TARGET)
 	$(PYTHON) scripts/verify_isa.py $(TARGET) --arch $(GPU_ARCH)
@@ -73,3 +75,10 @@ fit-b300-profile:
 
 clean:
 	rm -rf $(BUILD_DIR)
+
+.PHONY: test
+test:
+	$(PYTHON) -B -m unittest discover -s fitters
+	$(PYTHON) -B -m unittest discover -s scripts/isa_checks
+	$(PYTHON) -B -m unittest scripts.calibration_checks.test_calibration
+	$(PYTHON) -B scripts/verify_isa.py --self-test

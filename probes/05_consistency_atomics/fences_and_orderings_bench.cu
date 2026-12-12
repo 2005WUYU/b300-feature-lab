@@ -304,11 +304,9 @@ JsonValue run_fences_and_orderings_benchmarks(
 
     auto measure_l1_ord = [&](auto op_tag) -> double {
         constexpr OrderedMemOp Op = decltype(op_tag)::value;
-        probe_ordered_ld_l1warm_latency_kernel<OrderedMemOp::kLdWeakCa><<<1, 1>>>(
-            d_buf.data(), 16, d_clk.data(), d_sink.data());
-        CUDA_CHECK(cudaDeviceSynchronize());
-
-        constexpr int kLo = 8, kHi = 40;
+        // A prior launch can land on a different SM. Each sample traverses
+        // the entire 512-node ring twice before the low endpoint.
+        constexpr int kLo = 32, kHi = 96;
         auto st = run_calibrated_metric(cfg, [&]() -> double {
             uint64_t c0 = 0, c1 = 0;
             probe_ordered_ld_l1warm_latency_kernel<Op><<<1, 1>>>(d_buf.data(), kLo, d_clk.data(), d_sink.data());

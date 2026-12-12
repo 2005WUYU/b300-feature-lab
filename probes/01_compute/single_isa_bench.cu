@@ -98,29 +98,31 @@ __global__ void probe_isa_latency_kernel(
         } else if constexpr (Op == IsaOp::kBf16x2Fma) {
             CALIB_REP_256(hal::alu_bf16x2_fma(a_u, b_u, c_u);)
         } else if constexpr (Op == IsaOp::kInt32Add) {
-            CALIB_REP_256(hal::alu_int32_add(a_u, b_u);)
+            // Fibonacci recurrence keeps every intermediate live.
+            CALIB_REP_128({hal::alu_int32_add(a_u, b_u); hal::alu_int32_add(b_u, a_u);})
         } else if constexpr (Op == IsaOp::kInt32Mad) {
             CALIB_REP_256(hal::alu_int32_mad(a_u, b_u, c_u);)
         } else if constexpr (Op == IsaOp::kInt64Add) {
-            CALIB_REP_256(hal::alu_int64_add(a_u64, b_u64);)
+            CALIB_REP_128({hal::alu_int64_add(a_u64, b_u64); hal::alu_int64_add(b_u64, a_u64);})
         } else if constexpr (Op == IsaOp::kBitwiseLop3) {
             CALIB_REP_256(hal::alu_lop3(a_u, b_u, c_u);)
         } else if constexpr (Op == IsaOp::kFunnelShift) {
             CALIB_REP_256(hal::alu_funnel_shift(a_u, b_u, c_u);)
         } else if constexpr (Op == IsaOp::kCvtF16x2Roundtrip) {
-            CALIB_REP_128(hal::cvt_roundtrip_f16x2_2ops(a_f, b_f);)
+            CALIB_REP_128(hal::cvt_roundtrip_f16x2_2ops(a_f, a_f);)
         } else if constexpr (Op == IsaOp::kCvtBf16x2Roundtrip) {
-            CALIB_REP_128(hal::cvt_roundtrip_bf16x2_2ops(a_f, b_f);)
+            CALIB_REP_128(hal::cvt_roundtrip_bf16x2_2ops(a_f, a_f);)
         } else if constexpr (Op == IsaOp::kCvtE4m3x2Roundtrip) {
-            CALIB_REP_128(hal::cvt_roundtrip_e4m3x2_3ops(a_f, b_f);)
+            CALIB_REP_128(hal::cvt_roundtrip_e4m3x2_3ops(a_f, a_f);)
         } else if constexpr (Op == IsaOp::kCvtS32F32Roundtrip) {
             CALIB_REP_128(hal::cvt_roundtrip_s32_f32_2ops(a_f);)
         } else if constexpr (Op == IsaOp::kCvtE2m1x2Roundtrip) {
-            CALIB_REP_128(hal::cvt_roundtrip_e2m1x2_3ops(a_f, b_f);)
+            CALIB_REP_128(hal::cvt_roundtrip_e2m1x2_3ops(a_f, a_f);)
         }
     }
 
-    uint32_t combined = a_u ^ static_cast<uint32_t>(a_u64) ^
+    uint32_t combined = a_u ^ b_u ^ static_cast<uint32_t>(a_u64 ^ (a_u64 >> 32)) ^
+                        static_cast<uint32_t>(b_u64 ^ (b_u64 >> 32)) ^
                         hal::bitcast_f32_to_u32(a_f) ^ hal::low_u32_from_f64(a_d);
     smem_drain[lane] = combined;
     hal::cta_barrier();
@@ -154,7 +156,6 @@ __global__ void probe_isa_throughput_kernel(
     uint32_t rb = seed_u32 | 3u, rc = 0x9e3779b9u;
 
     uint64_t l0 = r0, l1 = r1, l2 = r2, l3 = r3, l4 = r4, l5 = r5, l6 = r6, l7 = r7;
-    uint64_t lb = rb;
 
     hal::cta_barrier();
     uint64_t start_clk = hal::read_clock64();
@@ -233,11 +234,13 @@ __global__ void probe_isa_throughput_kernel(
                 hal::alu_bf16x2_fma(r6, rb, rc); hal::alu_bf16x2_fma(r7, rb, rc);
             })
         } else if constexpr (Op == IsaOp::kInt32Add) {
+            // Each result has two consumers. ptxas cannot fuse consecutive
+            // additions into half as many three-input instructions.
             CALIB_REP_32({
-                hal::alu_int32_add(r0, rb); hal::alu_int32_add(r1, rb);
-                hal::alu_int32_add(r2, rb); hal::alu_int32_add(r3, rb);
-                hal::alu_int32_add(r4, rb); hal::alu_int32_add(r5, rb);
-                hal::alu_int32_add(r6, rb); hal::alu_int32_add(r7, rb);
+                hal::alu_int32_add(r0, r4); hal::alu_int32_add(r1, r5);
+                hal::alu_int32_add(r2, r6); hal::alu_int32_add(r3, r7);
+                hal::alu_int32_add(r4, r1); hal::alu_int32_add(r5, r2);
+                hal::alu_int32_add(r6, r3); hal::alu_int32_add(r7, r0);
             })
         } else if constexpr (Op == IsaOp::kInt32Mad) {
             CALIB_REP_32({
@@ -248,10 +251,10 @@ __global__ void probe_isa_throughput_kernel(
             })
         } else if constexpr (Op == IsaOp::kInt64Add) {
             CALIB_REP_32({
-                hal::alu_int64_add(l0, lb); hal::alu_int64_add(l1, lb);
-                hal::alu_int64_add(l2, lb); hal::alu_int64_add(l3, lb);
-                hal::alu_int64_add(l4, lb); hal::alu_int64_add(l5, lb);
-                hal::alu_int64_add(l6, lb); hal::alu_int64_add(l7, lb);
+                hal::alu_int64_add(l0, l4); hal::alu_int64_add(l1, l5);
+                hal::alu_int64_add(l2, l6); hal::alu_int64_add(l3, l7);
+                hal::alu_int64_add(l4, l1); hal::alu_int64_add(l5, l2);
+                hal::alu_int64_add(l6, l3); hal::alu_int64_add(l7, l0);
             })
         } else if constexpr (Op == IsaOp::kBitwiseLop3) {
             CALIB_REP_32({
@@ -267,77 +270,63 @@ __global__ void probe_isa_throughput_kernel(
                 hal::alu_funnel_shift(r4, rb, rc); hal::alu_funnel_shift(r5, rb, rc);
                 hal::alu_funnel_shift(r6, rb, rc); hal::alu_funnel_shift(r7, rb, rc);
             })
-        } else if constexpr (Op == IsaOp::kCvtF16x2Roundtrip) {
-            CALIB_REP_32({
-                r0 = hal::cvt_f16x2_from_f32(f0, fb); r1 = hal::cvt_f16x2_from_f32(f1, fb);
-                r2 = hal::cvt_f16x2_from_f32(f2, fb); r3 = hal::cvt_f16x2_from_f32(f3, fb);
-                r4 = hal::cvt_f16x2_from_f32(f4, fb); r5 = hal::cvt_f16x2_from_f32(f5, fb);
-                r6 = hal::cvt_f16x2_from_f32(f6, fb); r7 = hal::cvt_f16x2_from_f32(f7, fb);
-                f0 += fc; f1 += fc;
-            })
-        } else if constexpr (Op == IsaOp::kCvtBf16x2Roundtrip) {
-            CALIB_REP_32({
-                r0 = hal::cvt_bf16x2_from_f32(f0, fb); r1 = hal::cvt_bf16x2_from_f32(f1, fb);
-                r2 = hal::cvt_bf16x2_from_f32(f2, fb); r3 = hal::cvt_bf16x2_from_f32(f3, fb);
-                r4 = hal::cvt_bf16x2_from_f32(f4, fb); r5 = hal::cvt_bf16x2_from_f32(f5, fb);
-                r6 = hal::cvt_bf16x2_from_f32(f6, fb); r7 = hal::cvt_bf16x2_from_f32(f7, fb);
-                f0 += fc; f1 += fc;
-            })
-        } else if constexpr (Op == IsaOp::kCvtE4m3x2Roundtrip) {
-            CALIB_REP_32({
-                uint16_t h0 = hal::cvt_e4m3x2_from_f32(f0, fb);
-                uint16_t h1 = hal::cvt_e4m3x2_from_f32(f1, fb);
-                uint16_t h2 = hal::cvt_e4m3x2_from_f32(f2, fb);
-                uint16_t h3 = hal::cvt_e4m3x2_from_f32(f3, fb);
-                uint16_t h4 = hal::cvt_e4m3x2_from_f32(f4, fb);
-                uint16_t h5 = hal::cvt_e4m3x2_from_f32(f5, fb);
-                uint16_t h6 = hal::cvt_e4m3x2_from_f32(f6, fb);
-                uint16_t h7 = hal::cvt_e4m3x2_from_f32(f7, fb);
-                r0 ^= static_cast<uint32_t>(h0) | (static_cast<uint32_t>(h1) << 16);
-                r1 ^= static_cast<uint32_t>(h2) | (static_cast<uint32_t>(h3) << 16);
-                r2 ^= static_cast<uint32_t>(h4) | (static_cast<uint32_t>(h5) << 16);
-                r3 ^= static_cast<uint32_t>(h6) | (static_cast<uint32_t>(h7) << 16);
-                f0 += fc;
-            })
-        } else if constexpr (Op == IsaOp::kCvtS32F32Roundtrip) {
-            CALIB_REP_32({
-                r0 ^= static_cast<uint32_t>(hal::cvt_s32_from_f32(f0));
-                r1 ^= static_cast<uint32_t>(hal::cvt_s32_from_f32(f1));
-                r2 ^= static_cast<uint32_t>(hal::cvt_s32_from_f32(f2));
-                r3 ^= static_cast<uint32_t>(hal::cvt_s32_from_f32(f3));
-                r4 ^= static_cast<uint32_t>(hal::cvt_s32_from_f32(f4));
-                r5 ^= static_cast<uint32_t>(hal::cvt_s32_from_f32(f5));
-                r6 ^= static_cast<uint32_t>(hal::cvt_s32_from_f32(f6));
-                r7 ^= static_cast<uint32_t>(hal::cvt_s32_from_f32(f7));
-                f0 += fc; f1 += fc;
-            })
-        } else if constexpr (Op == IsaOp::kCvtE2m1x2Roundtrip) {
-            // 4 x cvt_e2m1x4_from_f32 = 8 cvt.e2m1x2.f32 instructions per rep * 32 reps = 256 insts
-            CALIB_REP_32({
-                uint16_t p0 = hal::cvt_e2m1x4_from_f32(f0, f1, f2, f3);
-                uint16_t p1 = hal::cvt_e2m1x4_from_f32(f4, f5, f6, f7);
-                uint16_t p2 = hal::cvt_e2m1x4_from_f32(f0, f2, f4, f6);
-                uint16_t p3 = hal::cvt_e2m1x4_from_f32(f1, f3, f5, f7);
-                r0 ^= static_cast<uint32_t>(p0) | (static_cast<uint32_t>(p1) << 16);
-                r1 ^= static_cast<uint32_t>(p2) | (static_cast<uint32_t>(p3) << 16);
-                f0 += fc; f1 += fc; f2 += fc; f3 += fc;
-                f4 += fc; f5 += fc; f6 += fc; f7 += fc;
-            })
+        } else {
+            // Feed the result bits back into each of eight independent lanes.
+            // Every conversion is live, including the first 31 repetitions.
+            auto convert = [&](float x) {
+                uint32_t bits = 0;
+                if constexpr (Op == IsaOp::kCvtF16x2Roundtrip)
+                    bits = hal::cvt_f16x2_from_f32(fb, x);
+                else if constexpr (Op == IsaOp::kCvtBf16x2Roundtrip)
+                    bits = hal::cvt_bf16x2_from_f32(fb, x);
+                else if constexpr (Op == IsaOp::kCvtE4m3x2Roundtrip) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
+                    asm volatile("{ .reg .b16 lo, hi; "
+                                 "cvt.rn.satfinite.e4m3x2.f32 lo, %1, %2; "
+                                 "cvt.rn.satfinite.e4m3x2.f32 hi, %2, %1; "
+                                 "mov.b32 %0, {lo,hi}; }" : "=r"(bits) : "f"(x), "f"(fb));
+#else
+                    bits = hal::cvt_e4m3x2_from_f32(x, fb) |
+                           (uint32_t(hal::cvt_e4m3x2_from_f32(fb, x)) << 16);
+#endif
+                } else if constexpr (Op == IsaOp::kCvtS32F32Roundtrip)
+                    bits = static_cast<uint32_t>(hal::cvt_s32_from_f32(x));
+                else if constexpr (Op == IsaOp::kCvtE2m1x2Roundtrip) {
+#if HAL_NV_HAS_SM100_ALL
+                    asm volatile("{ .reg .b8 a,b,c,d; "
+                                 "cvt.rn.satfinite.e2m1x2.f32 a, %1, %2; "
+                                 "cvt.rn.satfinite.e2m1x2.f32 b, %2, %1; "
+                                 "cvt.rn.satfinite.e2m1x2.f32 c, %1, %3; "
+                                 "cvt.rn.satfinite.e2m1x2.f32 d, %3, %1; "
+                                 "mov.b32 %0, {a,b,c,d}; }" : "=r"(bits) : "f"(x), "f"(fb), "f"(fc));
+#else
+                    bits = hal::cvt_e2m1x4_from_f32(x, fb, fb, x) |
+                           (uint32_t(hal::cvt_e2m1x4_from_f32(x, fc, fc, x)) << 16);
+#endif
+                }
+                return hal::bitcast_u32_to_f32(bits);
+            };
+            constexpr int calls_per_pack = Op == IsaOp::kCvtE2m1x2Roundtrip ? 4 :
+                                           Op == IsaOp::kCvtE4m3x2Roundtrip ? 2 : 1;
+            #pragma unroll
+            for (int k = 0; k < 32 / calls_per_pack; ++k) {
+                f0 = convert(f0); f1 = convert(f1); f2 = convert(f2); f3 = convert(f3);
+                f4 = convert(f4); f5 = convert(f5); f6 = convert(f6); f7 = convert(f7);
+            }
         }
     }
 
     hal::cta_barrier();
     uint64_t end_clk = hal::read_clock64();
 
+    const uint64_t lmix = l0 ^ l1 ^ l2 ^ l3 ^ l4 ^ l5 ^ l6 ^ l7;
     uint32_t mix = r0 ^ r1 ^ r2 ^ r3 ^ r4 ^ r5 ^ r6 ^ r7 ^
-                   static_cast<uint32_t>(l0 ^ l1 ^ l2 ^ l3 ^ l4 ^ l5 ^ l6 ^ l7) ^
+                   static_cast<uint32_t>(lmix ^ (lmix >> 32)) ^
                    hal::bitcast_f32_to_u32(f0 + f1 + f2 + f3 + f4 + f5 + f6 + f7) ^
                    hal::low_u32_from_f64(d0 + d1 + d2 + d3 + d4 + d5 + d6 + d7);
     hal::prevent_dce_u32(mix, sink);
 
-    if (tid == 0u && blockIdx.x == 0u) {
-        out_sm_cycles[0] = end_clk - start_clk;
-    }
+    record_cta_span(start_clk, end_clk, out_sm_cycles);
 }
 
 // ============================================================================
@@ -376,16 +365,14 @@ __global__ void probe_ilp_tlp_fp32_fma_kernel(
     for (int k = 0; k < ILP; ++k) sum += acc[k];
     hal::prevent_dce_f32(sum, sink);
 
-    if (threadIdx.x == 0u && blockIdx.x == 0u) {
-        out_cycles[0] = end_clk - start_clk;
-    }
+    record_cta_span(start_clk, end_clk, out_cycles);
 }
 
 template <bool UniformOnly>
 __global__ void probe_udp_vs_vector_int32_kernel(
     int iters, uint32_t u_seed, uint32_t u_step, uint64_t* out_cycles, uint32_t* sink) {
-    uint32_t a0 = UniformOnly ? (u_seed + 1u) : (u_seed + threadIdx.x);
-    uint32_t a1 = a0 + 3u, a2 = a0 + 5u, a3 = a0 + 7u;
+    uint32_t a0 = u_seed + (UniformOnly ? blockIdx.x : threadIdx.x);
+    uint32_t a1 = a0 + u_step, a2 = a0 + 5u, a3 = a0 + 7u;
 
     hal::cta_barrier();
     uint64_t start_clk = hal::read_clock64();
@@ -393,20 +380,20 @@ __global__ void probe_udp_vs_vector_int32_kernel(
     #pragma unroll 1
     for (int i = 0; i < iters; ++i) {
         CALIB_REP_64({
-            a0 = a0 * u_step + 1u;
-            a1 = a1 * u_step + 3u;
-            a2 = a2 * u_step + 5u;
-            a3 = a3 * u_step + 7u;
+            a0 += a1;
+            a2 += a3;
+            a1 ^= a2;
+            a3 ^= a0;
         })
     }
 
     hal::cta_barrier();
     uint64_t end_clk = hal::read_clock64();
 
-    hal::prevent_dce_u32(a0 ^ a1 ^ a2 ^ a3, sink);
-    if (threadIdx.x == 0u && blockIdx.x == 0u) {
-        out_cycles[0] = end_clk - start_clk;
-    }
+    // Feed a uniform predicate instead of storing a vector result, which
+    // otherwise causes ptxas to route the entire chain to GPRs.
+    if ((a0 + a1 + a2 + a3) == 0u) atomicAdd(sink, 1u);
+    record_cta_span(start_clk, end_clk, out_cycles);
 }
 
 // ============================================================================
@@ -464,8 +451,7 @@ JsonValue measure_isa_entry(
             kItersHi, 0x3c003c00u, 1.000001f, 1.00000001, d_clk.data(), d_sink.data());
         CUDA_CHECK(cudaMemcpy(&clk_hi, d_clk.data(), sizeof(uint64_t), cudaMemcpyDeviceToHost));
 
-        double delta_clk = static_cast<double>(clk_hi > clk_lo ? (clk_hi - clk_lo) : 1);
-        return kTotalInstsPerSm / delta_clk;
+        return (clk_hi > clk_lo) ? kTotalInstsPerSm / static_cast<double>(clk_hi - clk_lo) : 0.0;
     });
 
     const int full_blocks = ctx.sm_count() * 4;
@@ -492,7 +478,17 @@ JsonValue measure_isa_entry(
     CUDA_CHECK(cudaEventDestroy(ev_stop));
 
     JsonValue entry = JsonValue::object();
-    entry["true_latency_cycles"] = lat_cycles;
+    if constexpr (Op >= IsaOp::kCvtF16x2Roundtrip) {
+        entry["roundtrip_mean_cycles_per_ptx_op"] = lat_cycles;
+        entry["throughput_input"] = "bitwise feedback of packed output";
+    } else {
+        entry["true_latency_cycles"] = lat_cycles;
+    }
+    if constexpr (Op == IsaOp::kCvtE4m3x2Roundtrip || Op == IsaOp::kCvtE2m1x2Roundtrip)
+        entry["throughput_scope"] = "packed conversion including 32-bit pack assembly";
+    if constexpr (Op == IsaOp::kInt64Add)
+        entry["throughput_scope"] = "PTX add.s64 including carry propagation";
+    entry["throughput_sm_stats"] = sm_tput_stats.to_json();
     entry["latency_chain_insts_per_iter"] = latency_insts_per_iter<Op>();
     entry["peak_insts_per_cycle_per_sm"] = sm_tput_stats.median;
     entry["peak_ops_per_cycle_per_sm"] = sm_tput_stats.median * math_ops_per_inst;
@@ -641,7 +637,10 @@ JsonValue run_single_isa_benchmarks(const DeviceContext& ctx, const BenchmarkCon
     JsonValue udp_cmp = JsonValue::object();
     udp_cmp["warp_uniform_scalar_warp_ops_per_cycle_sm"] = udp_warp_ops_cyc;
     udp_cmp["lane_divergent_vector_warp_ops_per_cycle_sm"] = vec_warp_ops_cyc;
-    udp_cmp["udp_speedup_ratio"] = (vec_warp_ops_cyc > 1e-9) ? (udp_warp_ops_cyc / vec_warp_ops_cyc) : 1.0;
+    udp_cmp["operation"] = "128 add + 128 xor, uniform versus lane-varying inputs";
+    udp_cmp["uniform_input_speedup"] = (vec_warp_ops_cyc > 1e-9) ? (udp_warp_ops_cyc / vec_warp_ops_cyc) : 0.0;
+    udp_cmp["udp_speedup_ratio"] = nullptr;
+    udp_cmp["interpretation"] = "Only attribute to UDP after checking UIADD3 and ULOP3 inside the loop";
     res["uniform_datapath_vs_vector"] = std::move(udp_cmp);
 
     return res;

@@ -11,3 +11,11 @@ build/
 *.o
 *.pyc
 .DS_Store
+
+# Machine-specific captures and review inputs stay in the offline handoff.
+/profiles/
+/b300_calibration_audit_report.md
+/b300_dimension_completeness_v2.md
+/extras/verification/tc/prior_summary_*.csv
+/extras/verification/tc/include/
+*.sass

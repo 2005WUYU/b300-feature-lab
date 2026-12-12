@@ -401,7 +401,7 @@ __global__ void probe_tma_4d_im2col_kernel(
 
 [[maybe_unused]] __global__ void probe_tma_cluster_multicast_kernel(
     const uint8_t* __restrict__ g_src, size_t total_tiles, uint32_t full_tile_bytes, uint32_t* sink) {
-    alignas(128) __shared__ uint8_t smem_tile[2][8192];
+    extern __shared__ __align__(128) uint8_t smem_tile[][32768];
     alignas(8) __shared__ uint64_t mbar[2];
 
     const uint32_t cta_rank = hal::cluster_ctaid_x();
@@ -421,7 +421,7 @@ __global__ void probe_tma_4d_im2col_kernel(
     }
     hal::cluster_barrier();
 
-    const uint32_t slice_bytes = full_tile_bytes / cluster_dim;
+    const uint32_t slice_bytes = full_tile_bytes;
     const uint16_t cta_mask = static_cast<uint16_t>((1u << cluster_dim) - 1u);
     const uint32_t num_clusters = gridDim.x / cluster_dim;
     const uint32_t cluster_id = blockIdx.x / cluster_dim;
@@ -440,9 +440,11 @@ __global__ void probe_tma_4d_im2col_kernel(
             hal::mbarrier_arrive_expect_tx(s_mbar[slot], full_tile_bytes);
         }
         hal::cluster_barrier();
-        if (threadIdx.x == 0u) {
-            const uint32_t dst_slice = s_tile_base[slot] + cta_rank * slice_bytes;
-            const uint8_t* src_slice = g_src + t * full_tile_bytes + cta_rank * slice_bytes;
+        // One rotating issuer sends the entire 32 KiB tile to all ranks.
+        // The barrier also guards slot reuse after the prior consumer.
+        if (threadIdx.x == 0u && cta_rank == local_k % cluster_dim) {
+            const uint32_t dst_slice = s_tile_base[slot];
+            const uint8_t* src_slice = g_src + t * full_tile_bytes;
             if (cluster_dim == 1u) {
                 hal::tma_g2s_bulk_1d(dst_slice, src_slice, slice_bytes, s_mbar[slot]);
             } else {
@@ -464,8 +466,8 @@ __global__ void probe_tma_4d_im2col_kernel(
         if (threadIdx.x == 0u) {
             acc ^= *reinterpret_cast<const uint32_t*>(&smem_tile[r_slot][0]);
         }
-        hal::cluster_barrier();
     }
+    hal::cluster_barrier();
 
     if (threadIdx.x == 0u) hal::prevent_dce_u32(acc, sink);
 }
@@ -723,7 +725,11 @@ JsonValue run_tma_benchmarks(
                 static_cast<cuuint64_t>(H * W * C * sizeof(uint16_t))
             };
             int lower_corner[2] = {-1, -1};
-            int upper_corner[2] = {-1, -1};
+            // 3x3 filter: upper corner MUST be {+1,+1}. The previous {-1,-1}
+            // declared a 1x1 filter window, so issuing kernel offsets kw/kh > 0
+            // made the TMA unit raise Illegal Instruction (Xid 13) and poison
+            // the whole CUDA context (observed on B300 sm_103a, sanitizer-verified).
+            int upper_corner[2] = {1, 1};
             cuuint32_t channels_per_pixel = 64;
             cuuint32_t pixels_per_col = 64;
             cuuint32_t e_stride[4] = {1u, 1u, 1u, 1u};
@@ -782,7 +788,9 @@ JsonValue run_tma_benchmarks(
     }
     JsonValue mcast_lut = JsonValue::array();
     JsonValue spec_mcast_lut = JsonValue::object();
-    constexpr uint32_t kMcastTile = 8192;
+    constexpr uint32_t kMcastTile = 32768;
+    CUDA_CHECK(cudaFuncSetAttribute(probe_tma_cluster_multicast_kernel,
+        cudaFuncAttributeMaxDynamicSharedMemorySize, 2 * kMcastTile));
     const size_t mcast_tiles = std::min<size_t>(arena_bytes / kMcastTile, 16384);
 
     if (ctx.supports_tcgen05()) {
@@ -804,6 +812,7 @@ JsonValue run_tma_benchmarks(
 
         cudaLaunchConfig_t lcfg{};
         lcfg.gridDim = dim3(grid_ctas, 1, 1);
+        lcfg.dynamicSmemBytes = 2 * kMcastTile;
         lcfg.blockDim = dim3(128, 1, 1);
         cudaLaunchAttribute attr{};
         attr.id = cudaLaunchAttributeClusterDimension;
@@ -845,6 +854,8 @@ JsonValue run_tma_benchmarks(
 
         JsonValue row = JsonValue::object();
         row["cluster_size"] = c_sz;
+        row["bytes_per_multicast"] = kMcastTile;
+        row["producer_policy"] = "one rotating CTA per tile, double buffered";
         row["aggregate_smem_delivery_gbps"] = st.median;
         row["source_hbm_read_equivalent_gbps"] = st.median / c_sz;
         spec_mcast_lut["cluster_" + std::to_string(c_sz)] = st.median;

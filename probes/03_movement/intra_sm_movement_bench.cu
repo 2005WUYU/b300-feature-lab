@@ -159,41 +159,40 @@ __global__ void probe_ldst_matrix_kernel(int iters, uint64_t* out_cycles, uint32
     uint32_t r0 = lane + 1u, r1 = lane + 2u, r2 = lane + 3u, r3 = lane + 4u;
     uint32_t acc = 0u;
 
+    // Same-address ldmatrix chains are CSE'd and same-address stmatrix chains
+    // are dead-store-eliminated by ptxas, silently collapsing the whole matrix
+    // movement pattern. Opaque-provenance masks (oz == 0 at runtime, read from
+    // the host-zeroed sink buffer) keep all 64 ops with identical runtime
+    // addresses.
+    const uint32_t oz = hal::opaque_zero_u32(sink);
+
     hal::cta_barrier();
     const uint64_t c0 = hal::read_clock64();
 
     #pragma unroll 1
     for (int i = 0; i < iters; ++i) {
-        if constexpr (Op == MatrixMoveOp::kLdMatrixX1) {
-            CALIB_REP_64({
-                hal::ldmatrix_m8n8_x1(r0, s_addr);
+        #pragma unroll
+        for (int k = 0; k < 64; ++k) {
+            const uint32_t addr_k = s_addr ^ (oz & static_cast<uint32_t>(k + 1));
+            if constexpr (Op == MatrixMoveOp::kLdMatrixX1) {
+                hal::ldmatrix_m8n8_x1(r0, addr_k);
                 acc ^= r0;
-            })
-        } else if constexpr (Op == MatrixMoveOp::kLdMatrixX2) {
-            CALIB_REP_64({
-                hal::ldmatrix_m8n8_x2(r0, r1, s_addr);
+            } else if constexpr (Op == MatrixMoveOp::kLdMatrixX2) {
+                hal::ldmatrix_m8n8_x2(r0, r1, addr_k);
                 acc ^= r0 ^ r1;
-            })
-        } else if constexpr (Op == MatrixMoveOp::kLdMatrixX4) {
-            CALIB_REP_64({
-                hal::ldmatrix_m8n8_x4(r0, r1, r2, r3, s_addr);
+            } else if constexpr (Op == MatrixMoveOp::kLdMatrixX4) {
+                hal::ldmatrix_m8n8_x4(r0, r1, r2, r3, addr_k);
                 acc ^= r0 ^ r1 ^ r2 ^ r3;
-            })
-        } else if constexpr (Op == MatrixMoveOp::kLdMatrixX4Trans) {
-            CALIB_REP_64({
-                hal::ldmatrix_m8n8_x4_trans(r0, r1, r2, r3, s_addr);
+            } else if constexpr (Op == MatrixMoveOp::kLdMatrixX4Trans) {
+                hal::ldmatrix_m8n8_x4_trans(r0, r1, r2, r3, addr_k);
                 acc ^= r0 ^ r1 ^ r2 ^ r3;
-            })
-        } else if constexpr (Op == MatrixMoveOp::kStMatrixX4) {
-            CALIB_REP_64({
-                hal::stmatrix_m8n8_x4(s_addr, r0, r1, r2, r3);
+            } else if constexpr (Op == MatrixMoveOp::kStMatrixX4) {
+                hal::stmatrix_m8n8_x4(addr_k, r0, r1, r2, r3);
                 r0 += 1u;
-            })
-        } else if constexpr (Op == MatrixMoveOp::kStMatrixX4Trans) {
-            CALIB_REP_64({
-                hal::stmatrix_m8n8_x4_trans(s_addr, r0, r1, r2, r3);
+            } else if constexpr (Op == MatrixMoveOp::kStMatrixX4Trans) {
+                hal::stmatrix_m8n8_x4_trans(addr_k, r0, r1, r2, r3);
                 r0 += 1u;
-            })
+            }
         }
     }
 
@@ -277,17 +276,37 @@ void probe_tmem_bw_kernel(int iters, uint64_t* out_cycles, uint32_t* sink) {
     const uint64_t sdesc = hal::make_tcgen05_smem_desc(smem_src, 16, 128, hal::Tcgen05SmemSwizzle::kNone);
     uint32_t r16[16];
     for (int k = 0; k < 16; ++k) r16[k] = tid + static_cast<uint32_t>(k);
+    uint32_t acc_ld = 0u;
 
+    const uint32_t oz = hal::opaque_zero_u32(sink + 1);
+    if constexpr (Mode == 0) {
+        // Initialize the entire read footprint outside the timed loop.
+        #pragma unroll
+        for (int k = 0; k < 32; ++k)
+            hal::tcgen05_st_32x32b_x4(tmem_warp_addr + 4*k, tid, k, tid+k, tid^k);
+        hal::tcgen05_wait_st();
+    }
     hal::cta_barrier();
     const uint64_t c0 = hal::read_clock64();
-
     if constexpr (Mode == 0) {
+        // Two groups of eight x16 loads avoid needing 256 live registers.
+        uint32_t r_ld[8][16];
         #pragma unroll 1
         for (int i = 0; i < iters; ++i) {
-            CALIB_REP_16({
-                hal::tcgen05_ld_32x32b_x16(r16, tmem_warp_addr);
-            })
-            hal::tcgen05_wait_ld();
+            #pragma unroll
+            for (int batch = 0; batch < 2; ++batch) {
+                #pragma unroll
+                for (int k = 0; k < 8; ++k) {
+                    const uint32_t addr = (tmem_warp_addr + 16*k) ^ (oz & (i*16 + batch*8 + k));
+                    hal::tcgen05_ld_32x32b_x16(r_ld[k], addr);
+                }
+                hal::tcgen05_wait_ld();
+                #pragma unroll
+                for (int k = 0; k < 8; ++k) {
+                    #pragma unroll
+                    for (int col = 0; col < 16; ++col) acc_ld += r_ld[k][col];
+                }
+            }
         }
     } else if constexpr (Mode == 1) {
         #pragma unroll 1
@@ -320,6 +339,7 @@ void probe_tmem_bw_kernel(int iters, uint64_t* out_cycles, uint32_t* sink) {
 
     uint32_t mix = 0u;
     for (int k = 0; k < 16; ++k) mix ^= r16[k];
+    mix ^= acc_ld;
     if (hal::wave_id_in_cta() == 0u) {
         mix ^= hal::tcgen05_ld_32x32b_x1(tmem_warp_addr);
         hal::tcgen05_wait_ld();
@@ -335,7 +355,7 @@ void probe_tmem_bw_kernel(int iters, uint64_t* out_cycles, uint32_t* sink) {
     }
 }
 
-__global__ void probe_clc_try_cancel_kernel(int iters, uint64_t* out_cycles, uint32_t* sink) {
+__global__ void probe_clc_try_cancel_kernel(uint64_t* out_cycles) {
     alignas(16) __shared__ uint4 s_resp;
     alignas(8)  __shared__ uint64_t s_mbar;
 
@@ -347,34 +367,22 @@ __global__ void probe_clc_try_cancel_kernel(int iters, uint64_t* out_cycles, uin
 
     const uint32_t s_resp_u32 = hal::cvta_smem_u32(&s_resp);
     const uint32_t s_mbar_u32 = hal::cvta_smem_u32(&s_mbar);
-    uint32_t canceled_sum = 0u;
-    uint32_t phase = 0u;
-
-    hal::cta_barrier();
-    const uint64_t c0 = hal::read_clock64();
-
+    // One attempt per executing CTA. After a failed cancellation it is not
+    // valid to issue further attempts on this work queue from that CTA.
     if (threadIdx.x == 0u) {
-        #pragma unroll 1
-        for (int i = 0; i < iters; ++i) {
-            hal::mbarrier_arrive_expect_tx(s_mbar_u32, 16u);
-            hal::clc_try_cancel_1sm(s_resp_u32, s_mbar_u32);
-            hal::mbarrier_wait_parity(s_mbar_u32, phase);
-            phase ^= 1u;
-            canceled_sum += hal::clc_query_cancel_is_canceled(s_resp);
-        }
-    }
-    hal::cta_barrier();
-    const uint64_t c1 = hal::read_clock64();
-
-    if (threadIdx.x == 0u && blockIdx.x == 0u) {
-        out_cycles[0] = c1 - c0;
-        hal::prevent_dce_u32(canceled_sum ^ s_resp.x, sink);
+        const uint64_t c0 = hal::read_clock64();
+        hal::mbarrier_arrive_expect_tx(s_mbar_u32, 16u);
+        hal::clc_try_cancel_1sm(s_resp_u32, s_mbar_u32);
+        hal::mbarrier_wait_parity(s_mbar_u32, 0u);
+        const uint32_t ok = hal::clc_query_cancel_is_canceled(s_resp);
+        const uint64_t dt = hal::read_clock64() - c0;
+        out_cycles[blockIdx.x] = (dt << 1) | ok;
     }
 }
 
 [[maybe_unused]] __global__ void probe_st_async_cluster_kernel(
     int iters, uint64_t* out_cycles, uint32_t* sink) {
-    alignas(128) __shared__ uint4 s_buf[256];
+    alignas(128) __shared__ uint4 s_buf[16 * 128];
     alignas(8)   __shared__ uint64_t s_mbar;
 
     const uint32_t tid = threadIdx.x;
@@ -402,10 +410,12 @@ __global__ void probe_clc_try_cancel_kernel(int iters, uint64_t* out_cycles, uin
     #pragma unroll 1
     for (int i = 0; i < iters; ++i) {
         if (tid == 0u) {
-            hal::mbarrier_arrive_expect_tx(local_mbar, blockDim.x * 16u);
+            hal::mbarrier_arrive_expect_tx(local_mbar, blockDim.x * 16u * 16u);
         }
         hal::cluster_barrier();
-        hal::st_async_shared_cluster_v4(remote_dst, payload, remote_mbar);
+        #pragma unroll
+        for (int j = 0; j < 16; ++j)
+            hal::st_async_shared_cluster_v4(remote_dst + j * blockDim.x * 16u, payload, remote_mbar);
         hal::mbarrier_wait_parity(local_mbar, phase);
         phase ^= 1u;
     }
@@ -601,18 +611,29 @@ JsonValue run_intra_sm_movement_benchmarks(
         bw_move["tmem_cp_32x128b_warpx4_bytes_per_cycle_sm"] =
             measure_tmem_bpc(std::integral_constant<int, 2>{}, 16.0 * 2048.0);
 
-        // CLC try_cancel latency
         {
-            constexpr int kLo = 4, kHi = 20;
-            auto st = run_calibrated_metric(cfg, [&]() -> double {
-                uint64_t c0 = 0, c1 = 0;
-                probe_clc_try_cancel_kernel<<<1, 32>>>(kLo, d_clk.data(), d_sink.data());
-                CUDA_CHECK(cudaMemcpy(&c0, d_clk.data(), sizeof(uint64_t), cudaMemcpyDeviceToHost));
-                probe_clc_try_cancel_kernel<<<1, 32>>>(kHi, d_clk.data(), d_sink.data());
-                CUDA_CHECK(cudaMemcpy(&c1, d_clk.data(), sizeof(uint64_t), cudaMemcpyDeviceToHost));
-                return (c1 > c0) ? static_cast<double>(c1 - c0) / static_cast<double>(kHi - kLo) : 0.0;
-            });
-            bw_move["clc_try_cancel_roundtrip_cycles"] = st.median;
+            const int n = ctx.sm_count() * 128;
+            DeviceBuffer<uint64_t> result(n);
+            std::vector<uint64_t> host(n);
+            std::vector<double> successes, failures;
+            size_t skipped = 0;
+            for (int r = -cfg.effective_warmup(); r < cfg.effective_rounds(); ++r) {
+                result.zero();
+                probe_clc_try_cancel_kernel<<<n, 32>>>(result.data());
+                CUDA_CHECK(cudaMemcpy(host.data(), result.data(), n*sizeof(uint64_t), cudaMemcpyDeviceToHost));
+                if (r < 0) continue;
+                for (uint64_t t : host) {
+                    if (!t) { ++skipped; continue; }
+                    (t & 1 ? successes : failures).push_back(static_cast<double>(t >> 1));
+                }
+            }
+            bw_move["clc_attempt_grid_blocks"] = n;
+            bw_move["clc_success_count"] = static_cast<int>(successes.size());
+            bw_move["clc_failure_count"] = static_cast<int>(failures.size());
+            bw_move["clc_canceled_ctas"] = static_cast<int>(skipped);
+            bw_move["clc_accounting_ok"] = skipped == successes.size();
+            bw_move["clc_success_cycles"] = successes.empty() ? JsonValue(nullptr) : compute_stats(successes).to_json();
+            bw_move["clc_failure_cycles"] = failures.empty() ? JsonValue(nullptr) : compute_stats(failures).to_json();
         }
 
         // st.async.shared::cluster v4 remote SMEM push bandwidth (Cluster=2)
@@ -628,7 +649,7 @@ JsonValue run_intra_sm_movement_benchmarks(
             attr.val.clusterDim = {2u, 1u, 1u};
             lcfg.attrs = &attr;
             lcfg.numAttrs = 1u;
-            const double delta_bytes = static_cast<double>(kHi - kLo) * kThreadsAsync * 16.0;
+            const double delta_bytes = static_cast<double>(kHi - kLo) * kThreadsAsync * 16.0 * 16.0;
             auto st = run_calibrated_metric(cfg, [&]() -> double {
                 uint64_t c0 = 0, c1 = 0;
                 CUDA_CHECK(cudaLaunchKernelEx(&lcfg, probe_st_async_cluster_kernel, kLo, d_clk.data(), d_sink.data()));

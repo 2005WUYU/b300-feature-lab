@@ -33,7 +33,9 @@ __global__ void probe_reg_raw_kernel(
     const uint32_t s_base = hal::cvta_smem_u32(s_buf);
     uint32_t dep_u = 0u;
     float dep_f = 1.3f;
-    uint32_t indep = 0x12345678u + threadIdx.x;
+    // Independent integer filler chain. Repeated immediate additions are
+    // strength-reduced by ptxas into one add regardless of FillerCount.
+    uint32_t indep = 0x12345678u + threadIdx.x + static_cast<uint32_t>(iters);
 
     hal::cta_barrier();
     const uint64_t c0 = hal::read_clock64();
@@ -41,33 +43,43 @@ __global__ void probe_reg_raw_kernel(
     if (threadIdx.x == 0u) {
         #pragma unroll 1
         for (int i = 0; i < iters; ++i) {
-            CALIB_REP_32({
-                if constexpr (Prod == RegProducerKind::kSharedLoad) {
-                    const uint32_t addr = s_base + (dep_u & 127u) * 4u;
-                    dep_u = hal::ld_shared_u32(addr);
-                } else if constexpr (Prod == RegProducerKind::kGlobalLoadL1Hit) {
-                    dep_u = hal::ld_global_ca_u32(g_buf + (dep_u & 127u));
-                } else if constexpr (Prod == RegProducerKind::kGlobalLoadL2Hit) {
-                    dep_u = hal::ld_global_cg_u32(g_buf + (dep_u & 127u));
-                } else if constexpr (Prod == RegProducerKind::kFp32Fma) {
-                    hal::alu_fp32_fma_imm(dep_f, 1.00001f);
-                } else if constexpr (Prod == RegProducerKind::kSfuRcp) {
-                    dep_f = hal::sfu_rcp(dep_f);
-                }
-
-                // Independent filler instructions issued while waiting on Producer
-                _Pragma("unroll")
-                for (int f = 0; f < FillerCount; ++f) {
-                    hal::alu_u32_add_imm1(indep);
-                }
-
-                // Consumer strictly reads Producer's destination register
-                if constexpr (Prod == RegProducerKind::kFp32Fma || Prod == RegProducerKind::kSfuRcp) {
+            if constexpr (Prod == RegProducerKind::kSfuRcp) {
+                // Use a negated operand to retain the native FTZ reciprocal chain.
+                CALIB_REP_32({
+                    dep_f = hal::sfu_rcp(-dep_f);
+                    _Pragma("unroll")
+                    for (int f = 0; f < FillerCount; ++f) {
+                        indep = indep * indep + 7u;
+                    }
                     hal::alu_fp32_add(dep_f, 0.0f);
-                } else {
-                    hal::alu_u32_and_imm127(dep_u);
-                }
-            })
+                })
+            } else {
+                CALIB_REP_32({
+                    if constexpr (Prod == RegProducerKind::kSharedLoad) {
+                        const uint32_t addr = s_base + (dep_u & 127u) * 4u;
+                        dep_u = hal::ld_shared_u32(addr);
+                    } else if constexpr (Prod == RegProducerKind::kGlobalLoadL1Hit) {
+                        dep_u = hal::ld_global_ca_u32(g_buf + (dep_u & 127u));
+                    } else if constexpr (Prod == RegProducerKind::kGlobalLoadL2Hit) {
+                        dep_u = hal::ld_global_cg_u32(g_buf + (dep_u & 127u));
+                    } else if constexpr (Prod == RegProducerKind::kFp32Fma) {
+                        hal::alu_fp32_fma_imm(dep_f, 1.00001f);
+                    }
+
+                    // Independent filler instructions issued while waiting on Producer
+                    _Pragma("unroll")
+                    for (int f = 0; f < FillerCount; ++f) {
+                        indep = indep * indep + 7u;
+                    }
+
+                    // Consumer strictly reads Producer's destination register
+                    if constexpr (Prod == RegProducerKind::kFp32Fma) {
+                        hal::alu_fp32_add(dep_f, 0.0f);
+                    } else {
+                        hal::alu_u32_and_imm127(dep_u);
+                    }
+                })
+            }
         }
         s_buf[0] = dep_u ^ indep ^ hal::bitcast_f32_to_u32(dep_f);
     }
@@ -105,7 +117,10 @@ __global__ void probe_reg_waw_kernel(
                     }
                 } else {
                     if constexpr (UseGlobalLoad) {
-                        aux = hal::ld_global_cg_u32(ptr);
+                        // Baseline must keep every load observable: `aux = ld(...)`
+                        // lets ptxas keep only the final rep's load (aux is overwritten
+                        // each rep). XOR-accumulate so all 32 loads survive.
+                        aux ^= hal::ld_global_cg_u32(ptr);
                         hal::alu_u32_add_imm1(acc);
                     } else {
                         float tmp_f = hal::bitcast_u32_to_f32((acc & 0x007fffffu) | 0x3f800000u);
@@ -139,16 +154,23 @@ __global__ void probe_reg_war_kernel(
     hal::cta_barrier();
     const uint64_t c0 = hal::read_clock64();
 
+    // Opaque zero: ptxas cannot prove address provenance through it, so
+    // dead-store elimination cannot collapse the 32 same-address stores that
+    // build the WAR store-queue pattern. At runtime oz == 0, so every store
+    // still targets the same address as before.
+    const uint32_t oz = hal::opaque_zero_u32(sink);
     #pragma unroll 1
     for (int i = 0; i < iters; ++i) {
-        CALIB_REP_32({
-            uint4* dst = g_out + ((static_cast<uint32_t>(i) * hal::kWaveSize + lane) & 1023u);
+        #pragma unroll
+        for (int k = 0; k < 32; ++k) {
+            uint4* dst = g_out + (((static_cast<uint32_t>(i) * hal::kWaveSize + lane) & 1023u) +
+                                  (oz & static_cast<uint32_t>(k + 1)));
             if constexpr (OverwriteStoreSrc) {
                 hal::reg_war_st_v4_overwrite(dst, v);
             } else {
                 hal::reg_war_st_v4_disjoint(dst, alt, v);
             }
-        })
+        }
     }
 
     if (lane == 0u) s_drain = v.x ^ v.y ^ v.z ^ v.w;
@@ -179,7 +201,16 @@ __global__ void probe_mem_raw_forwarding_kernel(
 
     const uint32_t s_addr = hal::cvta_smem_u32(&s_slot[0]);
     uint32_t val = 1u;
-    uint32_t filler = 7u;
+    uint32_t filler = 7u + static_cast<uint32_t>(iters);
+
+    // ptxas performs compile-time store->load forwarding: ld([s_addr]) after
+    // st([s_addr], val) gets replaced by the stored register, silently deleting
+    // the RAW memory dependency this kernel measures. Derive the load address
+    // through an opaque zero (host-zeroed sink buffer): identical address at
+    // runtime, but unprovable provenance, so forwarding is impossible.
+    const uint32_t oz = hal::opaque_zero_u32(sink);
+    const uint32_t s_addr_opaque = s_addr ^ oz;
+    uint32_t* g_slot_opaque = g_slot + (oz & 1u);
 
     hal::cta_barrier();
     const uint64_t c0 = hal::read_clock64();
@@ -193,23 +224,23 @@ __global__ void probe_mem_raw_forwarding_kernel(
                     hal::st_shared_u32(s_addr, val);
                     _Pragma("unroll")
                     for (int f = 0; f < IndepAluFill; ++f) {
-                        hal::alu_u32_add_imm3(filler);
+                        filler = filler * filler + 7u;
                     }
-                    val = hal::ld_shared_u32(s_addr);
+                    val = hal::ld_shared_u32(s_addr_opaque);
                 } else if constexpr (Space == MemSpaceMode::kGlobalCaL1) {
                     hal::st_global_wb_u32(g_slot, val);
                     _Pragma("unroll")
                     for (int f = 0; f < IndepAluFill; ++f) {
-                        hal::alu_u32_add_imm3(filler);
+                        filler = filler * filler + 7u;
                     }
-                    val = hal::ld_global_ca_u32(g_slot);
+                    val = hal::ld_global_ca_u32(g_slot_opaque);
                 } else {
                     hal::st_global_wt_u32(g_slot, val);
                     _Pragma("unroll")
                     for (int f = 0; f < IndepAluFill; ++f) {
-                        hal::alu_u32_add_imm3(filler);
+                        filler = filler * filler + 7u;
                     }
-                    val = hal::ld_global_cg_u32(g_slot);
+                    val = hal::ld_global_cg_u32(g_slot_opaque);
                 }
             })
         }
@@ -238,6 +269,14 @@ __global__ void probe_mem_war_kernel(
     uint32_t acc = 0u;
     uint32_t wval = 1u;
 
+    // Same-address loads (and the st->ld WAR pair) get CSE'd / compile-time
+    // forwarded by ptxas, silently deleting the memory dependency under test.
+    // Derive the load address through an opaque zero (host-zeroed sink buffer):
+    // identical address at runtime, unprovable provenance at compile time.
+    const uint32_t oz = hal::opaque_zero_u32(sink);
+    const uint32_t s_a_opaque = s_a ^ oz;
+    uint32_t* g_a_opaque = g_a + (oz & 1u);
+
     hal::cta_barrier();
     const uint64_t c0 = hal::read_clock64();
 
@@ -248,10 +287,10 @@ __global__ void probe_mem_war_kernel(
                 uint32_t ld_v = 0u;
                 wval += 1u;
                 if constexpr (SharedSpace) {
-                    ld_v = hal::ld_shared_u32(s_a);
+                    ld_v = hal::ld_shared_u32(s_a_opaque);
                     hal::st_shared_u32(SameAddr ? s_a : s_b, wval);
                 } else {
-                    ld_v = hal::ld_global_ca_u32(g_a);
+                    ld_v = hal::ld_global_ca_u32(g_a_opaque);
                     hal::st_global_wb_u32(SameAddr ? g_a : g_b, wval);
                 }
                 acc ^= ld_v;
@@ -274,6 +313,13 @@ __global__ void probe_mem_waw_coalescing_kernel(
     const uint32_t lane = hal::lane_id();
     uint32_t val = lane + 1u;
 
+    // With SameCacheLine=true all 32 stores per iteration hit the same address
+    // per lane; ptxas dead-store elimination would silently drop all but the
+    // last, destroying the WAW store-queue coalescing pattern under test.
+    // Opaque-provenance offsets (oz == 0 at runtime, from the host-zeroed sink
+    // buffer) keep every store while preserving identical runtime addresses.
+    const uint32_t oz = hal::opaque_zero_u32(sink);
+
     hal::cta_barrier();
     const uint64_t c0 = hal::read_clock64();
 
@@ -282,7 +328,9 @@ __global__ void probe_mem_waw_coalescing_kernel(
         #pragma unroll
         for (int k = 0; k < 32; ++k) {
             // 64 u32 words = 256B spacing guarantees distinct 128B cache lines for both 32-lane and 64-lane waves
-            const size_t offset = SameCacheLine ? lane : (static_cast<size_t>(k) * 64ull + lane);
+            const size_t offset =
+                SameCacheLine ? (static_cast<size_t>(lane) + (oz & static_cast<uint32_t>(k + 1)))
+                              : (static_cast<size_t>(k) * 64ull + lane);
             val += 1u;
             hal::st_global_wb_u32(g_buf + offset, val);
         }
@@ -318,6 +366,8 @@ JsonValue run_data_hazards_benchmarks(const DeviceContext& ctx, const BenchmarkC
     if (cfg.verbose) {
         std::printf("  [Hazards] Probing Register Scoreboard RAW / WAW / WAR stalls ...\n");
     }
+    out["raw_filler_semantics"] =
+        "Independent uint32 IMAD chain per dependency step. Final issue order is compiler scheduled.";
     auto run_reg_raw_curve = [&](auto prod_tag) -> JsonValue {
         constexpr RegProducerKind P = decltype(prod_tag)::value;
         auto run_fill = [&](auto fill_tag) -> double {

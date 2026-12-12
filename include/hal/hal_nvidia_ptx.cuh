@@ -686,6 +686,21 @@ __device__ __forceinline__ float sfu_rcp(float x) {
 #endif
 }
 
+// Non-ftz variant of rcp.approx. ptxas (CUDA 13, sm_100a/sm_103a) algebraically
+// folds chains of identical rcp ops: rcp(rcp(x)) ≡ x, so an even-length dependent
+// chain of MUFU.RCP collapses to nothing and the kernel silently measures ~0
+// cycles. Alternating ftz / non-ftz opcodes defeats the pairwise fold while both
+// still lower to the same MUFU.RCP SASS op.
+__device__ __forceinline__ float sfu_rcp_noftz(float x) {
+#if defined(__CUDA_ARCH__)
+    float y;
+    asm volatile("rcp.approx.f32 %0, %1;" : "=f"(y) : "f"(x));
+    return y;
+#else
+    return 1.0f / x;
+#endif
+}
+
 __device__ __forceinline__ float sfu_tanh_f32(float x) {
 #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 750)
     float y;
@@ -1156,6 +1171,9 @@ __device__ __forceinline__ void tcgen05_alloc_1sm(uint32_t s_tmem_addr, uint32_t
 #if HAL_NV_HAS_SM100_ALL
     asm volatile("tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%0], %1;"
                  :: "r"(s_tmem_addr), "r"(num_cols) : "memory");
+#elif defined(__CUDA_ARCH__)
+    // Unsupported device target. Never access host simulation memory or report a no-op.
+    asm volatile("trap;" ::: "memory");
 #else
     *host_stub_smem_ptr<uint32_t>(s_tmem_addr) = 0u;
     (void)num_cols;
@@ -1166,6 +1184,9 @@ __device__ __forceinline__ void tcgen05_alloc_2sm(uint32_t s_tmem_addr, uint32_t
 #if HAL_NV_HAS_SM100_ALL
     asm volatile("tcgen05.alloc.cta_group::2.sync.aligned.shared::cta.b32 [%0], %1;"
                  :: "r"(s_tmem_addr), "r"(num_cols) : "memory");
+#elif defined(__CUDA_ARCH__)
+    // Unsupported device target. Never access host simulation memory or report a no-op.
+    asm volatile("trap;" ::: "memory");
 #else
     *host_stub_smem_ptr<uint32_t>(s_tmem_addr) = 0u;
     (void)num_cols;
@@ -2068,6 +2089,9 @@ __device__ __forceinline__ void clc_try_cancel_1sm(uint32_t s_resp_b128, uint32_
         "clusterlaunchcontrol.try_cancel.async.shared::cta.mbarrier::complete_tx::bytes.b128 "
         "[%0], [%1];"
         :: "r"(s_resp_b128), "r"(s_mbar) : "memory");
+#elif defined(__CUDA_ARCH__)
+    // Unsupported device target. Never access host simulation memory or report a no-op.
+    asm volatile("trap;" ::: "memory");
 #else
     uint4* p = host_stub_smem_ptr<uint4>(s_resp_b128);
     *p = make_uint4(0u, 0u, 0u, 0u);

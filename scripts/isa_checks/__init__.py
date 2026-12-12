@@ -1,0 +1,85 @@
+"""Public verifier API, including compatibility exports used by existing scripts."""
+
+from .cli import main
+from .disassembly import dump_binary_disassembly
+from .models import KernelIsaRule, RuleCheckResult
+from .opcodes import (
+    NV_ALU_ALL,
+    NV_MMA_SYNC,
+    NV_WGMMA,
+    NV_TCGEN05,
+    NV_TMEM_LDST,
+    NV_CLC,
+    NV_GLOBAL_LD,
+    NV_GLOBAL_ST,
+    NV_GLOBAL_LDST,
+    NV_SMEM_LDST,
+    NV_ANY_LDST,
+    NV_TMA_ALL,
+    NV_FENCE_ALL,
+    NV_ATOMIC_ALL,
+    MX_ALU_ALL,
+    MX_MMA_ALL,
+    MX_MEM_ALL,
+    MX_ATOMIC_ALL,
+    MX_FENCE_ALL,
+)
+from .parsers import (
+    NV_FUNC_HEADER_RE,
+    NV_SASS_INST_RE,
+    OBJDUMP_FUNC_HEADER_RE,
+    OBJDUMP_INST_RE,
+    detect_disassembly_backend,
+    parse_nvidia_sass_dump,
+    parse_metax_objdump,
+    parse_isa_dump,
+)
+from .catalog import ALL_KERNEL_ISA_RULES
+from .selftest import (
+    _build_synthetic_sass_for_sm,
+    _build_synthetic_full_sm90a_sass,
+    _build_synthetic_full_metax_asm,
+    run_self_test,
+)
+from .verification import parse_sm_numeric, verify_isa_kernels
+
+__all__ = [
+    "main",
+    "dump_binary_disassembly",
+    "KernelIsaRule",
+    "RuleCheckResult",
+    "NV_ALU_ALL",
+    "NV_MMA_SYNC",
+    "NV_WGMMA",
+    "NV_TCGEN05",
+    "NV_TMEM_LDST",
+    "NV_CLC",
+    "NV_GLOBAL_LD",
+    "NV_GLOBAL_ST",
+    "NV_GLOBAL_LDST",
+    "NV_SMEM_LDST",
+    "NV_ANY_LDST",
+    "NV_TMA_ALL",
+    "NV_FENCE_ALL",
+    "NV_ATOMIC_ALL",
+    "MX_ALU_ALL",
+    "MX_MMA_ALL",
+    "MX_MEM_ALL",
+    "MX_ATOMIC_ALL",
+    "MX_FENCE_ALL",
+    "NV_FUNC_HEADER_RE",
+    "NV_SASS_INST_RE",
+    "OBJDUMP_FUNC_HEADER_RE",
+    "OBJDUMP_INST_RE",
+    "detect_disassembly_backend",
+    "parse_nvidia_sass_dump",
+    "parse_metax_objdump",
+    "parse_isa_dump",
+    "ALL_KERNEL_ISA_RULES",
+    "_build_synthetic_sass_for_sm",
+    "_build_synthetic_full_sm90a_sass",
+    "_build_synthetic_full_metax_asm",
+    "run_self_test",
+    "parse_sm_numeric",
+    "verify_isa_kernels",
+]

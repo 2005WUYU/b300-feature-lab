@@ -81,11 +81,12 @@ __global__ void probe_ibgda_control_plane_latency_kernel(
 
     // Part A: Pure PCIe zero-copy `ld.acquire.sys` dependent read latency
     uint32_t dep = 0u;
+    const uint32_t zero_mask = hal::opaque_zero_u32(sink + 1);
     const uint64_t tr0 = hal::read_globaltimer();
     for (int i = 0; i < iters; ++i) {
-        const uint32_t* p = mapped_cqe_slot + ((static_cast<uint32_t>(i) * 32u + (dep & 0u)) & 1023u);
+        const uint32_t* p = mapped_cqe_slot + ((static_cast<uint32_t>(i) * 32u + dep) & 1023u);
         const uint32_t v = hal::ld_acquire_sys_u32(p);
-        dep = v & 0u;
+        dep = v & zero_mask;
     }
     const uint64_t tr1 = hal::read_globaltimer();
     out_pcie_read_ns[0] = tr1 - tr0;

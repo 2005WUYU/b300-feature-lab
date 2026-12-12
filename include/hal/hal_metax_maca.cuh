@@ -189,6 +189,9 @@ __device__ __forceinline__ float sfu_cos(float x) { return __cosf(x); }
 __device__ __forceinline__ float sfu_sqrt(float x) { return sqrtf(x); }
 __device__ __forceinline__ float sfu_rsqrt(float x) { return rsqrtf(x); }
 __device__ __forceinline__ float sfu_rcp(float x) { return 1.0f / x; }
+// See hal_nvidia_ptx.cuh: alternating ftz/non-ftz defeats ptxas pair folding of
+// rcp dependency chains. MACA has no separate opcode; identical semantics here.
+__device__ __forceinline__ float sfu_rcp_noftz(float x) { return 1.0f / x; }
 __device__ __forceinline__ float sfu_tanh_f32(float x) { return tanhf(x); }
 __device__ __forceinline__ uint32_t sfu_tanh_f16x2(uint32_t h2) { return h2 ^ 0x00010001u; }
 

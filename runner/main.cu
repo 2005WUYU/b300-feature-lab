@@ -119,7 +119,7 @@ int main(int argc, char** argv) {
     }
 
     JsonValue root = JsonValue::object();
-    root["schema_version"] = "2.0.0-modular-hal";
+    root["schema_version"] = "2.1.0-modular-hal";
     root["timestamp_utc"] = iso8601_utc_now();
 
     if (suite == "all") {
@@ -308,6 +308,10 @@ int main(int argc, char** argv) {
     env["max_inter_probe_clock_span_pct"] = max_clock_span_pct;
     env["clock_stable"] = (clock_drift_pct < 2.0 && !any_throttled);
     env["thermal_throttling_detected"] = any_throttled;
+    env["suite"] = suite;
+    env["quick_mode"] = cfg.quick_mode;
+    env["warmup_rounds"] = cfg.effective_warmup();
+    env["timed_rounds"] = cfg.effective_rounds();
     env["adaptive_sweep_enabled"] = cfg.enable_adaptive_sweep;
     env["ibgda_uar_bar_override_active"] = (cfg.ibgda_uar_bar_ptr != 0);
     env["nvml_pre"] = pre_nvml.to_json();

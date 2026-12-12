@@ -5,6 +5,9 @@
 
 #if defined(__linux__) || defined(__APPLE__)
 #include <dlfcn.h>
+#if defined(__linux__)
+#include <cuda_runtime_api.h>
+#endif
 #endif
 
 #include "json_writer.hpp"
@@ -13,6 +16,8 @@ namespace gpucalib {
 
 struct NvmlSnapshot {
     bool available = false;
+    std::string pci_bus_id;
+    std::string nvml_uuid;
     uint32_t sm_clock_mhz = 0;
     uint32_t mem_clock_mhz = 0;
     uint32_t max_sm_clock_mhz = 0;
@@ -23,6 +28,8 @@ struct NvmlSnapshot {
     JsonValue to_json() const {
         JsonValue j = JsonValue::object();
         j["nvml_available"] = available;
+        if (!pci_bus_id.empty()) j["cuda_pci_bus_id"] = pci_bus_id;
+        if (!nvml_uuid.empty()) j["nvml_uuid"] = nvml_uuid;
         if (available) {
             j["sm_clock_mhz"] = sm_clock_mhz;
             j["mem_clock_mhz"] = mem_clock_mhz;
@@ -50,10 +57,11 @@ public:
         fn_init_ = reinterpret_cast<InitFn>(dlsym(handle_, "nvmlInit_v2"));
         if (!fn_init_) fn_init_ = reinterpret_cast<InitFn>(dlsym(handle_, "nvmlInit"));
         fn_shutdown_ = reinterpret_cast<ShutdownFn>(dlsym(handle_, "nvmlShutdown"));
-        fn_get_handle_ = reinterpret_cast<GetHandleByIdxFn>(dlsym(handle_, "nvmlDeviceGetHandleByIndex_v2"));
+        fn_get_handle_ = reinterpret_cast<GetHandleByPciFn>(dlsym(handle_, "nvmlDeviceGetHandleByPciBusId_v2"));
         if (!fn_get_handle_) {
-            fn_get_handle_ = reinterpret_cast<GetHandleByIdxFn>(dlsym(handle_, "nvmlDeviceGetHandleByIndex"));
+            fn_get_handle_ = reinterpret_cast<GetHandleByPciFn>(dlsym(handle_, "nvmlDeviceGetHandleByPciBusId"));
         }
+        fn_uuid_ = reinterpret_cast<GetUuidFn>(dlsym(handle_, "nvmlDeviceGetUUID"));
         fn_get_clock_ = reinterpret_cast<GetClockInfoFn>(dlsym(handle_, "nvmlDeviceGetClockInfo"));
         fn_get_max_clock_ = reinterpret_cast<GetClockInfoFn>(dlsym(handle_, "nvmlDeviceGetMaxClockInfo"));
         fn_get_temp_ = reinterpret_cast<GetTempFn>(dlsym(handle_, "nvmlDeviceGetTemperature"));
@@ -82,11 +90,16 @@ public:
     NvmlSnapshot query(int device_index) const {
         NvmlSnapshot snap{};
 #if defined(__linux__)
+        // CUDA_VISIBLE_DEVICES may renumber CUDA ordinals independently of
+        // NVML. Bind to the physical PCI function, never to a guessed ordinal.
+        char bus[32] = {};
+        if (cudaDeviceGetPCIBusId(bus, sizeof(bus), device_index) != cudaSuccess) return snap;
+        snap.pci_bus_id = bus;
         if (!initialized_) return snap;
         void* dev = nullptr;
-        if (fn_get_handle_(static_cast<unsigned int>(device_index), &dev) != 0 || !dev) {
-            return snap;
-        }
+        if (fn_get_handle_(bus, &dev) != 0 || !dev) return snap;
+        char uuid[96] = {};
+        if (fn_uuid_ && fn_uuid_(dev, uuid, sizeof(uuid)) == 0) snap.nvml_uuid = uuid;
         snap.available = true;
         // NVML_CLOCK_SM = 1, NVML_CLOCK_MEM = 2, NVML_TEMPERATURE_GPU = 0
         (void)fn_get_clock_(dev, 1u, &snap.sm_clock_mhz);
@@ -111,7 +124,8 @@ private:
 #if defined(__linux__)
     using InitFn = int (*)();
     using ShutdownFn = int (*)();
-    using GetHandleByIdxFn = int (*)(unsigned int, void**);
+    using GetHandleByPciFn = int (*)(const char*, void**);
+    using GetUuidFn = int (*)(void*, char*, unsigned int);
     using GetClockInfoFn = int (*)(void*, unsigned int, unsigned int*);
     using GetTempFn = int (*)(void*, unsigned int, unsigned int*);
     using GetPowerFn = int (*)(void*, unsigned int*);
@@ -120,7 +134,8 @@ private:
     bool initialized_ = false;
     InitFn fn_init_ = nullptr;
     ShutdownFn fn_shutdown_ = nullptr;
-    GetHandleByIdxFn fn_get_handle_ = nullptr;
+    GetUuidFn fn_uuid_ = nullptr;
+    GetHandleByPciFn fn_get_handle_ = nullptr;
     GetClockInfoFn fn_get_clock_ = nullptr;
     GetClockInfoFn fn_get_max_clock_ = nullptr;
     GetTempFn fn_get_temp_ = nullptr;

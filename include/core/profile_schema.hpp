@@ -8,6 +8,8 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -16,6 +18,13 @@
 
 namespace gpucalib {
 
+// Throughput, latency and capacity must be positive to be usable.
+// The legacy numeric structs use zero for "missing". Keep it out of JSON.
+template <typename T>
+inline JsonValue positive_profile_metric(T value) {
+    return value > 0 ? JsonValue(value) : JsonValue(nullptr);
+}
+
 struct FittedParamRecord {
     std::string param_name;
     double value = 0.0;
@@ -23,7 +32,7 @@ struct FittedParamRecord {
     SoftwareStackTier tier = SoftwareStackTier::kS1_BareIsaToolchain;
     std::string formula_desc;
     std::vector<std::string> source_probes;
-    double fit_mape_pct = 0.0;
+    double fit_mape_pct = std::numeric_limits<double>::quiet_NaN();
 
     JsonValue to_json() const {
         JsonValue j = JsonValue::object();
@@ -54,13 +63,14 @@ struct FittedParamRecord {
         if (const auto* p = j.find("source_probes")) {
             for (const auto& item : p->as_array()) r.source_probes.push_back(item.as_string());
         }
-        if (const auto* p = j.find("fit_mape_pct")) r.fit_mape_pct = p->as_double();
+        if (const auto* p = j.find("fit_mape_pct")) r.fit_mape_pct = p->as_double(r.fit_mape_pct);
         return r;
     }
 };
 
 struct CalibratedUnitEntry {
     std::string unit_name;
+    double single_group_drain_cycles = 0.0;  // async MMA + commit + wait
     double true_latency_cycles = 0.0;        // S0
     double peak_ops_per_cycle_per_sm = 0.0;  // S1
     double full_chip_sustained_tops = 0.0;   // S1
@@ -69,9 +79,10 @@ struct CalibratedUnitEntry {
     JsonValue to_json() const {
         JsonValue j = JsonValue::object();
         j["unit_name"] = unit_name;
-        j["true_latency_cycles"] = true_latency_cycles;
-        j["peak_ops_per_cycle_per_sm"] = peak_ops_per_cycle_per_sm;
-        j["full_chip_sustained_tops"] = full_chip_sustained_tops;
+        j["single_group_drain_cycles"] = positive_profile_metric(single_group_drain_cycles);
+        j["true_latency_cycles"] = positive_profile_metric(true_latency_cycles);
+        j["peak_ops_per_cycle_per_sm"] = positive_profile_metric(peak_ops_per_cycle_per_sm);
+        j["full_chip_sustained_tops"] = positive_profile_metric(full_chip_sustained_tops);
         j["tier"] = tier_to_cstr(tier);
         return j;
     }
@@ -79,6 +90,7 @@ struct CalibratedUnitEntry {
     static CalibratedUnitEntry from_json(const JsonValue& j) {
         CalibratedUnitEntry u{};
         if (const auto* p = j.find("unit_name")) u.unit_name = p->as_string();
+        if (const auto* p = j.find("single_group_drain_cycles")) u.single_group_drain_cycles = p->as_double();
         if (const auto* p = j.find("true_latency_cycles")) u.true_latency_cycles = p->as_double();
         if (const auto* p = j.find("peak_ops_per_cycle_per_sm")) u.peak_ops_per_cycle_per_sm = p->as_double();
         if (const auto* p = j.find("full_chip_sustained_tops")) u.full_chip_sustained_tops = p->as_double();
@@ -95,12 +107,13 @@ struct CalibratedModelSummary {
     std::string device_name;
     std::string arch_code;
     int sm_count = 0;
-    int wave_size = 32;
+    int wave_size = 0;
     uint64_t l1_capacity_bytes = 0;
     uint64_t tmem_per_sm_bytes = 0;
     uint64_t l2_local_partition_bytes = 0;
     uint64_t l2_total_bytes = 0;
     double l1_hit_cycles = 0.0;
+    double l2_cg_hit_cycles = 0.0;
     double l2_near_hit_cycles = 0.0;
     double l2_far_hit_cycles = 0.0;
     double hbm_zero_load_cycles = 0.0;
@@ -109,12 +122,12 @@ struct CalibratedModelSummary {
     // S1: Bare ISA / Toolchain Ceilings
     double burst_sm_clock_mhz = 0.0;
     double sustained_sm_clock_mhz = 0.0;
-    double roofline_lp_exponent = 4.0;
+    double roofline_lp_exponent = 0;
     double hbm_peak_read_gbps = 0.0;
     double hbm_peak_write_gbps = 0.0;
     double hbm_peak_2r1w_gbps = 0.0;
-    double loaded_latency_max_multiplier = 1.0;
-    double inflight_bytes_per_wave_base = 512.0;
+    double loaded_latency_max_multiplier = 0;
+    double inflight_bytes_per_wave_base = 0;
     double tma_peak_g2s_gbps = 0.0;
     double cp_async_peak_g2s_gbps = 0.0;
     double tmem_ld_peak_gbps = 0.0;
@@ -129,8 +142,8 @@ struct CalibratedModelSummary {
     double ce_h2d_peak_gbps = 0.0;
     double ce_d2h_peak_gbps = 0.0;
     double ce_d2d_payload_gbps = 0.0;
-    double ce_overlap_compute_slowdown_pct = 0.0;
-    bool ibgda_doorbell_is_host_simulated = true;
+    double ce_overlap_compute_slowdown_pct = std::numeric_limits<double>::quiet_NaN();
+    std::optional<bool> ibgda_doorbell_is_host_simulated;
 
     // Provenance records
     std::vector<FittedParamRecord> fitted_records;
@@ -140,34 +153,35 @@ struct CalibratedModelSummary {
         s0["tier"] = "S0";
         s0["device_name"] = device_name;
         s0["arch_code"] = arch_code;
-        s0["sm_count"] = sm_count;
-        s0["wave_size"] = wave_size;
-        s0["l1_capacity_bytes"] = l1_capacity_bytes;
-        s0["tmem_per_sm_bytes"] = tmem_per_sm_bytes;
-        s0["l2_local_partition_bytes"] = l2_local_partition_bytes;
-        s0["l2_total_bytes"] = l2_total_bytes;
-        s0["l1_hit_cycles"] = l1_hit_cycles;
-        s0["l2_near_hit_cycles"] = l2_near_hit_cycles;
-        s0["l2_far_hit_cycles"] = l2_far_hit_cycles;
-        s0["hbm_zero_load_cycles"] = hbm_zero_load_cycles;
-        s0["littles_law_half_sat_bytes"] = littles_law_half_sat_bytes;
+        s0["sm_count"] = positive_profile_metric(sm_count);
+        s0["wave_size"] = positive_profile_metric(wave_size);
+        s0["l1_capacity_bytes"] = positive_profile_metric(l1_capacity_bytes);
+        s0["tmem_per_sm_bytes"] = positive_profile_metric(tmem_per_sm_bytes);
+        s0["l2_local_partition_bytes"] = positive_profile_metric(l2_local_partition_bytes);
+        s0["l2_total_bytes"] = positive_profile_metric(l2_total_bytes);
+        s0["l1_hit_cycles"] = positive_profile_metric(l1_hit_cycles);
+        s0["l2_cg_hit_cycles"] = positive_profile_metric(l2_cg_hit_cycles);
+        s0["l2_near_hit_cycles"] = positive_profile_metric(l2_near_hit_cycles);
+        s0["l2_far_hit_cycles"] = positive_profile_metric(l2_far_hit_cycles);
+        s0["hbm_zero_load_cycles"] = positive_profile_metric(hbm_zero_load_cycles);
+        s0["littles_law_half_sat_bytes"] = positive_profile_metric(littles_law_half_sat_bytes);
 
         JsonValue s1 = JsonValue::object();
         s1["tier"] = "S1";
-        s1["burst_sm_clock_mhz"] = burst_sm_clock_mhz;
-        s1["sustained_sm_clock_mhz"] = sustained_sm_clock_mhz;
-        s1["roofline_lp_exponent"] = roofline_lp_exponent;
-        s1["hbm_peak_read_gbps"] = hbm_peak_read_gbps;
-        s1["hbm_peak_write_gbps"] = hbm_peak_write_gbps;
-        s1["hbm_peak_2r1w_gbps"] = hbm_peak_2r1w_gbps;
-        s1["loaded_latency_max_multiplier"] = loaded_latency_max_multiplier;
-        s1["inflight_bytes_per_wave_base"] = inflight_bytes_per_wave_base;
-        s1["tma_peak_g2s_gbps"] = tma_peak_g2s_gbps;
-        s1["cp_async_peak_g2s_gbps"] = cp_async_peak_g2s_gbps;
-        s1["tmem_ld_peak_gbps"] = tmem_ld_peak_gbps;
-        s1["tmem_cp_peak_gbps"] = tmem_cp_peak_gbps;
-        s1["single_hotspot_atomic_gops"] = single_hotspot_atomic_gops;
-        s1["distributed_atomic_peak_gops"] = distributed_atomic_peak_gops;
+        s1["burst_sm_clock_mhz"] = positive_profile_metric(burst_sm_clock_mhz);
+        s1["sustained_sm_clock_mhz"] = positive_profile_metric(sustained_sm_clock_mhz);
+        s1["roofline_lp_exponent"] = positive_profile_metric(roofline_lp_exponent);
+        s1["hbm_peak_read_gbps"] = positive_profile_metric(hbm_peak_read_gbps);
+        s1["hbm_peak_write_gbps"] = positive_profile_metric(hbm_peak_write_gbps);
+        s1["hbm_peak_2r1w_gbps"] = positive_profile_metric(hbm_peak_2r1w_gbps);
+        s1["loaded_latency_max_multiplier"] = positive_profile_metric(loaded_latency_max_multiplier);
+        s1["inflight_bytes_per_wave_base"] = positive_profile_metric(inflight_bytes_per_wave_base);
+        s1["tma_peak_g2s_gbps"] = positive_profile_metric(tma_peak_g2s_gbps);
+        s1["cp_async_peak_g2s_gbps"] = positive_profile_metric(cp_async_peak_g2s_gbps);
+        s1["tmem_ld_peak_gbps"] = positive_profile_metric(tmem_ld_peak_gbps);
+        s1["tmem_cp_peak_gbps"] = positive_profile_metric(tmem_cp_peak_gbps);
+        s1["single_hotspot_atomic_gops"] = positive_profile_metric(single_hotspot_atomic_gops);
+        s1["distributed_atomic_peak_gops"] = positive_profile_metric(distributed_atomic_peak_gops);
 
         JsonValue units_j = JsonValue::object();
         for (const auto& kv : compute_units) {
@@ -185,11 +199,12 @@ struct CalibratedModelSummary {
 
         JsonValue s2 = JsonValue::object();
         s2["tier"] = "S2";
-        s2["ce_h2d_peak_gbps"] = ce_h2d_peak_gbps;
-        s2["ce_d2h_peak_gbps"] = ce_d2h_peak_gbps;
-        s2["ce_d2d_payload_gbps"] = ce_d2d_payload_gbps;
+        s2["ce_h2d_peak_gbps"] = positive_profile_metric(ce_h2d_peak_gbps);
+        s2["ce_d2h_peak_gbps"] = positive_profile_metric(ce_d2h_peak_gbps);
+        s2["ce_d2d_payload_gbps"] = positive_profile_metric(ce_d2d_payload_gbps);
         s2["ce_overlap_compute_slowdown_pct"] = ce_overlap_compute_slowdown_pct;
-        s2["ibgda_doorbell_is_host_simulated"] = ibgda_doorbell_is_host_simulated;
+        s2["ibgda_doorbell_is_host_simulated"] = ibgda_doorbell_is_host_simulated
+            ? JsonValue(*ibgda_doorbell_is_host_simulated) : JsonValue(nullptr);
 
         JsonValue recs = JsonValue::array();
         for (const auto& r : fitted_records) recs.push_back(r.to_json());
@@ -208,12 +223,13 @@ struct CalibratedModelSummary {
             if (const auto* p = s0->find("device_name")) m.device_name = p->as_string();
             if (const auto* p = s0->find("arch_code")) m.arch_code = p->as_string();
             if (const auto* p = s0->find("sm_count")) m.sm_count = static_cast<int>(p->as_int64());
-            if (const auto* p = s0->find("wave_size")) m.wave_size = static_cast<int>(p->as_int64(32));
+            if (const auto* p = s0->find("wave_size")) m.wave_size = static_cast<int>(p->as_int64());
             if (const auto* p = s0->find("l1_capacity_bytes")) m.l1_capacity_bytes = p->as_uint64();
             if (const auto* p = s0->find("tmem_per_sm_bytes")) m.tmem_per_sm_bytes = p->as_uint64();
             if (const auto* p = s0->find("l2_local_partition_bytes")) m.l2_local_partition_bytes = p->as_uint64();
             if (const auto* p = s0->find("l2_total_bytes")) m.l2_total_bytes = p->as_uint64();
             if (const auto* p = s0->find("l1_hit_cycles")) m.l1_hit_cycles = p->as_double();
+            if (const auto* p = s0->find("l2_cg_hit_cycles")) m.l2_cg_hit_cycles = p->as_double();
             if (const auto* p = s0->find("l2_near_hit_cycles")) m.l2_near_hit_cycles = p->as_double();
             if (const auto* p = s0->find("l2_far_hit_cycles")) m.l2_far_hit_cycles = p->as_double();
             if (const auto* p = s0->find("hbm_zero_load_cycles")) m.hbm_zero_load_cycles = p->as_double();
@@ -222,12 +238,12 @@ struct CalibratedModelSummary {
         if (const auto* s1 = out.find("s1_bare_isa_ceilings")) {
             if (const auto* p = s1->find("burst_sm_clock_mhz")) m.burst_sm_clock_mhz = p->as_double();
             if (const auto* p = s1->find("sustained_sm_clock_mhz")) m.sustained_sm_clock_mhz = p->as_double();
-            if (const auto* p = s1->find("roofline_lp_exponent")) m.roofline_lp_exponent = p->as_double(4.0);
+            if (const auto* p = s1->find("roofline_lp_exponent")) m.roofline_lp_exponent = p->as_double();
             if (const auto* p = s1->find("hbm_peak_read_gbps")) m.hbm_peak_read_gbps = p->as_double();
             if (const auto* p = s1->find("hbm_peak_write_gbps")) m.hbm_peak_write_gbps = p->as_double();
             if (const auto* p = s1->find("hbm_peak_2r1w_gbps")) m.hbm_peak_2r1w_gbps = p->as_double();
-            if (const auto* p = s1->find("loaded_latency_max_multiplier")) m.loaded_latency_max_multiplier = p->as_double(1.0);
-            if (const auto* p = s1->find("inflight_bytes_per_wave_base")) m.inflight_bytes_per_wave_base = p->as_double(512.0);
+            if (const auto* p = s1->find("loaded_latency_max_multiplier")) m.loaded_latency_max_multiplier = p->as_double();
+            if (const auto* p = s1->find("inflight_bytes_per_wave_base")) m.inflight_bytes_per_wave_base = p->as_double();
             if (const auto* p = s1->find("tma_peak_g2s_gbps")) m.tma_peak_g2s_gbps = p->as_double();
             if (const auto* p = s1->find("cp_async_peak_g2s_gbps")) m.cp_async_peak_g2s_gbps = p->as_double();
             if (const auto* p = s1->find("tmem_ld_peak_gbps")) m.tmem_ld_peak_gbps = p->as_double();
@@ -250,8 +266,9 @@ struct CalibratedModelSummary {
             if (const auto* p = s2->find("ce_h2d_peak_gbps")) m.ce_h2d_peak_gbps = p->as_double();
             if (const auto* p = s2->find("ce_d2h_peak_gbps")) m.ce_d2h_peak_gbps = p->as_double();
             if (const auto* p = s2->find("ce_d2d_payload_gbps")) m.ce_d2d_payload_gbps = p->as_double();
-            if (const auto* p = s2->find("ce_overlap_compute_slowdown_pct")) m.ce_overlap_compute_slowdown_pct = p->as_double();
-            if (const auto* p = s2->find("ibgda_doorbell_is_host_simulated")) m.ibgda_doorbell_is_host_simulated = p->as_bool(true);
+            if (const auto* p = s2->find("ce_overlap_compute_slowdown_pct")) m.ce_overlap_compute_slowdown_pct = p->as_double(m.ce_overlap_compute_slowdown_pct);
+            if (const auto* p = s2->find("ibgda_doorbell_is_host_simulated"); p && p->is_bool())
+                m.ibgda_doorbell_is_host_simulated = p->as_bool();
         }
         if (const auto* recs = out.find("fitted_parameter_records")) {
             for (const auto& r : recs->as_array()) {

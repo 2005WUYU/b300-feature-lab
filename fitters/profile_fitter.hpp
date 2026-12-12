@@ -34,20 +34,20 @@ inline double calc_mape_pct(const std::vector<double>& actuals, const std::vecto
     return (cnt > 0) ? (sum_rel / static_cast<double>(cnt)) : 0.0;
 }
 
-// Least-squares log-relative fit of Smooth-Roofline exponent p in [1.3, 12.0]:
+// Least-squares relative fit of Smooth-Roofline exponent p in [1.3, 12.0]:
 //   P_pred(AI) = ( (AI * BW_0)^(-p) + P_peak^(-p) )^(-1/p)
 inline std::pair<double, double> fit_smooth_roofline_p(const JsonValue& curve_summary) {
     const auto* pts_j = curve_summary.find("sweep_points");
     const auto* bw0_j = curve_summary.find("zero_compute_peak_bw_gbps");
     const auto* pk_j = curve_summary.find("asymptotic_peak_tflops_or_tops");
     if (!pts_j || !bw0_j || !pk_j || !pts_j->is_array()) {
-        return {4.0, 0.0};
+        return {0.0, 0.0};
     }
 
     const double bw_gbps = bw0_j->as_double();
     const double peak_tflops = pk_j->as_double();
     if (bw_gbps <= 1e-9 || peak_tflops <= 1e-9) {
-        return {4.0, 0.0};
+        return {0.0, 0.0};
     }
 
     std::vector<double> ais;
@@ -63,7 +63,7 @@ inline std::pair<double, double> fit_smooth_roofline_p(const JsonValue& curve_su
             actuals.push_back(pf);
         }
     }
-    if (ais.size() < 3) return {4.0, 0.0};
+    if (ais.size() < 3) return {0.0, 0.0};
 
     auto eval_pred = [&](double ai, double p) -> double {
         const double mem_bound_tflops = (ai * bw_gbps) * 1e-3;
@@ -72,7 +72,7 @@ inline std::pair<double, double> fit_smooth_roofline_p(const JsonValue& curve_su
         return std::pow(inv_m + inv_c, -1.0 / p);
     };
 
-    double best_p = 4.0;
+    double best_p = 0.0;
     double best_loss = 1e300;
     for (int step = 130; step <= 1200; ++step) {
         const double cand_p = static_cast<double>(step) * 0.01;
@@ -88,6 +88,10 @@ inline std::pair<double, double> fit_smooth_roofline_p(const JsonValue& curve_su
         }
     }
 
+    // A boundary solution gives no interior optimum over the search range.
+    const double ridge = peak_tflops * 1000.0 / bw_gbps;
+    if (best_p <= 1.3 || best_p >= 12.0 || *std::min_element(ais.begin(), ais.end()) >= ridge ||
+        *std::max_element(ais.begin(), ais.end()) <= ridge) return {0.0, 0.0};
     std::vector<double> preds(ais.size());
     for (size_t i = 0; i < ais.size(); ++i) {
         preds[i] = eval_pred(ais[i], best_p);
@@ -95,13 +99,13 @@ inline std::pair<double, double> fit_smooth_roofline_p(const JsonValue& curve_su
     return {best_p, calc_mape_pct(actuals, preds)};
 }
 
-// Least-squares fit of per-wave effective in-flight bytes V_wave on Little's Law curve:
+// Median inverse estimate of per-wave effective in-flight bytes V_wave on Little's Law curve:
 //   BW_pred(W) = BW_peak * (W * V_wave) / (W * V_wave + V_half)
 inline std::pair<double, double> fit_inflight_bytes_per_wave(
     const JsonValue& littles_law_obj, double bw_peak, double v_half_bytes) {
     const auto* curve_j = littles_law_obj.find("concurrency_curve");
     if (!curve_j || !curve_j->is_array() || bw_peak <= 1e-9 || v_half_bytes <= 1e-6) {
-        return {512.0, 0.0};
+        return {0.0, 0.0};
     }
 
     std::vector<double> waves;
@@ -114,24 +118,24 @@ inline std::pair<double, double> fit_inflight_bytes_per_wave(
             actual_bws.push_back(b_p->as_double());
         }
     }
-    if (waves.size() < 2) return {512.0, 0.0};
+    if (waves.size() < 2) return {0.0, 0.0};
 
-    double best_v = 512.0;
-    double best_mape = 1e300;
-    for (int cand = 128; cand <= 2048; cand += 8) {
-        const double vw = static_cast<double>(cand);
-        std::vector<double> preds(waves.size());
-        for (size_t i = 0; i < waves.size(); ++i) {
-            const double vin = waves[i] * vw;
-            preds[i] = bw_peak * (vin / (vin + v_half_bytes));
-        }
-        const double m = calc_mape_pct(actual_bws, preds);
-        if (m < best_mape) {
-            best_mape = m;
-            best_v = vw;
-        }
+    std::vector<double> estimates;
+    for (size_t i = 0; i < waves.size(); ++i) {
+        // An observed asymptote has no finite inverse. Retain it in MAPE.
+        if (actual_bws[i] < bw_peak)
+            estimates.push_back(v_half_bytes * actual_bws[i] / (waves[i] * (bw_peak - actual_bws[i])));
     }
-    return {best_v, best_mape};
+    if (estimates.size() < 2) return {0.0, 0.0};
+    std::sort(estimates.begin(), estimates.end());
+    const size_t n = estimates.size();
+    const double vw = (estimates[(n - 1) / 2] + estimates[n / 2]) / 2;
+    std::vector<double> preds;
+    for (double wave_count : waves) {
+        const double vin = wave_count * vw;
+        preds.push_back(bw_peak * vin / (vin + v_half_bytes));
+    }
+    return {vw, calc_mape_pct(actual_bws, preds)};
 }
 
 }  // namespace detail
@@ -155,35 +159,13 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
     // 2. Memory Hierarchy, Little's Law & Loaded Latency
     if (const auto* mem_sub = root.find("memory_subsystem")) {
         if (const auto* hier = mem_sub->find("hierarchy_and_topology")) {
-            if (const auto* det = hier->find("detected_hierarchy")) {
-                if (const auto* l1 = det->find("l1_data_cache")) {
-                    if (const auto* cap = l1->find("capacity_per_sm_bytes")) {
-                        m.l1_capacity_bytes = cap->as_uint64();
-                    }
-                    if (const auto* cyc = l1->find("hit_latency_cycles")) {
-                        m.l1_hit_cycles = cyc->as_double();
-                    }
-                }
-                if (const auto* l2 = det->find("l2_cache")) {
-                    if (const auto* cap = l2->find("total_capacity_bytes")) {
-                        m.l2_total_bytes = cap->as_uint64(m.l2_total_bytes);
-                    }
-                    int parts = 1;
-                    if (const auto* pc = l2->find("partition_count")) {
-                        parts = std::max(1, static_cast<int>(pc->as_int64(1)));
-                    }
-                    m.l2_local_partition_bytes = m.l2_total_bytes / static_cast<uint64_t>(parts);
-                    if (const auto* near_c = l2->find("near_partition_hit_cycles")) {
-                        m.l2_near_hit_cycles = near_c->as_double();
-                    } else if (const auto* hit_c = l2->find("hit_latency_cycles")) {
-                        m.l2_near_hit_cycles = hit_c->as_double();
-                    }
-                    if (const auto* far_c = l2->find("far_partition_hit_cycles")) {
-                        m.l2_far_hit_cycles = far_c->as_double();
-                    } else {
-                        m.l2_far_hit_cycles = m.l2_near_hit_cycles;
-                    }
-                }
+            // A cache knee does not establish physical capacity or die ownership.
+            // Keep the driver L2 capacity and use explicit .ca/.cg latency probes.
+            if (const auto* paths = hier->find("memory_paths_latency")) {
+                if (const auto* c = paths->find("ld_global_ca_l1_hit_cycles"))
+                    m.l1_hit_cycles = c->as_double();
+                if (const auto* c = paths->find("ld_global_cg_l2_hit_cycles"))
+                    m.l2_cg_hit_cycles = c->as_double();
             }
 
             double hbm_zero_ns = 0.0;
@@ -195,7 +177,7 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
                     hbm_zero_ns = un->as_double();
                 }
                 if (const auto* mult = ll_lat->find("max_loaded_latency_multiplier")) {
-                    m.loaded_latency_max_multiplier = mult->as_double(1.0);
+                    m.loaded_latency_max_multiplier = mult->as_double();
                 }
             }
 
@@ -203,36 +185,29 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
                 if (const auto* pbw = sat->find("peak_hbm_read_bw_gbps")) {
                     m.hbm_peak_read_gbps = pbw->as_double();
                 }
-                // Derive Little's Law half-saturation V_{1/2} = BW_peak * Lat_0 (GB/s * ns == Bytes)
-                if (m.hbm_peak_read_gbps > 1e-6 && hbm_zero_ns > 1e-6) {
+                // Use the same read sweep for the asymptote and curve fit.
+                if (m.hbm_peak_read_gbps > 0 && hbm_zero_ns > 0) {
                     m.littles_law_half_sat_bytes = m.hbm_peak_read_gbps * hbm_zero_ns;
-                } else if (const auto* vh = sat->find("half_bandwidth_inflight_bytes_v_half")) {
-                    m.littles_law_half_sat_bytes = static_cast<double>(vh->as_uint64());
+                    const std::vector<std::string> sources = {
+                        "memory_subsystem.hierarchy_and_topology.hbm_littles_law_saturation",
+                        "memory_subsystem.hierarchy_and_topology.loaded_latency_vs_bandwidth"};
+                    m.fitted_records.push_back(FittedParamRecord{
+                        "memory.littles_law_half_sat_bytes", m.littles_law_half_sat_bytes, "Bytes",
+                        SoftwareStackTier::kS1_BareIsaToolchain,
+                        "Model V_1/2 = read sweep peak (GB/s) * unloaded latency (ns)", sources
+                    });
+                    auto [vw, vw_mape] = detail::fit_inflight_bytes_per_wave(
+                        *sat, m.hbm_peak_read_gbps, m.littles_law_half_sat_bytes);
+                    if (vw > 0) {
+                        m.inflight_bytes_per_wave_base = vw;
+                        m.fitted_records.push_back(FittedParamRecord{
+                            "memory.inflight_bytes_per_wave_base", vw, "Bytes/Wave",
+                            SoftwareStackTier::kS1_BareIsaToolchain,
+                            "Median V_1/2 * BW / (waves * (BW_peak - BW)) over 0 < BW < BW_peak",
+                            sources, vw_mape
+                        });
+                    }
                 }
-
-                auto [vw, vw_mape] = detail::fit_inflight_bytes_per_wave(
-                    *sat, m.hbm_peak_read_gbps, std::max(1024.0, m.littles_law_half_sat_bytes));
-                m.inflight_bytes_per_wave_base = vw;
-
-                m.fitted_records.push_back(FittedParamRecord{
-                    "memory.littles_law_half_sat_bytes",
-                    m.littles_law_half_sat_bytes,
-                    "Bytes",
-                    SoftwareStackTier::kS0_SiliconInvariant,
-                    "V_1/2 = BW_peak_hbm_read * Lat_hbm_unloaded (Little's Law zero-free-parameter product)",
-                    {"memory.hierarchy_topology.hbm_littles_law_saturation",
-                     "memory.hierarchy_topology.loaded_latency_vs_bandwidth"},
-                    vw_mape
-                });
-                m.fitted_records.push_back(FittedParamRecord{
-                    "memory.inflight_bytes_per_wave_base",
-                    m.inflight_bytes_per_wave_base,
-                    "Bytes/Wave",
-                    SoftwareStackTier::kS1_BareIsaToolchain,
-                    "BW(W) = BW_peak * (W * V_wave) / (W * V_wave + V_1/2) least-squares fit across active wave sweep",
-                    {"memory.hierarchy_topology.hbm_littles_law_saturation"},
-                    vw_mape
-                });
             }
         }
 
@@ -251,7 +226,6 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
 
     // 3. Compute Units, Co-Issue Efficiency Matrix & Smooth-Roofline Exponent p
     if (const auto* comp = root.find("compute_subsystem")) {
-        const double sustained_ghz = std::max(0.5, m.sustained_sm_clock_mhz * 1e-3);
 
         auto add_isa_unit = [&](const JsonValue& isa_obj, const char* primary_key,
                                 const char* alt_key, const std::string& unit_id) {
@@ -266,9 +240,6 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
                     entry.full_chip_sustained_tops = f->as_double();
                 } else if (const auto* f2 = u->find("full_chip_sustained_tflops_or_tops")) {
                     entry.full_chip_sustained_tops = f2->as_double();
-                } else {
-                    entry.full_chip_sustained_tops =
-                        entry.peak_ops_per_cycle_per_sm * m.sm_count * sustained_ghz * 1e-3;
                 }
                 entry.tier = SoftwareStackTier::kS1_BareIsaToolchain;
                 m.compute_units[unit_id] = entry;
@@ -276,6 +247,7 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
         };
 
         if (const auto* isa = comp->find("single_instruction_isa")) {
+            add_isa_unit(*isa, "fma.rn.f64", nullptr, "fp64_fma");
             add_isa_unit(*isa, "fma.rn.f32", "fp32_fma", "fp32_fma");
             add_isa_unit(*isa, "add.rn.f32", "fp32_add", "fp32_add");
             add_isa_unit(*isa, "fma.rn.f16x2", "fp16x2_fma", "fp16x2_fma");
@@ -298,7 +270,7 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
         if (const auto* tc = comp->find("tensor_core")) {
             if (const auto* wmma = tc->find("warp_mma_sync")) {
                 auto add_mma = [&](const char* k, const std::string& id) {
-                    if (const auto* u = wmma->find(k)) {
+                    if (const auto* u = wmma->find(k); u && u->is_object()) {
                         CalibratedUnitEntry e{};
                         e.unit_name = id;
                         if (const auto* l = u->find("true_latency_cycles")) e.true_latency_cycles = l->as_double();
@@ -307,6 +279,7 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
                         m.compute_units[id] = e;
                     }
                 };
+                add_mma("m8n8k4.f64.f64.f64.f64", "mma_f64_m8n8k4");
                 add_mma("m16n8k16.f32.f16.f16.f32", "mma_f16");
                 add_mma("m16n8k16.f32.bf16.bf16.f32", "mma_bf16");
                 add_mma("m16n8k8.f32.tf32.tf32.f32", "mma_tf32");
@@ -318,7 +291,7 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
                     if (const auto* u = wgmma->find(k)) {
                         CalibratedUnitEntry e{};
                         e.unit_name = id;
-                        if (const auto* l = u->find("single_group_drain_cycles")) e.true_latency_cycles = l->as_double();
+                        if (const auto* l = u->find("single_group_drain_cycles")) e.single_group_drain_cycles = l->as_double();
                         if (const auto* p = u->find("pipelined_ops_per_cycle_per_sm")) e.peak_ops_per_cycle_per_sm = p->as_double();
                         if (const auto* f = u->find("full_chip_sustained_tflops_or_tops")) e.full_chip_sustained_tops = f->as_double();
                         m.compute_units[id] = e;
@@ -335,7 +308,7 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
                     if (const auto* u = tc5->find(k)) {
                         CalibratedUnitEntry e{};
                         e.unit_name = id;
-                        if (const auto* l = u->find("single_group_drain_cycles")) e.true_latency_cycles = l->as_double();
+                        if (const auto* l = u->find("single_group_drain_cycles")) e.single_group_drain_cycles = l->as_double();
                         if (const auto* p = u->find("pipelined_ops_per_cycle_per_sm")) e.peak_ops_per_cycle_per_sm = p->as_double();
                         if (const auto* f = u->find("full_chip_sustained_tflops_or_tops")) e.full_chip_sustained_tops = f->as_double();
                         m.compute_units[id] = e;
@@ -358,60 +331,43 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
         }
 
         if (const auto* conc = comp->find("pipeline_concurrency_matrix")) {
-            if (const auto* sw = conc->find("same_warp_interleaved")) {
-                for (const auto& kv : sw->as_object()) {
-                    if (const auto* eta = kv.second.find("concurrency_efficiency_eta")) {
-                        m.co_issue_eta_same_wave[kv.first] = eta->as_double();
-                    }
+            auto add_eta = [&](const char* group, auto& dest) {
+                const auto* table = conc->find(group);
+                if (!table) return;
+                for (const auto& kv : table->as_object()) {
+                    const auto* a = kv.second.find("pipe_a_solo_cycles");
+                    const auto* b = kv.second.find("pipe_b_solo_cycles");
+                    const auto* ab = kv.second.find("combined_cycles");
+                    const auto* eta = kv.second.find("concurrency_efficiency_eta");
+                    if (a && b && ab && eta && a->as_double() > 0 && b->as_double() > 0 &&
+                        ab->as_double() > 0 && eta->is_number())
+                        dest[kv.first] = eta->as_double();
                 }
-            }
-            if (const auto* cw = conc->find("cross_warp_specialized")) {
-                for (const auto& kv : cw->as_object()) {
-                    if (const auto* eta = kv.second.find("concurrency_efficiency_eta")) {
-                        m.co_issue_eta_cross_wave[kv.first] = eta->as_double();
-                    }
-                }
-            }
-            if (const auto* wg = conc->find("hopper_wgmma_warpgroup_overlap")) {
-                for (const auto& kv : wg->as_object()) {
-                    if (const auto* eta = kv.second.find("concurrency_efficiency_eta")) {
-                        m.co_issue_eta_cross_wave[kv.first] = eta->as_double();
-                    }
-                }
-            }
-            if (const auto* tc5o = conc->find("blackwell_tcgen05_overlap")) {
-                for (const auto& kv : tc5o->as_object()) {
-                    if (const auto* eta = kv.second.find("concurrency_efficiency_eta")) {
-                        m.co_issue_eta_cross_wave[kv.first] = eta->as_double();
-                    }
-                }
-            }
+            };
+            add_eta("same_warp_interleaved", m.co_issue_eta_same_wave);
+            add_eta("cross_warp_specialized", m.co_issue_eta_cross_wave);
+            add_eta("hopper_wgmma_warpgroup_overlap", m.co_issue_eta_cross_wave);
+            add_eta("blackwell_tcgen05_overlap", m.co_issue_eta_cross_wave);
         }
 
         if (const auto* roof = comp->find("empirical_roofline")) {
             if (const auto* hbm_t = roof->find("hbm_cold_tier")) {
-                const JsonValue* ref_curve = hbm_t->find("blackwell_tcgen05_bf16");
-                std::string ref_name = "compute.empirical_roofline.hbm_cold_tier.blackwell_tcgen05_bf16";
-                if (!ref_curve) {
-                    ref_curve = hbm_t->find("hopper_wgmma_bf16");
-                    ref_name = "compute.empirical_roofline.hbm_cold_tier.hopper_wgmma_bf16";
-                }
-                if (!ref_curve) {
-                    ref_curve = hbm_t->find("fp32_fma");
-                    ref_name = "compute.empirical_roofline.hbm_cold_tier.fp32_fma";
-                }
-                if (ref_curve) {
+                for (const char* name : {"fp32_fma", "blackwell_tcgen05_bf16", "hopper_wgmma_bf16"}) {
+                    const auto* ref_curve = hbm_t->find(name);
+                    if (!ref_curve) continue;
                     auto [best_p, p_mape] = detail::fit_smooth_roofline_p(*ref_curve);
+                    if (best_p <= 0) continue;
                     m.roofline_lp_exponent = best_p;
                     m.fitted_records.push_back(FittedParamRecord{
                         "compute.roofline_lp_exponent",
                         best_p,
                         "dimensionless",
                         SoftwareStackTier::kS1_BareIsaToolchain,
-                        "P_pred(AI) = ((AI * BW_0)^(-p) + P_peak^(-p))^(-1/p) least-squares fit across adaptive AI sweep",
-                        {ref_name},
+                        "Relative least squares on smooth Roofline with BW in TB/s and peak in TOPS",
+                        {std::string("compute_subsystem.empirical_roofline.hbm_cold_tier.") + name},
                         p_mape
                     });
+                    break;
                 }
             }
         }
@@ -426,7 +382,7 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
                 }
             }
             if (const auto* tmem = intra->find("blackwell_tmem_and_clc_movement")) {
-                const double sm_ghz = std::max(0.5, m.sustained_sm_clock_mhz * 1e-3);
+                const double sm_ghz = m.sustained_sm_clock_mhz * 1e-3;
                 if (const auto* ld = tmem->find("tmem_ld_32x32b_x16_bytes_per_cycle_sm")) {
                     m.tmem_ld_peak_gbps = ld->as_double() * m.sm_count * sm_ghz;
                 }
@@ -464,8 +420,8 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
     if (const auto* ic = root.find("interconnect_and_rdma")) {
         if (const auto* pr = ic->find("ptx_rdma_and_consistency_boundaries")) {
             if (const auto* ib = pr->find("ibgda_kernel_initiated_rdma_primitives")) {
-                if (const auto* sim = ib->find("simulated_via_host_mapped_memory")) {
-                    m.ibgda_doorbell_is_host_simulated = sim->as_bool(true);
+                if (const auto* sim = ib->find("simulated_via_host_mapped_memory"); sim && sim->is_bool()) {
+                    m.ibgda_doorbell_is_host_simulated = sim->as_bool();
                 }
             }
         }
@@ -473,7 +429,9 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
 
     if (const auto* ca = root.find("consistency_and_atomics")) {
         if (const auto* at = ca->find("atomic_operations_four_scenarios")) {
-            if (const auto* s2 = at->find("scenario2_concurrent_non_colliding")) {
+            const auto* plan = at->find("address_plan_version");
+            const auto* s2 = at->find("scenario2_concurrent_non_colliding");
+            if (plan && plan->as_int64() == 2 && s2) {
                 if (const auto* r32 = s2->find("red.add.u32")) {
                     if (const auto* d = r32->find("distributed_distinct_cacheline_gops")) {
                         m.distributed_atomic_peak_gops = d->as_double();
@@ -482,9 +440,10 @@ inline CalibratedModelSummary fit_calibrated_model_summary(
             }
             if (const auto* s3 = at->find("scenario3_collision_and_contention")) {
                 if (const auto* hs = s3->find("intersm_hotspot_bucket_sweep")) {
-                    const auto& arr = hs->as_array();
-                    if (!arr.empty()) {
-                        if (const auto* g = arr.front().find("atom_add_u32_chipwide_gops")) {
+                    for (const auto& row : hs->as_array()) {
+                        const auto* buckets = row.find("shared_hotspot_buckets");
+                        if (!buckets || buckets->as_int64() != 1) continue;
+                        if (const auto* g = row.find("atom_add_u32_chipwide_gops")) {
                             m.single_hotspot_atomic_gops = g->as_double();
                         }
                     }

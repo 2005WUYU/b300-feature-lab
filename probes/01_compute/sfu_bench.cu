@@ -22,7 +22,8 @@ enum class SfuOp : int {
     kTanhF16x2Approx,
     kEx2F16x2Approx,
     kEx2Bf16x2Approx,
-    kTanhBf16x2Approx
+    kTanhBf16x2Approx,
+    kEx2Bf16x2Control
 };
 
 // Numerically stable finite-fixed-point dependent chains for SFU True Latency.
@@ -63,17 +64,30 @@ __global__ void probe_sfu_latency_kernel(
             // Converges to 1.0f
             CALIB_REP_256(x = hal::sfu_rsqrt(x);)
         } else if constexpr (Op == SfuOp::kRcpApprox) {
-            // Stable 2-step oscillation {x0, 1/x0}
-            CALIB_REP_256(x = hal::sfu_rcp(x);)
+            // The negation is a MUFU source modifier and prevents ptxas
+            // from folding consecutive reciprocals. Both steps stay FTZ.
+            CALIB_REP_256(x = hal::sfu_rcp(-x);)
         } else if constexpr (Op == SfuOp::kTanhF32Approx) {
             CALIB_REP_256(x = hal::sfu_tanh_f32(x);)
         } else if constexpr (Op == SfuOp::kTanhF16x2Approx) {
             CALIB_REP_256(h2 = hal::sfu_tanh_f16x2(h2);)
         } else if constexpr (Op == SfuOp::kEx2F16x2Approx) {
-            // Mask output to [0.5, 1.0) so 256 chained ex2 ops stay finite without NaN/Inf.
-            CALIB_REP_256(h2 = (hal::sfu_ex2_f16x2(h2) & 0x03ff03ffu) | 0x38003800u;)
-        } else if constexpr (Op == SfuOp::kEx2Bf16x2Approx) {
-            CALIB_REP_256(h2 = (hal::sfu_ex2_bf16x2(h2) & 0x007f007fu) | 0x3f003f00u;)
+            // Packed FP16 can use a native negative source modifier.
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 750)
+            CALIB_REP_256(asm volatile("{ .reg .b32 nx; neg.f16x2 nx, %0; "
+                                       "ex2.approx.f16x2 %0, nx; }" : "+r"(h2));)
+#else
+            CALIB_REP_256(h2 = hal::sfu_ex2_f16x2(h2 ^ 0x80008000u);)
+#endif
+        } else if constexpr (Op == SfuOp::kEx2Bf16x2Approx ||
+                             Op == SfuOp::kEx2Bf16x2Control) {
+            // BF16 sign flips may need a separate instruction. Keep exactly
+            // 128 flips in both chains and measure the extra 128 EX2 calls.
+            CALIB_REP_128({
+                h2 = hal::sfu_ex2_bf16x2(h2 ^ 0x80008000u);
+                if constexpr (Op == SfuOp::kEx2Bf16x2Approx)
+                    h2 = hal::sfu_ex2_bf16x2(h2);
+            })
         } else if constexpr (Op == SfuOp::kTanhBf16x2Approx) {
             CALIB_REP_256(h2 = hal::sfu_tanh_bf16x2(h2);)
         }
@@ -276,9 +290,7 @@ __global__ void probe_sfu_throughput_kernel(
                        hy0 ^ hy1 ^ hy2 ^ hy3 ^ hy4 ^ hy5 ^ hy6 ^ hy7;
     hal::prevent_dce_u32(out_mix, sink);
 
-    if (tid == 0u && blockIdx.x == 0u) {
-        out_sm_cycles[0] = end_clk - start_clk;
-    }
+    record_cta_span(start_clk, end_clk, out_sm_cycles);
 }
 
 template <SfuOp Op>
@@ -289,7 +301,7 @@ double measure_sfu_lat(
     constexpr int kHi = 64;
     constexpr double kDelta = static_cast<double>(kHi - kLo) * 256.0;
     constexpr uint32_t kInitHalf =
-        (Op == SfuOp::kEx2Bf16x2Approx || Op == SfuOp::kTanhBf16x2Approx) ? 0x3f003f00u : 0x38003800u;
+        (Op == SfuOp::kEx2Bf16x2Approx || Op == SfuOp::kEx2Bf16x2Control || Op == SfuOp::kTanhBf16x2Approx) ? 0x3f003f00u : 0x38003800u;
 
     auto st = run_calibrated_metric(cfg, [&]() -> double {
         uint64_t c0 = 0, c1 = 0;
@@ -367,6 +379,8 @@ JsonValue run_sfu_benchmarks(const DeviceContext& ctx, const BenchmarkConfig& cf
         measure_sfu_lat<SfuOp::kSinApprox>(0.8f, cfg, d_clk, d_sink), tput_sin_hw);
     hw["cos.approx.ftz.f32"] = make_hw_entry(
         measure_sfu_lat<SfuOp::kCosApprox>(0.7f, cfg, d_clk, d_sink), tput_cos_hw);
+    hw["sin.approx.ftz.f32"]["latency_scope"] = "PTX sin, including argument scaling";
+    hw["cos.approx.ftz.f32"]["latency_scope"] = "PTX cos, including argument scaling";
     hw["sqrt.approx.ftz.f32"] = make_hw_entry(
         measure_sfu_lat<SfuOp::kSqrtApprox>(2.0f, cfg, d_clk, d_sink), tput_sqrt_hw);
     hw["rsqrt.approx.ftz.f32"] = make_hw_entry(
@@ -399,9 +413,12 @@ JsonValue run_sfu_benchmarks(const DeviceContext& ctx, const BenchmarkConfig& cf
     if (!CALIB_BACKEND_METAX_MACA && ctx.prop.major >= 9) {
         const double tput_ex2_bf16x2_inst =
             measure_sfu_tput_per_sm<SfuTputMode::kPtxEx2Bf16x2>(0.5f, 256.0, cfg, d_clk, d_sink);
-        JsonValue j_ex2_bf16x2 = make_hw_entry(
-            measure_sfu_lat<SfuOp::kEx2Bf16x2Approx>(0.5f, cfg, d_clk, d_sink),
-            tput_ex2_bf16x2_inst * 2.0);
+        // Both chains use 256 as the normalization denominator.
+        const double two = measure_sfu_lat<SfuOp::kEx2Bf16x2Approx>(0.5f, cfg, d_clk, d_sink);
+        const double one = measure_sfu_lat<SfuOp::kEx2Bf16x2Control>(0.5f, cfg, d_clk, d_sink);
+        JsonValue j_ex2_bf16x2 = make_hw_entry(2.0 * (two - one), tput_ex2_bf16x2_inst * 2.0);
+        j_ex2_bf16x2["two_ex2_plus_sign_cycles"] = 2.0 * two;
+        j_ex2_bf16x2["one_ex2_plus_sign_cycles"] = 2.0 * one;
         j_ex2_bf16x2["peak_insts_per_cycle_per_sm"] = tput_ex2_bf16x2_inst;
         hw["ex2.approx.ftz.bf16x2"] = std::move(j_ex2_bf16x2);
 

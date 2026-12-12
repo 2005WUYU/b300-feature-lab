@@ -14,6 +14,8 @@
 #include <cstdio>
 #include <functional>
 #include <numeric>
+#include <cstdlib>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -109,9 +111,35 @@ inline MetricStats compute_stats(std::vector<double> samples) {
     return s;
 }
 
+// Optional sidecar. Write only after the timed samples, preserving retries
+// and the source location of each measurement for independent analysis.
+inline void trace_samples(const char* file, int line, unsigned long long point,
+                          int attempt, size_t metric, const std::vector<double>& samples) {
+    static FILE* log = []() -> FILE* {
+        const char* name = std::getenv("B300_SAMPLES");
+        if (!name || !*name) return nullptr;
+        FILE* f = std::fopen(name, "wx");
+        if (!f) throw std::runtime_error("Cannot create B300_SAMPLES (path exists or unwritable)");
+        std::fprintf(f, "file,line,point,attempt,metric,samples...\n");
+        return f;
+    }();
+    if (!log) return;
+    std::fprintf(log, "%s,%d,%llu,%d,%zu", file, line, point, attempt, metric);
+    for (double value : samples) std::fprintf(log, ",%.17g", value);
+    std::fputc('\n',log);
+}
+
+inline unsigned long long next_point() {
+    static unsigned long long n = 0;
+    return ++n;
+}
+
 // Execute a single-scalar probe function with warmups and automatic retry once if noisy.
 template <typename ProbeFn>
-inline MetricStats run_calibrated_metric(const BenchmarkConfig& cfg, ProbeFn&& fn) {
+inline MetricStats run_calibrated_metric(const BenchmarkConfig& cfg, ProbeFn&& fn,
+        const char* file = __builtin_FILE(), int line = __builtin_LINE()) {
+    const auto point = next_point();
+    int attempt = 0;
     const int warmups = cfg.effective_warmup();
     const int rounds = cfg.effective_rounds();
 
@@ -125,6 +153,7 @@ inline MetricStats run_calibrated_metric(const BenchmarkConfig& cfg, ProbeFn&& f
         for (int i = 0; i < rounds; ++i) {
             samples.push_back(fn());
         }
+        trace_samples(file, line, point, attempt++, 0, samples);
         return compute_stats(std::move(samples));
     };
 
@@ -150,7 +179,10 @@ struct MultiMetricStats {
 
 template <size_t K, typename MultiProbeFn>
 inline MultiMetricStats<K> run_calibrated_multi_metric(
-    const BenchmarkConfig& cfg, MultiProbeFn&& fn) {
+    const BenchmarkConfig& cfg, MultiProbeFn&& fn,
+    const char* file = __builtin_FILE(), int line = __builtin_LINE()) {
+    const auto point = next_point();
+    int attempt = 0;
     static_assert(K >= 1, "MultiMetricStats requires K >= 1");
     const int warmups = cfg.effective_warmup();
     const int rounds = cfg.effective_rounds();
@@ -175,9 +207,11 @@ inline MultiMetricStats<K> run_calibrated_multi_metric(
 
         MultiMetricStats<K> out{};
         for (size_t k = 0; k < K; ++k) {
+            trace_samples(file, line, point, attempt, k, cols[k]);
             out.metrics[k] = compute_stats(cols[k]);
         }
 
+        ++attempt;
         // Locate the round whose primary metric (index 0) is closest to primary median
         size_t best_idx = 0;
         double best_dist = 1e300;

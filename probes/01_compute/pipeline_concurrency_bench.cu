@@ -21,6 +21,19 @@ enum class CoissuePair : int {
     kFp32Fma_GlobalLdCg_2to1
 };
 
+// Volatile shared loads must actually execute on every repetition, even
+// when the pair of addresses is invariant and an even XOR would cancel.
+__device__ __forceinline__ uint4 shared_traffic(uint32_t addr) {
+#if defined(__CUDA_ARCH__)
+    uint4 v;
+    asm volatile("ld.volatile.shared.v4.u32 {%0,%1,%2,%3}, [%4];"
+                 : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "r"(addr) : "memory");
+    return v;
+#else
+    return hal::ld_shared_v4(addr);
+#endif
+}
+
 // Mode: 0 = Only Pipe A, 1 = Only Pipe B, 2 = Both A and B interleaved in every wave
 template <CoissuePair Pair, int RunMode>
 __global__ void probe_same_warp_coissue_kernel(
@@ -34,6 +47,7 @@ __global__ void probe_same_warp_coissue_kernel(
 
     float f0 = seed_f + static_cast<float>(tid) * 1e-6f, f1 = f0 + 0.1f, f2 = f0 + 0.2f, f3 = f0 + 0.3f;
     float fb = seed_f, fc = 1e-5f * seed_f;
+    float ex2 = f0;
 
     uint32_t r0 = seed_u + tid, r1 = r0 + 1u, r2 = r0 + 2u, r3 = r0 + 3u;
     uint32_t rb = seed_u | 3u, rc = 0x9e3779b9u;
@@ -47,75 +61,87 @@ __global__ void probe_same_warp_coissue_kernel(
 
     #pragma unroll 1
     for (int i = 0; i < iters; ++i) {
-        CALIB_REP_32({
-            // Pipe A block
-            if constexpr (RunMode == 0 || RunMode == 2) {
-                hal::alu_fp32_fma(f0, fb, fc);
-                hal::alu_fp32_fma(f1, fb, fc);
-                hal::alu_fp32_fma(f2, fb, fc);
-                hal::alu_fp32_fma(f3, fb, fc);
-                if constexpr (Pair == CoissuePair::kFp32Fma_Int32Add_2to1) {
+        if constexpr (Pair == CoissuePair::kFp32Fma_SharedLd_2to1 &&
+                      (RunMode == 1 || RunMode == 2)) {
+            #pragma unroll
+            for (int k = 0; k < 32; ++k) {
+                if constexpr (RunMode == 2) {
                     hal::alu_fp32_fma(f0, fb, fc);
                     hal::alu_fp32_fma(f1, fb, fc);
                     hal::alu_fp32_fma(f2, fb, fc);
                     hal::alu_fp32_fma(f3, fb, fc);
                 }
+                v0 = shared_traffic(smem_ptr);
+                v1 = shared_traffic(smem_ptr + 2048u);
+                r0 ^= v0.x ^ v1.x;
             }
-
-            // Pipe B block
-            if constexpr (RunMode == 1 || RunMode == 2) {
-                if constexpr (Pair == CoissuePair::kFp32Fma_Int32Add_1to1 ||
-                              Pair == CoissuePair::kFp32Fma_Int32Add_2to1) {
-                    hal::alu_int32_add(r0, rb);
-                    hal::alu_int32_add(r1, rb);
-                    hal::alu_int32_add(r2, rb);
-                    hal::alu_int32_add(r3, rb);
-                } else if constexpr (Pair == CoissuePair::kFp32Fma_Int32Add_1to2) {
-                    hal::alu_int32_add(r0, rb);
-                    hal::alu_int32_add(r1, rb);
-                    hal::alu_int32_add(r2, rb);
-                    hal::alu_int32_add(r3, rb);
-                    hal::alu_int32_add(r0, rc);
-                    hal::alu_int32_add(r1, rc);
-                    hal::alu_int32_add(r2, rc);
-                    hal::alu_int32_add(r3, rc);
-                } else if constexpr (Pair == CoissuePair::kFp32Fma_Int32Mad_1to1) {
-                    hal::alu_int32_mad(r0, rb, rc);
-                    hal::alu_int32_mad(r1, rb, rc);
-                    hal::alu_int32_mad(r2, rb, rc);
-                    hal::alu_int32_mad(r3, rb, rc);
-                } else if constexpr (Pair == CoissuePair::kFp32Fma_Lop3_1to1) {
-                    hal::alu_lop3(r0, rb, rc);
-                    hal::alu_lop3(r1, rb, rc);
-                    hal::alu_lop3(r2, rb, rc);
-                    hal::alu_lop3(r3, rb, rc);
-                } else if constexpr (Pair == CoissuePair::kFp32Fma_SfuEx2_4to1) {
-                    const float sfu_out = hal::sfu_ex2(fb);
-                    r0 ^= hal::bitcast_f32_to_u32(sfu_out);
-                } else if constexpr (Pair == CoissuePair::kFp32Fma_SharedLd_2to1) {
-                    v0 = hal::ld_shared_v4(smem_ptr);
-                    v1 = hal::ld_shared_v4(smem_ptr + 2048u);
-                    r0 ^= v0.x ^ v1.x;
-                } else if constexpr (Pair == CoissuePair::kFp32Fma_GlobalLdCg_2to1) {
-                    v0 = hal::ld_global_cg_v4(gmem_l2_tile + g_cursor);
-                    g_cursor = (g_cursor + 256u) & gmem_mask;
-                    v1 = hal::ld_global_cg_v4(gmem_l2_tile + g_cursor);
-                    g_cursor = (g_cursor + 256u) & gmem_mask;
-                    r0 ^= v0.x ^ v1.x;
+        } else {
+            CALIB_REP_32({
+                // Pipe A block
+                if constexpr (RunMode == 0 || RunMode == 2) {
+                    hal::alu_fp32_fma(f0, fb, fc);
+                    hal::alu_fp32_fma(f1, fb, fc);
+                    hal::alu_fp32_fma(f2, fb, fc);
+                    hal::alu_fp32_fma(f3, fb, fc);
+                    if constexpr (Pair == CoissuePair::kFp32Fma_Int32Add_2to1) {
+                        hal::alu_fp32_fma(f0, fb, fc);
+                        hal::alu_fp32_fma(f1, fb, fc);
+                        hal::alu_fp32_fma(f2, fb, fc);
+                        hal::alu_fp32_fma(f3, fb, fc);
+                    }
                 }
-            }
-        })
+
+                // Pipe B block
+                if constexpr (RunMode == 1 || RunMode == 2) {
+                    if constexpr (Pair == CoissuePair::kFp32Fma_Int32Add_1to1 ||
+                                  Pair == CoissuePair::kFp32Fma_Int32Add_2to1) {
+                        hal::alu_int32_add(r0, r2);
+                        hal::alu_int32_add(r1, r3);
+                        hal::alu_int32_add(r2, r1);
+                        hal::alu_int32_add(r3, r0);
+                    } else if constexpr (Pair == CoissuePair::kFp32Fma_Int32Add_1to2) {
+                        hal::alu_int32_add(r0, r2);
+                        hal::alu_int32_add(r1, r3);
+                        hal::alu_int32_add(r2, r1);
+                        hal::alu_int32_add(r3, r0);
+                        hal::alu_int32_add(r0, r2);
+                        hal::alu_int32_add(r1, r3);
+                        hal::alu_int32_add(r2, r1);
+                        hal::alu_int32_add(r3, r0);
+                    } else if constexpr (Pair == CoissuePair::kFp32Fma_Int32Mad_1to1) {
+                        hal::alu_int32_mad(r0, rb, rc);
+                        hal::alu_int32_mad(r1, rb, rc);
+                        hal::alu_int32_mad(r2, rb, rc);
+                        hal::alu_int32_mad(r3, rb, rc);
+                    } else if constexpr (Pair == CoissuePair::kFp32Fma_Lop3_1to1) {
+                        hal::alu_lop3(r0, rb, rc);
+                        hal::alu_lop3(r1, rb, rc);
+                        hal::alu_lop3(r2, rb, rc);
+                        hal::alu_lop3(r3, rb, rc);
+                    } else if constexpr (Pair == CoissuePair::kFp32Fma_SfuEx2_4to1) {
+                        hal::sfu_ex2_neg_chain(ex2);
+                    } else if constexpr (Pair == CoissuePair::kFp32Fma_SharedLd_2to1) {
+                        // RunMode == 0: pipe B unused.
+                    } else if constexpr (Pair == CoissuePair::kFp32Fma_GlobalLdCg_2to1) {
+                        v0 = hal::ld_global_cg_v4(gmem_l2_tile + g_cursor);
+                        g_cursor = (g_cursor + 256u) & gmem_mask;
+                        v1 = hal::ld_global_cg_v4(gmem_l2_tile + g_cursor);
+                        g_cursor = (g_cursor + 256u) & gmem_mask;
+                        r0 ^= v0.x ^ v1.x; r1 ^= v0.y ^ v1.y;
+                        r2 ^= v0.z ^ v1.z; r3 ^= v0.w ^ v1.w;
+                    }
+                }
+            })
+        }
     }
 
     hal::cta_barrier();
     const uint64_t end_clk = hal::read_clock64();
 
-    uint32_t mix = hal::bitcast_f32_to_u32(f0 + f1 + f2 + f3) ^ r0 ^ r1 ^ r2 ^ r3 ^ v0.y ^ v1.y;
+    uint32_t mix = hal::bitcast_f32_to_u32(f0 + f1 + f2 + f3 + ex2) ^ r0 ^ r1 ^ r2 ^ r3 ^ v0.y ^ v1.y;
     hal::prevent_dce_u32(mix, sink);
 
-    if (tid == 0u && blockIdx.x == 0u) {
-        out_cycles[0] = end_clk - start_clk;
-    }
+    record_cta_span(start_clk, end_clk, out_cycles);
 }
 
 // Cross-Wave Specialized Concurrency Kernel:
@@ -168,10 +194,10 @@ __global__ void probe_cross_warp_coissue_kernel(
             for (int i = 0; i < iters; ++i) {
                 if constexpr (Pair == CoissuePair::kFp32Fma_Int32Add_1to1) {
                     CALIB_REP_64({
-                        hal::alu_int32_add(r0, rb);
-                        hal::alu_int32_add(r1, rb);
-                        hal::alu_int32_add(r2, rb);
-                        hal::alu_int32_add(r3, rb);
+                        hal::alu_int32_add(r0, r2);
+                        hal::alu_int32_add(r1, r3);
+                        hal::alu_int32_add(r2, r1);
+                        hal::alu_int32_add(r3, r0);
                     })
                 } else if constexpr (Pair == CoissuePair::kFp32Fma_Int32Mad_1to1) {
                     CALIB_REP_64({
@@ -189,17 +215,17 @@ __global__ void probe_cross_warp_coissue_kernel(
                     })
                 } else if constexpr (Pair == CoissuePair::kFp32Fma_SfuEx2_4to1) {
                     CALIB_REP_16({
-                        const float s0 = hal::sfu_ex2(f0);
-                        const float s1 = hal::sfu_ex2(f1);
-                        const float s2 = hal::sfu_ex2(f2);
-                        const float s3 = hal::sfu_ex2(f3);
-                        r0 ^= hal::bitcast_f32_to_u32(s0 + s1 + s2 + s3);
+                        hal::sfu_ex2_neg_chain(f0);
+                        hal::sfu_ex2_neg_chain(f1);
+                        hal::sfu_ex2_neg_chain(f2);
+                        hal::sfu_ex2_neg_chain(f3);
                     })
                 } else if constexpr (Pair == CoissuePair::kFp32Fma_SharedLd_2to1) {
                     CALIB_REP_32({
-                        const uint4 v0 = hal::ld_shared_v4(smem_ptr);
-                        const uint4 v1 = hal::ld_shared_v4(smem_ptr + 2048u);
-                        r0 ^= v0.x ^ v1.x;
+                        const uint4 v0 = shared_traffic(smem_ptr);
+                        const uint4 v1 = shared_traffic(smem_ptr + 2048u);
+                        r0 ^= v0.x ^ v1.x; r1 ^= v0.y ^ v1.y;
+                        r2 ^= v0.z ^ v1.z; r3 ^= v0.w ^ v1.w;
                     })
                 } else if constexpr (Pair == CoissuePair::kFp32Fma_GlobalLdCg_2to1) {
                     CALIB_REP_16({
@@ -207,7 +233,8 @@ __global__ void probe_cross_warp_coissue_kernel(
                         g_cursor = (g_cursor + 256u) & gmem_mask;
                         const uint4 v1 = hal::ld_global_cg_v4(gmem_l2_tile + g_cursor);
                         g_cursor = (g_cursor + 256u) & gmem_mask;
-                        r0 ^= v0.x ^ v1.x;
+                        r0 ^= v0.x ^ v1.x; r1 ^= v0.y ^ v1.y;
+                        r2 ^= v0.z ^ v1.z; r3 ^= v0.w ^ v1.w;
                     })
                 }
             }
@@ -218,9 +245,7 @@ __global__ void probe_cross_warp_coissue_kernel(
     const uint64_t end_clk = hal::read_clock64();
 
     hal::prevent_dce_u32(hal::bitcast_f32_to_u32(f0 + f1 + f2 + f3) ^ r0 ^ r1 ^ r2 ^ r3, sink);
-    if (tid == 0u && blockIdx.x == 0u) {
-        out_cycles[0] = end_clk - start_clk;
-    }
+    record_cta_span(start_clk, end_clk, out_cycles);
 }
 
 // Hopper sm_90a Async WGMMA x CUDA Core (SFU EX2 / FP32 FMA / CVT) Concurrency Probe
@@ -274,11 +299,10 @@ __global__ void probe_wgmma_warpgroup_overlap_kernel(
             for (int i = 0; i < iters; ++i) {
                 if constexpr (Aux == WgmmaOverlapAux::kSfuEx2) {
                     CALIB_REP_16({
-                        const float s0 = hal::sfu_ex2(f0);
-                        const float s1 = hal::sfu_ex2(f1);
-                        const float s2 = hal::sfu_ex2(f2);
-                        const float s3 = hal::sfu_ex2(f3);
-                        f0 += 1e-7f * s3; f1 += 1e-7f * s0; f2 += 1e-7f * s1; f3 += 1e-7f * s2;
+                        hal::sfu_ex2_neg_chain(f0);
+                        hal::sfu_ex2_neg_chain(f1);
+                        hal::sfu_ex2_neg_chain(f2);
+                        hal::sfu_ex2_neg_chain(f3);
                     })
                 } else if constexpr (Aux == WgmmaOverlapAux::kFp32Fma) {
                     CALIB_REP_64({
@@ -302,9 +326,7 @@ __global__ void probe_wgmma_warpgroup_overlap_kernel(
     const uint64_t end_clk = hal::read_clock64();
 
     hal::prevent_dce_u32(hal::bitcast_f32_to_u32(d[0] + d[63] + f0 + f1 + f2 + f3) ^ r_acc, sink);
-    if (tid == 0u && blockIdx.x == 0u) {
-        out_cycles[0] = end_clk - start_clk;
-    }
+    record_cta_span(start_clk, end_clk, out_cycles);
 }
 
 enum class Tcgen05OverlapAux : int {
@@ -327,6 +349,7 @@ void probe_tcgen05_tmem_overlap_kernel(
     const uint32_t tid = threadIdx.x;
     for (uint32_t idx = tid; idx < 1024u; idx += blockDim.x) smem_a[idx] = 0x3c003c00u;
     for (uint32_t idx = tid; idx < 2048u; idx += blockDim.x) smem_b[idx] = 0x3c003c00u;
+    hal::fence_proxy_async_shared();
     if (tid == 0u) {
         s_tmem_addr = 0u;
         hal::mbarrier_init(hal::cvta_smem_u32(&s_mbar), 1u);
@@ -335,6 +358,7 @@ void probe_tcgen05_tmem_overlap_kernel(
 
     if (hal::wave_id_in_cta() == 0u) {
         hal::tcgen05_alloc_1sm(hal::cvta_smem_u32(&s_tmem_addr), 256u);
+        hal::tcgen05_relinquish_alloc_permit_1sm();
     }
     hal::cta_barrier();
 
@@ -349,8 +373,17 @@ void probe_tcgen05_tmem_overlap_kernel(
     float f0 = seed_f + static_cast<float>(tid) * 1e-6f, f1 = f0 + 0.1f, f2 = f0 + 0.2f, f3 = f0 + 0.3f;
     uint32_t b0 = 0x3f003f00u + (tid & 0x3fu), b1 = b0 + 1u, b2 = b0 + 2u, b3 = b0 + 3u;
     uint32_t r_acc = 0u;
-    uint32_t tm_out[4] = {1u, 2u, 3u, 4u};
     uint32_t mbar_phase = 0u;
+    // Prime both disjoint TMEM regions identically across solo and mixed runs.
+    if (tid == 0u) {
+        hal::tcgen05_fence_after_thread_sync();
+        hal::tcgen05_mma_f16_1sm(tmem_base, desc_a, desc_b, idesc, 0);
+        hal::tcgen05_mma_f16_1sm(tmem_base + 128u, desc_a, desc_b, idesc, 0);
+        hal::tcgen05_commit_mbar_1sm(s_mbar_u32);
+        hal::mbarrier_wait_parity(s_mbar_u32, mbar_phase);
+        hal::tcgen05_fence_before_thread_sync();
+        mbar_phase ^= 1u;
+    }
 
     hal::cta_barrier();
     const uint64_t start_clk = hal::read_clock64();
@@ -373,15 +406,16 @@ void probe_tcgen05_tmem_overlap_kernel(
         }
     } else {
         if constexpr (RunMode == 1 || RunMode == 2) {
+            if constexpr (Aux == Tcgen05OverlapAux::kTmemLd)
+                hal::tcgen05_fence_after_thread_sync();
             #pragma unroll 1
             for (int i = 0; i < iters; ++i) {
                 if constexpr (Aux == Tcgen05OverlapAux::kSfuEx2F32) {
                     CALIB_REP_16({
-                        const float s0 = hal::sfu_ex2(f0);
-                        const float s1 = hal::sfu_ex2(f1);
-                        const float s2 = hal::sfu_ex2(f2);
-                        const float s3 = hal::sfu_ex2(f3);
-                        f0 += 1e-7f * s3; f1 += 1e-7f * s0; f2 += 1e-7f * s1; f3 += 1e-7f * s2;
+                        hal::sfu_ex2_neg_chain(f0);
+                        hal::sfu_ex2_neg_chain(f1);
+                        hal::sfu_ex2_neg_chain(f2);
+                        hal::sfu_ex2_neg_chain(f3);
                     })
                 } else if constexpr (Aux == Tcgen05OverlapAux::kSfuEx2Bf16x2) {
                     CALIB_REP_16({
@@ -399,17 +433,31 @@ void probe_tcgen05_tmem_overlap_kernel(
                         hal::alu_fp32_fma_imm(f3, seed_f);
                     })
                 } else if constexpr (Aux == Tcgen05OverlapAux::kCvtFp4) {
+                    // Inputs must be perturbed per rep: constant f0..f3 lets ptxas
+                    // CSE all 32 reps into 2 cvt ops and cancel the XOR accumulator,
+                    // silently deleting the aux-op traffic. Perturb like kSfuEx2F32.
                     CALIB_REP_32({
                         const uint16_t p0 = hal::cvt_e2m1x4_from_f32(f0, f1, f2, f3);
                         const uint16_t p1 = hal::cvt_e2m1x4_from_f32(f1, f2, f3, f0);
                         r_acc ^= static_cast<uint32_t>(p0) | (static_cast<uint32_t>(p1) << 16);
+                        f0 += 1e-7f * static_cast<float>(p0);
+                        f1 += 1e-7f * static_cast<float>(p1);
+                        f2 += 1e-7f * static_cast<float>(p0);
+                        f3 += 1e-7f * static_cast<float>(p1);
                     })
                 } else if constexpr (Aux == Tcgen05OverlapAux::kTmemLd) {
-                    CALIB_REP_16({
-                        hal::tcgen05_ld_32x32b_x4(tm_out, tmem_epilogue);
-                    })
+                    // Read distinct columns within the preinitialized tile.
+                    uint32_t r_t[16][4];
+                    #pragma unroll
+                    for (int k = 0; k < 16; ++k) {
+                        const uint32_t addr_k = tmem_epilogue + 4u * k + 64u * (i & 1);
+                        hal::tcgen05_ld_32x32b_x4(r_t[k], addr_k);
+                    }
                     hal::tcgen05_wait_ld();
-                    r_acc ^= tm_out[0] ^ tm_out[1] ^ tm_out[2] ^ tm_out[3];
+                    #pragma unroll
+                    for (int k = 0; k < 16; ++k) {
+                        r_acc ^= r_t[k][0] ^ r_t[k][1] ^ r_t[k][2] ^ r_t[k][3];
+                    }
                 }
             }
         }
@@ -431,9 +479,7 @@ void probe_tcgen05_tmem_overlap_kernel(
     if (hal::wave_id_in_cta() == 0u) {
         hal::tcgen05_dealloc_1sm(tmem_base, 256u);
     }
-    if (tid == 0u && blockIdx.x == 0u) {
-        out_cycles[0] = end_clk - start_clk;
-    }
+    record_cta_span(start_clk, end_clk, out_cycles);
 }
 
 inline JsonValue compute_eta_json(double cyc_a, double cyc_b, double cyc_mix) {
@@ -443,6 +489,8 @@ inline JsonValue compute_eta_json(double cyc_a, double cyc_b, double cyc_mix) {
         eta = (cyc_a + cyc_b - cyc_mix) / min_ab;
     }
     JsonValue j = JsonValue::object();
+    j["timing"] = "CTA max(end) minus min(start) over wave leaders";
+    j["has_positive_cycle_deltas"] = min_ab > 0.0 && cyc_mix > 0.0;
     j["pipe_a_solo_cycles"] = cyc_a;
     j["pipe_b_solo_cycles"] = cyc_b;
     j["combined_cycles"] = cyc_mix;

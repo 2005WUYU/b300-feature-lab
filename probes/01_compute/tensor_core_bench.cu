@@ -51,7 +51,8 @@ __global__ void probe_warp_mma_kernel(
     hal::cta_barrier();
     const uint64_t start_clk = hal::read_clock64();
 
-    // Each outer iteration executes 64 MMA instructions per wave
+    // On sm_103a, m16n8k16 FP64 expands to 8 DMMA.884 operations.
+    // Use four PTX MMAs in that case to keep the loop in the instruction cache.
     #pragma unroll 1
     for (int i = 0; i < iters; ++i) {
         if constexpr (Kind == WarpMmaKind::kF16AccF32) {
@@ -142,9 +143,9 @@ __global__ void probe_warp_mma_kernel(
             }
         } else if constexpr (Kind == WarpMmaKind::kFp64M16N8K16) {
             if constexpr (DependentLatency) {
-                CALIB_REP_64(hal::mma_m16n8k16_f64(fd0, fd_a, fd_b);)
+                CALIB_REP_4(hal::mma_m16n8k16_f64(fd0, fd_a, fd_b);)
             } else {
-                CALIB_REP_32({
+                CALIB_REP_2({
                     hal::mma_m16n8k16_f64(fd0, fd_a, fd_b);
                     hal::mma_m16n8k16_f64(fd1, fd_a, fd_b);
                 })
@@ -182,9 +183,7 @@ __global__ void probe_warp_mma_kernel(
                        (fd1[0] + fd1[1] + fd1[2] + fd1[3]));
     hal::prevent_dce_u32(mix, sink);
 
-    if (tid == 0u && blockIdx.x == 0u) {
-        out_cycles[0] = end_clk - start_clk;
-    }
+    record_cta_span(start_clk, end_clk, out_cycles);
 }
 
 // ============================================================================
@@ -311,9 +310,7 @@ void probe_wgmma_kernel(int iters, uint64_t* out_cycles, uint32_t* sink) {
                    acc_f16[0] ^ static_cast<uint32_t>(acc_s32[0]);
     hal::prevent_dce_u32(mix, sink);
 
-    if (threadIdx.x == 0u && blockIdx.x == 0u) {
-        out_cycles[0] = end_clk - start_clk;
-    }
+    record_cta_span(start_clk, end_clk, out_cycles);
 }
 
 template <WarpMmaKind Kind>
@@ -332,7 +329,8 @@ JsonValue calibrate_warp_mma(
 
     constexpr int kLo = 8;
     constexpr int kHi = 40;
-    constexpr double kDeltaMma = static_cast<double>(kHi - kLo) * 64.0;
+    constexpr int kMmaCount = Kind == WarpMmaKind::kFp64M16N8K16 ? 4 : 64;
+    constexpr double kDeltaMma = static_cast<double>(kHi - kLo) * kMmaCount;
 
     auto lat_st = run_calibrated_metric(cfg, [&]() -> double {
         uint64_t c0 = 0, c1 = 0;
@@ -370,14 +368,18 @@ JsonValue calibrate_warp_mma(
         float ms = 0.0f;
         CUDA_CHECK(cudaEventElapsedTime(&ms, ev0, ev1));
         const double total_ops =
-            static_cast<double>(full_blocks) * kWavesPerBlock * full_iters * 64.0 * ops_per_mma;
+            static_cast<double>(full_blocks) * kWavesPerBlock * full_iters * kMmaCount * ops_per_mma;
         return (ms > 0.0f) ? (total_ops / (ms * 1e-3)) * 1e-12 : 0.0;
     });
     CUDA_CHECK(cudaEventDestroy(ev0));
     CUDA_CHECK(cudaEventDestroy(ev1));
 
     JsonValue j = JsonValue::object();
-    j["true_latency_cycles"] = lat_st.median;
+    j["ptx_mma_count_per_iteration"] = kMmaCount;
+    if constexpr (Kind == WarpMmaKind::kFp64M16N8K16)
+        j["ptx_mma_latency_cycles"] = lat_st.median;
+    else
+        j["true_latency_cycles"] = lat_st.median;
     j["peak_math_ops_per_cycle_per_sm"] = sm_st.median;
     j["full_chip_sustained_tflops_or_tops"] = chip_st.median;
     j["software_stack_tier"] = "S1_bare_isa_toolchain";
@@ -548,6 +550,7 @@ void probe_tcgen05_mma_1sm_kernel(int iters, uint64_t* out_cycles, uint32_t* sin
     for (uint32_t idx = tid; idx < 1024u; idx += blockDim.x) smem_a[idx] = 0x3c003c00u ^ (idx & 15u);
     for (uint32_t idx = tid; idx < 2048u; idx += blockDim.x) smem_b[idx] = 0x3c003c00u ^ (idx & 15u);
     for (uint32_t idx = tid; idx < 256u; idx += blockDim.x)  smem_sf[idx] = 0x38383838u;  // UE4M3=1.0
+    hal::fence_proxy_async_shared();
     if (tid == 0u) {
         s_tmem_addr = 0u;
         hal::mbarrier_init(hal::cvta_smem_u32(&s_mbar), 1u);
@@ -557,6 +560,7 @@ void probe_tcgen05_mma_1sm_kernel(int iters, uint64_t* out_cycles, uint32_t* sin
     constexpr uint32_t kTmemCols = tcgen05_is_nvfp4<Kind>() ? 512u : 256u;
     if (hal::wave_id_in_cta() == 0u) {
         hal::tcgen05_alloc_1sm(hal::cvta_smem_u32(&s_tmem_addr), kTmemCols);
+        hal::tcgen05_relinquish_alloc_permit_1sm();
     }
     hal::cta_barrier();
 
@@ -573,6 +577,11 @@ void probe_tcgen05_mma_1sm_kernel(int iters, uint64_t* out_cycles, uint32_t* sin
             hal::tcgen05_fence_after_thread_sync();
             hal::tcgen05_cp_32x128b_warpx4_1sm(tmem_sfa, sfa_desc);
             hal::tcgen05_cp_32x128b_warpx4_1sm(tmem_sfb, sfa_desc);
+            // At K=64, one warpx4 copy fills four scale columns (N=128).
+            // The source is uniform UE4M3 one, so both halves can reuse it.
+            if constexpr (tcgen05_uses_n256<Kind>()) {
+                hal::tcgen05_cp_32x128b_warpx4_1sm(tmem_sfb + 4u, sfa_desc);
+            }
             hal::tcgen05_commit_mbar_1sm(s_mbar_u32);
             hal::mbarrier_wait_parity(s_mbar_u32, mbar_phase);
             mbar_phase ^= 1u;
@@ -590,6 +599,9 @@ void probe_tcgen05_mma_1sm_kernel(int iters, uint64_t* out_cycles, uint32_t* sin
 
     if (tid == 0u) {
         hal::tcgen05_fence_after_thread_sync();
+        // Initialize the accumulator instead of adding into uninitialized TMEM.
+        // This constant extra instruction cancels in both differential timings.
+        issue_tcgen05_mma_1sm_op<Kind>(tmem_base, da, db, idesc, tmem_sfa, tmem_sfb, 0);
         #pragma unroll 1
         for (int i = 0; i < iters; ++i) {
             if constexpr (SingleGroupLatency) {
@@ -628,9 +640,7 @@ void probe_tcgen05_mma_1sm_kernel(int iters, uint64_t* out_cycles, uint32_t* sin
     if (hal::wave_id_in_cta() == 0u) {
         hal::tcgen05_dealloc_1sm(tmem_base, kTmemCols);
     }
-    if (tid == 0u && blockIdx.x == 0u) {
-        out_cycles[0] = end_clk - start_clk;
-    }
+    record_cta_span(start_clk, end_clk, out_cycles);
 }
 
 template <Tcgen05Kind Kind, bool SingleGroupLatency>
@@ -647,6 +657,7 @@ void probe_tcgen05_mma_2sm_kernel(int iters, uint64_t* out_cycles, uint32_t* sin
     for (uint32_t idx = tid; idx < 1024u; idx += blockDim.x) smem_a[idx] = 0x3c003c00u ^ (idx & 15u);
     for (uint32_t idx = tid; idx < 2048u; idx += blockDim.x) smem_b[idx] = 0x3c003c00u ^ (idx & 15u);
     for (uint32_t idx = tid; idx < 256u; idx += blockDim.x)  smem_sf[idx] = 0x38383838u;
+    hal::fence_proxy_async_shared();
     if (tid == 0u) {
         s_tmem_addr = 0u;
         hal::mbarrier_init(hal::cvta_smem_u32(&s_mbar), 1u);
@@ -656,6 +667,7 @@ void probe_tcgen05_mma_2sm_kernel(int iters, uint64_t* out_cycles, uint32_t* sin
     constexpr uint32_t kTmemCols = tcgen05_is_nvfp4<Kind>() ? 512u : 256u;
     if (hal::wave_id_in_cta() == 0u) {
         hal::tcgen05_alloc_2sm(hal::cvta_smem_u32(&s_tmem_addr), kTmemCols);
+        hal::tcgen05_relinquish_alloc_permit_2sm();
     }
     hal::cluster_barrier();
 
@@ -673,6 +685,11 @@ void probe_tcgen05_mma_2sm_kernel(int iters, uint64_t* out_cycles, uint32_t* sin
             hal::tcgen05_fence_after_thread_sync();
             hal::tcgen05_cp_32x128b_warpx4_2sm(tmem_sfa, sfa_desc);
             hal::tcgen05_cp_32x128b_warpx4_2sm(tmem_sfb, sfa_desc);
+            // At K=64, one warpx4 copy fills four scale columns (N=128).
+            // The source is uniform UE4M3 one, so both halves can reuse it.
+            if constexpr (tcgen05_uses_n256<Kind>()) {
+                hal::tcgen05_cp_32x128b_warpx4_2sm(tmem_sfb + 4u, sfa_desc);
+            }
             hal::tcgen05_commit_mbar_2sm(s_mbar_cluster_u32);
             hal::mbarrier_wait_parity(s_mbar_u32, mbar_phase);
             mbar_phase ^= 1u;
@@ -690,6 +707,9 @@ void probe_tcgen05_mma_2sm_kernel(int iters, uint64_t* out_cycles, uint32_t* sin
 
     if (cta_rank == 0u && tid == 0u) {
         hal::tcgen05_fence_after_thread_sync();
+        // Initialize the accumulator instead of adding into uninitialized TMEM.
+        // This constant extra instruction cancels in both differential timings.
+        issue_tcgen05_mma_2sm_op<Kind>(tmem_base, da, db, idesc, tmem_sfa, tmem_sfb, 0);
         #pragma unroll 1
         for (int i = 0; i < iters; ++i) {
             if constexpr (SingleGroupLatency) {
@@ -728,9 +748,36 @@ void probe_tcgen05_mma_2sm_kernel(int iters, uint64_t* out_cycles, uint32_t* sin
     if (hal::wave_id_in_cta() == 0u) {
         hal::tcgen05_dealloc_2sm(tmem_base, kTmemCols);
     }
-    if (tid == 0u && blockIdx.x == 0u) {
-        out_cycles[0] = end_clk - start_clk;
-    }
+    record_cta_span(start_clk, end_clk, out_cycles);
+}
+
+// Difference two kernel lengths to cancel launch and TMEM setup/teardown.
+// Serialize the event pairs to avoid hiding either launch behind host enqueue.
+template <class Launch>
+MetricStats measure_tcgen05_chip(
+    const BenchmarkConfig& cfg, double ops_per_iteration, Launch launch) {
+    const int lo = cfg.quick_mode ? 128 : 1024;
+    const int hi = cfg.quick_mode ? 1024 : 8192;
+    cudaEvent_t ev0{}, ev1{};
+    CUDA_CHECK(cudaEventCreate(&ev0));
+    CUDA_CHECK(cudaEventCreate(&ev1));
+    auto elapsed_ms = [&](int iters) {
+        CUDA_CHECK(cudaEventRecord(ev0));
+        launch(iters);
+        CUDA_CHECK(cudaEventRecord(ev1));
+        CUDA_CHECK(cudaEventSynchronize(ev1));
+        float ms = 0.0f;
+        CUDA_CHECK(cudaEventElapsedTime(&ms, ev0, ev1));
+        return ms;
+    };
+    const auto stats = run_calibrated_metric(cfg, [&]() -> double {
+        const double short_ms = elapsed_ms(lo);
+        const double delta_ms = elapsed_ms(hi) - short_ms;
+        return delta_ms > 0.0 ? ops_per_iteration * (hi - lo) * 1e-9 / delta_ms : 0.0;
+    });
+    CUDA_CHECK(cudaEventDestroy(ev0));
+    CUDA_CHECK(cudaEventDestroy(ev1));
+    return stats;
 }
 
 template <Tcgen05Kind Kind>
@@ -762,30 +809,21 @@ JsonValue calibrate_tcgen05_1sm(
     });
 
     const int full_blocks = ctx.sm_count();
-    const int full_iters = cfg.quick_mode ? 8 : 64;
-    cudaEvent_t ev0{}, ev1{};
-    CUDA_CHECK(cudaEventCreate(&ev0));
-    CUDA_CHECK(cudaEventCreate(&ev1));
-    auto chip_st = run_calibrated_metric(cfg, [&]() -> double {
-        CUDA_CHECK(cudaEventRecord(ev0));
+    auto chip_st = measure_tcgen05_chip(cfg, full_blocks * 32.0 * ops_per_mma, [&](int iters) {
         probe_tcgen05_mma_1sm_kernel<Kind, false><<<full_blocks, kThreads>>>(
-            full_iters, d_clk.data(), d_sink.data());
-        CUDA_CHECK(cudaEventRecord(ev1));
-        CUDA_CHECK(cudaEventSynchronize(ev1));
-        float ms = 0.0f;
-        CUDA_CHECK(cudaEventElapsedTime(&ms, ev0, ev1));
-        const double total_ops =
-            static_cast<double>(full_blocks) * full_iters * 32.0 * ops_per_mma;
-        return (ms > 0.0f) ? (total_ops / (ms * 1e-3)) * 1e-12 : 0.0;
+            iters, d_clk.data(), d_sink.data());
     });
-    CUDA_CHECK(cudaEventDestroy(ev0));
-    CUDA_CHECK(cudaEventDestroy(ev1));
 
     JsonValue j = JsonValue::object();
     j["single_group_drain_cycles"] = lat_st.median;
     j["pipelined_ops_per_cycle_per_sm"] = sm_st.median;
     j["full_chip_sustained_tflops_or_tops"] = chip_st.median;
     j["cta_group_size"] = 1;
+    j["full_chip_iteration_lo"] = cfg.quick_mode ? 128 : 1024;
+    j["full_chip_iteration_hi"] = cfg.quick_mode ? 1024 : 8192;
+    j["full_chip_differential_stats"] = chip_st.to_json();
+    j["single_group_drain_stats"] = lat_st.to_json();
+    j["pipelined_sm_stats"] = sm_st.to_json();
     j["software_stack_tier"] = "S1_bare_isa_toolchain";
     return j;
 }
@@ -842,29 +880,20 @@ JsonValue calibrate_tcgen05_2sm(
 
     const unsigned int full_blocks = static_cast<unsigned int>((ctx.sm_count() / 2) * 2);
     const unsigned int num_pairs = std::max(1u, full_blocks / 2u);
-    const int full_iters = cfg.quick_mode ? 8 : 64;
-    cudaEvent_t ev0{}, ev1{};
-    CUDA_CHECK(cudaEventCreate(&ev0));
-    CUDA_CHECK(cudaEventCreate(&ev1));
-    auto chip_st = run_calibrated_metric(cfg, [&]() -> double {
-        CUDA_CHECK(cudaEventRecord(ev0));
-        launch_2sm(num_pairs * 2u, false, full_iters);
-        CUDA_CHECK(cudaEventRecord(ev1));
-        CUDA_CHECK(cudaEventSynchronize(ev1));
-        float ms = 0.0f;
-        CUDA_CHECK(cudaEventElapsedTime(&ms, ev0, ev1));
-        const double total_ops =
-            static_cast<double>(num_pairs) * full_iters * 32.0 * ops_per_mma_2sm;
-        return (ms > 0.0f) ? (total_ops / (ms * 1e-3)) * 1e-12 : 0.0;
+    auto chip_st = measure_tcgen05_chip(cfg, num_pairs * 32.0 * ops_per_mma_2sm, [&](int iters) {
+        launch_2sm(num_pairs * 2u, false, iters);
     });
-    CUDA_CHECK(cudaEventDestroy(ev0));
-    CUDA_CHECK(cudaEventDestroy(ev1));
 
     JsonValue j = JsonValue::object();
     j["single_group_drain_cycles"] = lat_st.median;
     j["pipelined_ops_per_cycle_per_sm"] = sm_st.median;
     j["full_chip_sustained_tflops_or_tops"] = chip_st.median;
     j["cta_group_size"] = 2;
+    j["full_chip_iteration_lo"] = cfg.quick_mode ? 128 : 1024;
+    j["full_chip_iteration_hi"] = cfg.quick_mode ? 1024 : 8192;
+    j["full_chip_differential_stats"] = chip_st.to_json();
+    j["single_group_drain_stats"] = lat_st.to_json();
+    j["pipelined_sm_stats"] = sm_st.to_json();
     j["software_stack_tier"] = "S1_bare_isa_toolchain";
     return j;
 #else
@@ -899,10 +928,21 @@ JsonValue run_tensor_core_benchmarks(const DeviceContext& ctx, const BenchmarkCo
         calibrate_warp_mma<WarpMmaKind::kBf16AccF32>(ctx, cfg, 2.0 * 16 * 8 * 16, d_clk, d_sink);
     warp_mma["m16n8k8.f32.tf32.tf32.f32"] =
         calibrate_warp_mma<WarpMmaKind::kTf32AccF32>(ctx, cfg, 2.0 * 16 * 8 * 8, d_clk, d_sink);
-    warp_mma["m16n8k32.f32.e4m3.e4m3.f32"] =
-        calibrate_warp_mma<WarpMmaKind::kFp8E4m3AccF32>(ctx, cfg, 2.0 * 16 * 8 * 32, d_clk, d_sink);
-    warp_mma["m16n8k32.f16.e4m3.e4m3.f16"] =
-        calibrate_warp_mma<WarpMmaKind::kFp8E4m3AccF16>(ctx, cfg, 2.0 * 16 * 8 * 32, d_clk, d_sink);
+    // mma.sync FP8 (m16n8k32.e4m3/e5m2) does not exist on sm_100a/sm_103a; ptxas
+    // silently EMULATES it (F2FP unpack + HMMA.F32 + FADD), so running these
+    // kinds on Blackwell would record emulated numbers as hardware truth.
+    // Only run on Hopper where the instruction is native.
+    if (ctx.is_hopper_sm90()) {
+        warp_mma["m16n8k32.f32.e4m3.e4m3.f32"] =
+            calibrate_warp_mma<WarpMmaKind::kFp8E4m3AccF32>(ctx, cfg, 2.0 * 16 * 8 * 32, d_clk, d_sink);
+        warp_mma["m16n8k32.f16.e4m3.e4m3.f16"] =
+            calibrate_warp_mma<WarpMmaKind::kFp8E4m3AccF16>(ctx, cfg, 2.0 * 16 * 8 * 32, d_clk, d_sink);
+    } else {
+        warp_mma["m16n8k32.f32.e4m3.e4m3.f32"] = JsonValue(nullptr);
+        warp_mma["m16n8k32.f16.e4m3.e4m3.f16"] = JsonValue(nullptr);
+        warp_mma["note_fp8_warp_mma_removed_on_sm100plus"] =
+            "mma.sync FP8 not present in sm_100a/sm_103a SASS; use tcgen05 FP8 instead (measured separately)";
+    }
     warp_mma["m16n8k32.s32.s8.s8.s32"] =
         calibrate_warp_mma<WarpMmaKind::kInt8AccS32>(ctx, cfg, 2.0 * 16 * 8 * 32, d_clk, d_sink);
     warp_mma["m8n8k4.f64.f64.f64.f64"] =

@@ -7,6 +7,30 @@
 namespace gpucalib {
 namespace compute {
 
+// A deferred CTA barrier may let an idle warp read its clock before working
+// warps finish. Collect both timestamps per wave and reduce *after* the timed
+// region. All waves of a CTA share the SM clock; never combine clocks across SMs.
+__device__ __forceinline__ void record_cta_span(
+    uint64_t start, uint64_t finish, uint64_t* out_cycles) {
+    if (blockIdx.x != 0u) return;
+    constexpr int kMaxWaves = 1024 / hal::kWaveSize;
+    __shared__ volatile uint64_t starts[kMaxWaves], ends[kMaxWaves];
+    if (hal::lane_id() == 0u) {
+        starts[hal::wave_id_in_cta()] = start;
+        ends[hal::wave_id_in_cta()] = finish;
+    }
+    hal::cta_barrier();
+    if (threadIdx.x == 0u) {
+        uint64_t first = starts[0], last = ends[0];
+        for (unsigned w = 1; w * hal::kWaveSize < blockDim.x; ++w) {
+            const uint64_t lo = starts[w], hi = ends[w];
+            first = lo < first ? lo : first;
+            last = hi > last ? hi : last;
+        }
+        out_cycles[0] = last - first;
+    }
+}
+
 JsonValue run_single_isa_benchmarks(const DeviceContext& ctx, const BenchmarkConfig& cfg);
 
 JsonValue run_sfu_benchmarks(const DeviceContext& ctx, const BenchmarkConfig& cfg);

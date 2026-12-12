@@ -46,6 +46,7 @@ __global__ void probe_single_unit_atomic_kernel(
     float* g_f32 = reinterpret_cast<float*>(g_buf);
     double* g_f64 = reinterpret_cast<double*>(g_buf);
 
+    const uint32_t zero_mask = hal::opaque_zero_u32(sink + 1);
     uint32_t dep_u32 = 0u;
     uint64_t dep_u64 = 0ull;
     float dep_f32 = 0.0f;
@@ -60,53 +61,53 @@ __global__ void probe_single_unit_atomic_kernel(
         for (int i = 0; i < iters; ++i) {
             CALIB_REP_32({
                 ++step_cnt;
-                const size_t slot = DependentRtt ? static_cast<size_t>(dep_u32 & 0u)
+                const size_t slot = DependentRtt ? static_cast<size_t>(dep_u32)
                                                  : static_cast<size_t>(step_cnt & 1023u) * 32ull;
 
                 if constexpr (Kind == SingleAtomicKind::kAtomAddU32) {
                     const uint32_t ret = hal::atom_global_add_u32(g_u32 + slot, 1u);
-                    if constexpr (DependentRtt) dep_u32 = ret & 0u;
+                    if constexpr (DependentRtt) dep_u32 = ret & zero_mask;
                     else dep_u32 ^= ret;
                 } else if constexpr (Kind == SingleAtomicKind::kRedAddU32) {
                     hal::red_global_add_u32(g_u32 + slot, 1u);
                 } else if constexpr (Kind == SingleAtomicKind::kAtomAddU64) {
                     const uint64_t ret = hal::atom_global_add_u64(g_buf + slot, 1ull);
-                    if constexpr (DependentRtt) dep_u32 = static_cast<uint32_t>(ret) & 0u;
+                    if constexpr (DependentRtt) dep_u32 = static_cast<uint32_t>(ret) & zero_mask;
                     else dep_u64 ^= ret;
                 } else if constexpr (Kind == SingleAtomicKind::kAtomAddF32) {
                     const float ret = hal::atom_global_add_f32(g_f32 + slot, 1.0f);
-                    if constexpr (DependentRtt) dep_u32 = hal::bitcast_f32_to_u32(ret) & 0u;
+                    if constexpr (DependentRtt) dep_u32 = hal::bitcast_f32_to_u32(ret) & zero_mask;
                     else dep_f32 += ret;
                 } else if constexpr (Kind == SingleAtomicKind::kRedAddF32) {
                     hal::red_global_add_f32(g_f32 + slot, 1.0f);
                 } else if constexpr (Kind == SingleAtomicKind::kAtomAddF16x2) {
                     const uint32_t ret = hal::atom_global_add_f16x2(g_u32 + slot, 0x3c003c00u);
-                    if constexpr (DependentRtt) dep_u32 = ret & 0u;
+                    if constexpr (DependentRtt) dep_u32 = ret & zero_mask;
                     else dep_u32 ^= ret;
                 } else if constexpr (Kind == SingleAtomicKind::kRedAddF16x2) {
                     hal::red_global_add_f16x2(g_u32 + slot, 0x3c003c00u);
                 } else if constexpr (Kind == SingleAtomicKind::kAtomAddBf16x2) {
                     const uint32_t ret = hal::atom_global_add_bf16x2(g_u32 + slot, 0x3f803f80u);
-                    if constexpr (DependentRtt) dep_u32 = ret & 0u;
+                    if constexpr (DependentRtt) dep_u32 = ret & zero_mask;
                     else dep_u32 ^= ret;
                 } else if constexpr (Kind == SingleAtomicKind::kRedAddBf16x2) {
                     hal::red_global_add_bf16x2(g_u32 + slot, 0x3f803f80u);
                 } else if constexpr (Kind == SingleAtomicKind::kAtomAddF64) {
                     const double ret = hal::atom_global_add_f64(g_f64 + slot, 1.0);
-                    if constexpr (DependentRtt) dep_u32 = hal::low_u32_from_f64(ret) & 0u;
+                    if constexpr (DependentRtt) dep_u32 = hal::low_u32_from_f64(ret) & zero_mask;
                     else dep_f64 += ret;
                 } else if constexpr (Kind == SingleAtomicKind::kAtomCasB32) {
                     const uint32_t ret = hal::atom_global_cas_b32(g_u32 + slot, dep_u32, dep_u32 + 1u);
-                    if constexpr (DependentRtt) dep_u32 = ret & 0u;
+                    if constexpr (DependentRtt) dep_u32 = ret & zero_mask;
                     else dep_u32 ^= ret;
                 } else if constexpr (Kind == SingleAtomicKind::kAtomCasB64) {
                     const uint64_t ret = hal::atom_global_cas_b64(g_buf + slot, dep_u64, dep_u64 + 1ull);
-                    if constexpr (DependentRtt) dep_u32 = static_cast<uint32_t>(ret) & 0u;
+                    if constexpr (DependentRtt) dep_u32 = static_cast<uint32_t>(ret) & zero_mask;
                     else dep_u64 ^= ret;
                 } else if constexpr (Kind == SingleAtomicKind::kSharedAtomAddU32) {
-                    const uint32_t sa = s_addr + (DependentRtt ? (dep_u32 & 0u) : 0u);
+                    const uint32_t sa = s_addr + (DependentRtt ? (dep_u32) : 0u);
                     const uint32_t ret = hal::atom_shared_add_u32(sa, 1u);
-                    if constexpr (DependentRtt) dep_u32 = ret & 0u;
+                    if constexpr (DependentRtt) dep_u32 = ret & zero_mask;
                     else dep_u32 ^= ret;
                 } else if constexpr (Kind == SingleAtomicKind::kSharedRedAddU32) {
                     hal::red_shared_add_u32(s_addr, 1u);
@@ -154,7 +155,11 @@ __global__ void probe_concurrent_uncontended_atomic_kernel(
             // 37 is coprime with powers of two -> visits distinct cache lines without collision
             word_idx = ((logical_id * 37ull) * 64ull + lane) & mask_words;
         } else if constexpr (AddressLayout == 2) {
-            word_idx = (((logical_id >> hal::kWaveLog2) * 16384ull) + (logical_id & hal::kWaveMask)) & mask_words;
+            // Step by 64 KiB between waves. On returning to row zero,
+            // advance one wave-width column instead of overwriting old words.
+            const size_t rows = (mask_words + 1) / 16384u;
+            const size_t wave = logical_id >> hal::kWaveLog2;
+            word_idx = (wave % rows) * 16384u + (wave / rows) * hal::kWaveSize + lane;
         }
 
         uint32_t* p_u32 = g_buf + word_idx;
@@ -276,6 +281,7 @@ __global__ void probe_hotspot_sm_fairness_kernel(
 template <hal::ScopedAtomicSpec Spec>
 __global__ void probe_scope_single_lat_kernel(
     uint32_t* __restrict__ g_buf, int iters, uint64_t* out_cycles, uint32_t* sink) {
+    const uint32_t zero_mask = hal::opaque_zero_u32(sink + 1);
     __shared__ uint32_t s_dep;
     uint32_t dep = 0u;
     hal::cta_barrier();
@@ -284,8 +290,8 @@ __global__ void probe_scope_single_lat_kernel(
         #pragma unroll 1
         for (int i = 0; i < iters; ++i) {
             CALIB_REP_16({
-                const uint32_t r = hal::exec_scoped_atomic_u32<Spec>(g_buf + (dep & 0u));
-                dep = r & 0u;
+                const uint32_t r = hal::exec_scoped_atomic_u32<Spec>(g_buf + (dep));
+                dep = r & zero_mask;
             })
         }
         s_dep = dep;
@@ -330,9 +336,20 @@ JsonValue run_atomics_full_suite_benchmarks(
         std::printf("\n=== [Consistency 2/2] Atomic Operations Four-Scenario Full Suite ===\n");
     }
 
-    const size_t arena_bytes = std::max<size_t>(
-        cfg.quick_mode ? (128ull << 20) : (256ull << 20),
-        static_cast<size_t>(4) * ctx.reported_l2_bytes());
+    const int blocks = ctx.sm_count() * 4;
+    constexpr int kThreads = 256;
+    const int conc_loops = cfg.quick_mode ? 32 : 64;
+    const int u_loops = cfg.quick_mode ? 16 : 32;
+    const size_t grid = static_cast<size_t>(blocks) * kThreads;
+    // 37 is odd. The masked permutations have periods words/64 and
+    // words/32. Size one common arena for both complete launches.
+    static_assert(hal::kWaveSize <= 64 && 16384 % hal::kWaveSize == 0);
+    const size_t need = grid * std::max(64 * conc_loops, 32 * u_loops);
+    size_t pow2_words = 16384;
+    while (pow2_words < need) pow2_words <<= 1;
+    const size_t arena_bytes = std::max<size_t>(pow2_words * sizeof(uint32_t),
+        std::max<size_t>(cfg.quick_mode ? (128ull << 20) : (256ull << 20),
+                         static_cast<size_t>(4) * ctx.reported_l2_bytes()));
     DeviceBuffer<uint64_t> d_arena(arena_bytes / sizeof(uint64_t));
     DeviceBuffer<uint64_t> d_clk(4);
     DeviceBuffer<uint32_t> d_sink(4);
@@ -340,8 +357,6 @@ JsonValue run_atomics_full_suite_benchmarks(
     d_clk.zero();
     d_sink.zero();
 
-    size_t pow2_words = 1;
-    while ((pow2_words << 1) <= (arena_bytes / sizeof(uint32_t))) pow2_words <<= 1;
     const size_t mask_words = pow2_words - 1;
 
     cudaEvent_t ev0, ev1;
@@ -349,6 +364,13 @@ JsonValue run_atomics_full_suite_benchmarks(
     CUDA_CHECK(cudaEventCreate(&ev1));
 
     JsonValue out = JsonValue::object();
+    out["address_plan_version"] = 2;
+    out["masked_u32_words"] = static_cast<uint64_t>(pow2_words);
+    out["arena_bytes"] = static_cast<uint64_t>(arena_bytes);
+    out["scenario2_operations"] = static_cast<uint64_t>(grid * conc_loops);
+    out["scenario4_distributed_operations"] = static_cast<uint64_t>(grid * u_loops);
+    out["layout2_pattern"] = "64 KiB row stride, advance column after each sweep. L2 slice unknown.";
+    out["throughput_units"] = "1e9 logical thread operations per second";
 
     // ========================================================================
     // Scenario 1: Single-Unit Uncontended Latency & Issue Rate
@@ -383,7 +405,14 @@ JsonValue run_atomics_full_suite_benchmarks(
         });
 
         JsonValue j = JsonValue::object();
-        j["dependent_rtt_cycles"] = rtt_st.median;
+        constexpr bool has_return = K != SingleAtomicKind::kRedAddU32 &&
+            K != SingleAtomicKind::kRedAddF32 && K != SingleAtomicKind::kRedAddF16x2 &&
+            K != SingleAtomicKind::kRedAddBf16x2 && K != SingleAtomicKind::kSharedRedAddU32;
+        if constexpr (has_return) j["dependent_rtt_cycles"] = rtt_st.median;
+        else {
+            j["dependent_rtt_cycles"] = nullptr;
+            j["same_address_issue_cycles"] = rtt_st.median;
+        }
         j["pipelined_issue_cycles_per_op"] = issue_st.median;
         return j;
     };
@@ -416,9 +445,6 @@ JsonValue run_atomics_full_suite_benchmarks(
     if (cfg.verbose) {
         std::printf("  [Atomics 2/4] Probing Concurrent Non-Colliding throughput (Coalesced vs Distributed) ...\n");
     }
-    const int blocks = ctx.sm_count() * 4;
-    constexpr int kThreads = 256;
-    const int conc_loops = cfg.quick_mode ? 32 : 64;
     const double total_conc_ops = static_cast<double>(blocks) * kThreads * conc_loops;
 
     auto measure_conc = [&](auto op_tag, auto layout_tag) -> double {
@@ -636,7 +662,6 @@ JsonValue run_atomics_full_suite_benchmarks(
             return (c1 > c0) ? static_cast<double>(c1 - c0) / ((kHi - kLo) * 16.0) : 0.0;
         });
 
-        const int u_loops = cfg.quick_mode ? 16 : 32;
         const double u_ops = static_cast<double>(blocks) * kThreads * u_loops;
         auto uncont_st = run_calibrated_metric(cfg, [&]() -> double {
             l2_flusher.flush();
@@ -652,10 +677,18 @@ JsonValue run_atomics_full_suite_benchmarks(
         });
 
         const int c_loops = 4;
-        const double c_ops = static_cast<double>(ctx.sm_count()) * 64.0 * c_loops;
+        // One shared address needs mutually inclusive scopes. No multi-CTA
+        // cluster is launched here, so local scopes use one CTA only.
+        using S = hal::ScopedAtomicSpec;
+        constexpr bool local = Sp == S::kAtom_Relaxed_Cta || Sp == S::kAtom_Relaxed_Cluster ||
+                               Sp == S::kAtom_AcqRel_Cta || Sp == S::kAtom_AcqRel_Cluster ||
+                               Sp == S::kRed_Relaxed_Cta || Sp == S::kRed_Relaxed_Cluster ||
+                               Sp == S::kRed_Release_Cta || Sp == S::kRed_Release_Cluster;
+        const int hot_blocks = local ? 1 : ctx.sm_count();
+        const double c_ops = static_cast<double>(hot_blocks) * 64.0 * c_loops;
         auto cont_st = run_calibrated_metric(cfg, [&]() -> double {
             CUDA_CHECK(cudaEventRecord(ev0));
-            probe_scope_throughput_kernel<Sp, true><<<ctx.sm_count(), 64>>>(
+            probe_scope_throughput_kernel<Sp, true><<<hot_blocks, 64>>>(
                 reinterpret_cast<uint32_t*>(d_arena.data()), mask_words, c_loops, d_sink.data());
             CUDA_CHECK(cudaEventRecord(ev1));
             CUDA_CHECK(cudaEventSynchronize(ev1));
@@ -668,6 +701,8 @@ JsonValue run_atomics_full_suite_benchmarks(
         j["single_thread_cycles"] = lat_st.median;
         j["uncontended_distributed_gops"] = uncont_st.median;
         j["single_hotspot_contended_gops"] = cont_st.median;
+        j["hotspot_ctas"] = hot_blocks;
+        j["hotspot_logical_operations"] = static_cast<uint64_t>(c_ops);
         return j;
     };
 

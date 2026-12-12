@@ -1,0 +1,63 @@
+#include <chrono>
+#include <nvml.h>
+#include <thread>
+#include <numeric>
+#include <stdexcept>
+#include <cmath>
+using namespace std;
+long long epoch_ns(){return chrono::duration_cast<chrono::nanoseconds>(chrono::system_clock::now().time_since_epoch()).count();}
+struct Job {
+  static constexpr int SMS=148, Loop=4096, batch=8;
+  DeviceBuffer<Result> d{SMS};DeviceBuffer<float> ref{SMS*128*256};
+  cudaEvent_t a,b;cudaLaunchAttribute attr{};cudaLaunchConfig_t cfg{};nvmlDevice_t dev;int gpu;
+  Job(int index):gpu(index){
+   char pci[64];CUDA_CHECK(cudaDeviceGetPCIBusId(pci,sizeof(pci),0));
+   if(nvmlDeviceGetHandleByPciBusId_v2(pci,&dev)!=NVML_SUCCESS)exit(3);
+   fprintf(stderr,"device=%d pci=%s\n",gpu,pci);
+   CUDA_CHECK(cudaEventCreate(&a));CUDA_CHECK(cudaEventCreate(&b));
+   cfg.gridDim=dim3(SMS);cfg.blockDim=dim3(128);attr.id=cudaLaunchAttributeClusterDimension;attr.val.clusterDim={2,1,1};cfg.attrs=&attr;cfg.numAttrs=1;
+  }
+  template<int K> void run(int mixed,int phase,int secs,long long start){
+    unsigned salt=123456+gpu*109;
+    d.zero();
+    auto once=[&](int loop,int mode){CUDA_CHECK(cudaLaunchKernelEx(&cfg,mma_kernel<K,256,false,false,2>,loop,d.data(),salt,mixed,mode,ref.data()));};
+    auto valid=[&](){
+     vector<Result> h(SMS);CUDA_CHECK(cudaMemcpy(h.data(),d.data(),SMS*sizeof(Result),cudaMemcpyDeviceToHost));unsigned wrong=0;for(auto &s:h)wrong+=s.errors;
+     if(wrong){fprintf(stderr,"wrong=%u\n",wrong);exit(9);}
+    };
+    once(0,1);valid();once(Loop,2);valid();
+    vector<float> h(SMS*128*256);CUDA_CHECK(cudaMemcpy(h.data(),ref.data(),h.size()*4,cudaMemcpyDeviceToHost));
+    double sum=0;int nz=0;for(auto x:h){sum+=double(x)*x;nz+=x!=0;}
+    if(mixed&&(!nz||nz==int(h.size())))exit(10);
+    fprintf(stderr,"phase=%d K=%d mixed=%d ref_nz=%d rms=%.7f\n",phase,K,mixed,nz,sqrt(sum/h.size()));fflush(stderr);
+    if(epoch_ns()>start){fprintf(stderr,"start missed %lld\n",epoch_ns()-start);exit(8);}
+    this_thread::sleep_until(chrono::system_clock::time_point(chrono::nanoseconds(start)));
+    auto energy=[&](){unsigned long long mj;if(nvmlDeviceGetTotalEnergyConsumption(dev,&mj))exit(7);return mj;};
+    auto e0=energy();auto t0=epoch_ns();long long last=t0;int i=0;
+    do{
+     CUDA_CHECK(cudaEventRecord(a));
+     for(int j=0;j<batch;j++)once(Loop,0);
+     CUDA_CHECK(cudaEventRecord(b));CUDA_CHECK(cudaEventSynchronize(b));
+     long long end=epoch_ns();float ms;CUDA_CHECK(cudaEventElapsedTime(&ms,a,b));
+     double ops=2.*128*256*K*SMS*(Loop*32+1)*batch;
+     printf("%d,%d,%d,%d,%d,%lld,%lld,%lld,%.8f,%.5f,%.9f\n",gpu,phase,K,mixed,i++,t0,last,end,ms,ops,ops/1e12/ms);
+     last=end;
+    }while(last-t0<secs*1000000000ll);
+    auto e1=energy();once(Loop,2);valid();fflush(stdout);
+    fprintf(stderr,"DONE phase=%d K=%d mixed=%d t0=%lld end=%lld energy0=%llu energy1=%llu watts=%.6f errors=0\n",phase,K,mixed,t0,last,e0,e1,1e6*(e1-e0)/(last-t0));fflush(stderr);
+  }
+};
+int main(int argc,char**argv){
+ if(argc!=4||nvmlInit_v2())return 6;
+ int gpu=atoi(argv[1]),secs=atoi(argv[2]);long long start=atoll(argv[3]);cudaSetDevice(0);
+ Job job(gpu);
+ puts("gpu,phase,K,mixed,batch,phase_ns,start_ns,end_ns,event_ms,logical_ops,event_PF");
+ // Counterbalance order so that each quarter of GPUs sees every position once.
+ for(int phase=0;phase<4;phase++){
+   int cond=(phase+gpu)%4;
+   long long t=start+phase*(secs+1)*1000000000ll;
+   if(cond&1)job.run<96>(cond>>1,phase,secs,t);
+   else job.run<64>(cond>>1,phase,secs,t);
+ }
+ return 0;
+}

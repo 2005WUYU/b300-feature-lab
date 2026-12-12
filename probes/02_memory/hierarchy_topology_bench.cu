@@ -6,8 +6,10 @@
 #include <cmath>
 #include <cstdio>
 #include <numeric>
+#include <map>
 #include <random>
 #include <string>
+#include <stdexcept>
 #include <vector>
 
 namespace gpucalib {
@@ -32,8 +34,29 @@ enum class CacheHintMode : int {
 template <CacheHintMode Hint>
 __global__ void probe_global_pchase_kernel(
     const uint64_t* __restrict__ ring, int chase_steps,
-    uint64_t* io_cursor, uint64_t* out_cycles_and_ns, uint64_t* sink) {
+    uint64_t* io_cursor, uint64_t* out_cycles_and_ns, uint64_t* sink,
+    const volatile uint32_t* go_flag = nullptr) {
     uint64_t curr = (io_cursor != nullptr) ? *io_cursor : 0ull;
+
+    // Optional external "go" gate (mapped host memory): lets the host launch
+    // this kernel FIRST (guaranteed SM placement on an empty device) and only
+    // start the measured window after the background stress grid is resident.
+    // This avoids relying on the sm_103a work distributor co-scheduling a
+    // 1-block grid behind a saturating persistent grid, which is racy and can
+    // starve the small grid indefinitely (observed wedge at bg_blocks=220).
+    if (go_flag != nullptr) {
+        // All gated launches use a single thread. Bound the wait in case lazy
+        // kernel loading triggers a device sync before the host releases us.
+        const uint64_t wait_start = hal::read_globaltimer();
+        while (hal::ld_relaxed_sys_u32(go_flag) == 0u) {
+            if (hal::read_globaltimer() - wait_start >= 1000000000ull) {
+                out_cycles_and_ns[0] = ~0ull;
+                out_cycles_and_ns[1] = 0;
+                return;
+            }
+            hal::nanosleep_u32(500u);
+        }
+    }
 
     hal::cta_barrier();
     const uint64_t t0_ns = hal::read_globaltimer();
@@ -90,11 +113,14 @@ __global__ void probe_shared_pchase_kernel(
     }
     hal::cta_barrier();
 
+    // NOTE: the barrier must be UNIFORM (outside the tid==0 branch). The
+    // `if (tid==0) {...barrier...} else {barrier}` pattern deadlocks on
+    // sm_103a + CUDA 13.0.88 (ptxas/driver barrier-divergence bug).
+    const uint32_t base_smem = hal::cvta_smem_u32(smem_ring);
+    uint32_t curr_off = 0u;
+    uint64_t c0 = 0ull;
     if (threadIdx.x == 0u) {
-        const uint32_t base_smem = hal::cvta_smem_u32(smem_ring);
-        uint32_t curr_off = 0u;
-
-        const uint64_t c0 = hal::read_clock64();
+        c0 = hal::read_clock64();
         #pragma unroll 1
         for (int i = 0; i < chase_steps; ++i) {
             CALIB_REP_64({
@@ -103,12 +129,12 @@ __global__ void probe_shared_pchase_kernel(
             })
         }
         smem_ring[0] = curr_off;
-        hal::cta_barrier();
+    }
+    hal::cta_barrier();
+    if (threadIdx.x == 0u) {
         const uint64_t c1 = hal::read_clock64();
         out_cycles[0] = c1 - c0;
         hal::prevent_dce_u32(curr_off, sink);
-    } else {
-        hal::cta_barrier();
     }
 }
 
@@ -217,14 +243,14 @@ __global__ void probe_local_mem_spill_kernel(
 __global__ void probe_l2_per_line_latencies_kernel(
     const uint64_t* __restrict__ buf, size_t stride_u64, int num_probes,
     uint32_t* out_latencies, uint64_t* sink) {
-    __shared__ uint64_t s_dep;
-    const uint32_t s_addr = hal::cvta_smem_u32(&s_dep);
+    __shared__ volatile uint64_t s_dep;
     uint64_t acc = 0;
+    #pragma unroll 1
     for (int i = 0; i < num_probes; ++i) {
         const uint64_t* ptr = buf + static_cast<size_t>(i) * stride_u64;
         const uint64_t c0 = hal::read_clock64();
         const uint64_t val = hal::ld_global_cg_u64(ptr);
-        hal::st_shared_u64(s_addr, val);
+        s_dep = val;
         const uint64_t c1 = hal::read_clock64();
         out_latencies[i] = static_cast<uint32_t>(c1 - c0);
         acc ^= val;
@@ -233,11 +259,10 @@ __global__ void probe_l2_per_line_latencies_kernel(
 }
 
 __global__ void probe_clock_overhead_kernel(uint32_t* out_ovh, uint64_t* sink) {
-    __shared__ uint64_t s_dep;
-    const uint32_t s_addr = hal::cvta_smem_u32(&s_dep);
+    __shared__ volatile uint64_t s_dep;
     const uint64_t v = 123ull;
     const uint64_t c0 = hal::read_clock64();
-    hal::st_shared_u64(s_addr, v);
+    s_dep = v;
     const uint64_t c1 = hal::read_clock64();
     out_ovh[0] = static_cast<uint32_t>(c1 - c0);
     hal::prevent_dce_u64(s_dep, sink);
@@ -252,8 +277,7 @@ __global__ void probe_l2_multism_die_asymmetry_kernel(
     const uint64_t* __restrict__ buf, int num_probes, uint32_t* turn_token,
     uint32_t* out_sm_min_cycles, uint32_t* out_smids, uint64_t* sink) {
     if (threadIdx.x != 0u) return;
-    __shared__ uint64_t s_dep;
-    const uint32_t s_addr = hal::cvta_smem_u32(&s_dep);
+    __shared__ volatile uint64_t s_dep;
     uint64_t val = 0ull;
     uint64_t acc = 0ull;
     uint64_t min_lat = ~0ull;
@@ -263,24 +287,26 @@ __global__ void probe_l2_multism_die_asymmetry_kernel(
     const uint64_t wait_start = hal::read_clock64();
     while (hal::ld_acquire_gpu_u32(turn_token) < static_cast<uint32_t>(blockIdx.x)) {
         if ((hal::read_clock64() - wait_start) >= kTurnTimeoutCycles) {
-            break;
+            out_sm_min_cycles[blockIdx.x] = 0u;
+            out_smids[blockIdx.x] = hal::read_smid();
+            return;  // Never treat a timeout as a serialized measurement.
         }
         hal::nanosleep_u32(250u);
     }
 
     // Warm the home L2 line into L2 and stabilize instruction cache
     for (int w = 0; w < 8; ++w) {
-        val = hal::ld_global_cg_u64(buf + (val & 0ull));
+        val = hal::ld_global_cg_u64(buf + val);
         acc ^= val;
     }
 
     const int outer = std::max(1, num_probes / 4);
     for (int i = 0; i < outer; ++i) {
         CALIB_REP_4({
-            const uint64_t* ptr = buf + (val & 0ull);
+            const uint64_t* ptr = buf + val;
             const uint64_t c0 = hal::read_clock64();
             val = hal::ld_global_cg_u64(ptr);
-            hal::st_shared_u64(s_addr, val);
+            s_dep = val;
             const uint64_t c1 = hal::read_clock64();
             const uint64_t dt = (c1 > c0) ? (c1 - c0) : 0ull;
             if (dt > 0ull && dt < min_lat) min_lat = dt;
@@ -300,15 +326,19 @@ __global__ void probe_l2_multism_die_asymmetry_kernel(
 // ============================================================================
 
 __global__ void probe_hbm_concurrency_bw_kernel(
-    const uint4* __restrict__ buf, size_t n_vec4, int loops, uint32_t* sink) {
+    const uint4* __restrict__ buf, size_t n_vec4, uint32_t* sink) {
     const size_t tid = hal::global_thread_id();
     const size_t total_threads = hal::total_grid_threads();
     uint32_t acc = 0u;
 
-    for (int r = 0; r < loops; ++r) {
-        const size_t idx = (tid + static_cast<size_t>(r) * total_threads) % n_vec4;
-        const uint4 v = hal::ld_global_cg_v4(buf + idx);
-        acc ^= v.x ^ v.y ^ v.z ^ v.w;
+    // Host bounds the sweep to a single pass, in complete groups of four.
+    for (size_t idx = tid; idx < n_vec4; idx += 4 * total_threads) {
+        const uint4 a = hal::ld_global_cg_v4(buf + idx);
+        const uint4 b = hal::ld_global_cg_v4(buf + idx + total_threads);
+        const uint4 c = hal::ld_global_cg_v4(buf + idx + 2 * total_threads);
+        const uint4 d = hal::ld_global_cg_v4(buf + idx + 3 * total_threads);
+        acc ^= (a.x ^ a.y ^ a.z ^ a.w) ^ (b.x ^ b.y ^ b.z ^ b.w)
+             ^ (c.x ^ c.y ^ c.z ^ c.w) ^ (d.x ^ d.y ^ d.z ^ d.w);
     }
     hal::prevent_dce_u32(acc, sink);
 }
@@ -323,58 +353,32 @@ struct SweepPoint {
     double latency_ns = 0.0;
 };
 
+// Only estimate the initial warm plateau. The L2 warm/flush policy is based
+// on device metadata, so the resulting cliff cannot independently measure L2.
 JsonValue detect_cache_levels_from_curve(const std::vector<SweepPoint>& curve) {
     JsonValue levels = JsonValue::array();
-    if (curve.empty()) return levels;
-
-    size_t seg_start = 0;
-    int level_idx = 1;
-
-    for (size_t i = 1; i < curve.size(); ++i) {
-        std::vector<double> seg_vals;
-        std::vector<double> seg_ns;
-        for (size_t k = seg_start; k < i; ++k) {
-            seg_vals.push_back(curve[k].cycles);
-            seg_ns.push_back(curve[k].latency_ns);
-        }
-        std::sort(seg_vals.begin(), seg_vals.end());
-        std::sort(seg_ns.begin(), seg_ns.end());
-        const double seg_med = seg_vals[seg_vals.size() / 2];
-        const double seg_med_ns = seg_ns[seg_ns.size() / 2];
-
-        const bool jump_here =
-            (curve[i].cycles > seg_med * 1.28) && ((curve[i].cycles - seg_med) > 15.0);
-        const bool jump_confirmed =
-            (i + 1 >= curve.size()) ||
-            ((curve[i + 1].cycles > seg_med * 1.25) && ((curve[i + 1].cycles - seg_med) > 15.0));
-
-        if (jump_here && jump_confirmed && (i - seg_start) >= 2) {
+    if (curve.size() < 5) return levels;
+    const double baseline = compute_stats({curve[0].cycles, curve[1].cycles, curve[2].cycles}).median;
+    if (baseline <= 0.0) return levels;
+    std::vector<double> cycles, ns;
+    for (size_t i = 0; i < curve.size(); ++i) {
+        const auto& point = curve[i];
+        if (std::abs(point.cycles / baseline - 1.0) > 0.05) {
+            if (cycles.size() < 3 || i + 1 >= curve.size() ||
+                point.cycles <= baseline || curve[i + 1].cycles <= baseline * 1.05) break;
             JsonValue lv = JsonValue::object();
-            lv["cache_level"] = "L" + std::to_string(level_idx);
+            lv["cache_level"] = "L1";
             lv["approx_capacity_bytes"] = static_cast<uint64_t>(curve[i - 1].bytes);
             lv["approx_capacity_kb"] = static_cast<double>(curve[i - 1].bytes) / 1024.0;
-            lv["hit_latency_cycles"] = seg_med;
-            lv["hit_latency_ns"] = seg_med_ns;
+            lv["hit_latency_cycles"] = compute_stats(cycles).median;
+            lv["hit_latency_ns"] = compute_stats(ns).median;
+            lv["method"] = "last sampled span within 5 percent of initial warm plateau";
             levels.push_back(std::move(lv));
-            seg_start = i;
-            ++level_idx;
+            break;
         }
+        cycles.push_back(point.cycles);
+        ns.push_back(point.latency_ns);
     }
-
-    std::vector<double> tail_vals;
-    std::vector<double> tail_ns;
-    for (size_t k = seg_start; k < curve.size(); ++k) {
-        tail_vals.push_back(curve[k].cycles);
-        tail_ns.push_back(curve[k].latency_ns);
-    }
-    std::sort(tail_vals.begin(), tail_vals.end());
-    std::sort(tail_ns.begin(), tail_ns.end());
-    JsonValue mem_lv = JsonValue::object();
-    mem_lv["cache_level"] = "HBM_Main_Memory";
-    mem_lv["zero_load_latency_cycles"] = tail_vals[tail_vals.size() / 2];
-    mem_lv["zero_load_latency_ns"] = tail_ns[tail_ns.size() / 2];
-    levels.push_back(std::move(mem_lv));
-
     return levels;
 }
 
@@ -395,37 +399,32 @@ SweepPoint run_sattolo_pchase_point(
         0x9e3779b97f4a7c15ull ^ (safe_nodes * 1315423911ull + stride_bytes));
     d_cursor.zero();
 
-    // Populate cache lines properly before measuring:
-    // - Small L1 rings (<= 512 KB): single-CTA pointer chase warms L1/L2 directly on SM 0.
-    // - Larger rings (> 512 KB): if working set <= 2*L2, stream all nodes through L2 so L2-resident
-    //   sets (e.g. 64 MB on B300 128 MB L2) stay 100% warm; if > 2*L2, flush L2 first so HBM reads
-    //   hit cold DRAM instead of leftover cache lines.
-    if (working_bytes <= (512ull << 10)) {
-        const int warm_steps = static_cast<int>(
-            std::min<size_t>(2048, std::max<size_t>(32, (safe_nodes + 31) / 32)));
-        probe_global_pchase_kernel<Hint><<<1, 1>>>(
-            d_ring.data(), warm_steps, d_cursor.data(), d_clk_ns.data(), d_sink.data());
-        CUDA_CHECK(cudaDeviceSynchronize());
-    } else if (working_bytes <= std::max<size_t>(128ull << 20, ctx.reported_l2_bytes() * 2ull)) {
-        const int warm_blocks = std::min<int>(std::max(1, ctx.sm_count() * 4), 1024);
-        warmup_pchase_ring_lines_kernel<<<warm_blocks, 256>>>(
-            d_ring.data(), safe_nodes, stride_u64, d_sink.data());
-        CUDA_CHECK(cudaDeviceSynchronize());
-    } else {
+    const bool warm = working_bytes <= ctx.reported_l2_bytes();
+    const int warm_blocks = std::min<int>(std::max(1, ctx.sm_count() * 4), 1024);
+    // The two launches must pay identical cold-L1 costs. For a small ring,
+    // include a complete traversal in the shorter run. Rebuild the same cache
+    // state and start at node 0 each time, independent of the number of rounds.
+    const int kStepsLo = working_bytes <= (512ull << 10)
+        ? std::max(16, static_cast<int>((safe_nodes + 31) / 32)) : 16;
+    const int kStepsHi = kStepsLo + 64;
+    constexpr double kDeltaLoads = 64.0 * 32.0;
+    auto prepare = [&]() {
         l2_flusher.flush();
-        CUDA_CHECK(cudaDeviceSynchronize());
-    }
-
-    constexpr int kStepsLo = 16;
-    constexpr int kStepsHi = 80;
-    constexpr double kDeltaLoads = static_cast<double>(kStepsHi - kStepsLo) * 32.0;
+        if (warm) {
+            warmup_pchase_ring_lines_kernel<<<warm_blocks, 256>>>(
+                d_ring.data(), safe_nodes, stride_u64, d_sink.data());
+        }
+        d_cursor.zero();
+    };
 
     auto st = run_calibrated_multi_metric<2>(cfg, [&]() -> std::array<double, 2> {
         uint64_t lo_pair[2] = {0, 0};
         uint64_t hi_pair[2] = {0, 0};
+        prepare();
         probe_global_pchase_kernel<Hint><<<1, 1>>>(
             d_ring.data(), kStepsLo, d_cursor.data(), d_clk_ns.data(), d_sink.data());
         CUDA_CHECK(cudaMemcpy(lo_pair, d_clk_ns.data(), 2 * sizeof(uint64_t), cudaMemcpyDeviceToHost));
+        prepare();
         probe_global_pchase_kernel<Hint><<<1, 1>>>(
             d_ring.data(), kStepsHi, d_cursor.data(), d_clk_ns.data(), d_sink.data());
         CUDA_CHECK(cudaMemcpy(hi_pair, d_clk_ns.data(), 2 * sizeof(uint64_t), cudaMemcpyDeviceToHost));
@@ -441,43 +440,45 @@ SweepPoint run_sattolo_pchase_point(
     return pt;
 }
 
-// Build randomized single-cycle page-walk ring in a single batched H2D copy via scatter kernel
-double measure_tlb_span_cycles(
-    DeviceBuffer<uint64_t>& d_arena, size_t num_pages, size_t page_stride_bytes,
+// One address per virtual stride. The driver may use a different physical
+// page size, so these are span sensitivity measurements, not TLB miss counts.
+__global__ void scatter_tlb_ring_kernel(
+    uint64_t* arena, const uint32_t* next_page, size_t num_pages, size_t stride_u64) {
+    const size_t p = hal::global_thread_id();
+    if (p >= num_pages) return;
+    const size_t np = next_page[p];
+    arena[p * stride_u64 + (p % 32) * 16] = np * stride_u64 + (np % 32) * 16;
+}
+
+JsonValue measure_tlb_span(
+    uint64_t* arena, size_t num_pages, size_t page_stride_bytes,
     const BenchmarkConfig& cfg, DeviceBuffer<uint64_t>& d_clk_ns, DeviceBuffer<uint64_t>& d_sink) {
-    const size_t stride_u64 = page_stride_bytes / sizeof(uint64_t);
-    const std::vector<uint32_t> next_page = generate_sattolo_single_cycle(
+    const auto next_page = generate_sattolo_single_cycle(
         num_pages, 0x9e3779b97f4a7c15ull ^ (num_pages * 2654435761ull + page_stride_bytes));
+    DeviceBuffer<uint32_t> d_next(num_pages);
+    CUDA_CHECK(cudaMemcpy(d_next.data(), next_page.data(), d_next.bytes(), cudaMemcpyHostToDevice));
+    scatter_tlb_ring_kernel<<<(num_pages + 255) / 256, 256>>>(
+        arena, d_next.data(), num_pages, page_stride_bytes / sizeof(uint64_t));
+    CUDA_CHECK(cudaGetLastError());
 
-    constexpr size_t kPageLineSlots = 32ull;
-    for (size_t p = 0; p < num_pages; ++p) {
-        const size_t np = next_page[p];
-        const size_t curr_idx = p * stride_u64 + ((p % kPageLineSlots) * 16ull);
-        const size_t next_idx = np * stride_u64 + ((np % kPageLineSlots) * 16ull);
-        CUDA_CHECK(cudaMemcpy(
-            d_arena.data() + curr_idx, &next_idx, sizeof(uint64_t), cudaMemcpyHostToDevice));
-    }
-
-    const int warm_steps = static_cast<int>((num_pages + 31) / 32) + 4;
-    probe_global_pchase_kernel<CacheHintMode::kGlobalCg><<<1, 1>>>(
-        d_arena.data(), warm_steps, nullptr, d_clk_ns.data(), d_sink.data());
-    CUDA_CHECK(cudaDeviceSynchronize());
-
-    constexpr int kLo = 16;
-    constexpr int kHi = 64;
-    constexpr double kDelta = static_cast<double>(kHi - kLo) * 32.0;
-
-    auto st = run_calibrated_metric(cfg, [&]() -> double {
-        uint64_t c0 = 0, c1 = 0;
+    // Traverse at least one full cycle per sample, including the largest span.
+    const int steps = static_cast<int>(std::max<size_t>(128, (num_pages + 31) / 32));
+    const double hops = static_cast<double>(steps) * 32;
+    auto st = run_calibrated_multi_metric<2>(cfg, [&]() -> std::array<double, 2> {
+        uint64_t times[2] = {};
         probe_global_pchase_kernel<CacheHintMode::kGlobalCg><<<1, 1>>>(
-            d_arena.data(), kLo, nullptr, d_clk_ns.data(), d_sink.data());
-        CUDA_CHECK(cudaMemcpy(&c0, d_clk_ns.data(), sizeof(uint64_t), cudaMemcpyDeviceToHost));
-        probe_global_pchase_kernel<CacheHintMode::kGlobalCg><<<1, 1>>>(
-            d_arena.data(), kHi, nullptr, d_clk_ns.data(), d_sink.data());
-        CUDA_CHECK(cudaMemcpy(&c1, d_clk_ns.data(), sizeof(uint64_t), cudaMemcpyDeviceToHost));
-        return (c1 > c0) ? static_cast<double>(c1 - c0) / kDelta : 0.0;
+            arena, steps, nullptr, d_clk_ns.data(), d_sink.data());
+        CUDA_CHECK(cudaMemcpy(times, d_clk_ns.data(), sizeof(times), cudaMemcpyDeviceToHost));
+        return {times[0] / hops, times[1] / hops};
     });
-    return st.median;
+    JsonValue row = JsonValue::object();
+    row["pages_touched"] = static_cast<uint64_t>(num_pages);
+    row["virtual_span_mb"] = static_cast<double>(num_pages * page_stride_bytes) / (1024.0 * 1024.0);
+    row["loads_per_sample"] = steps * 32;
+    row["l2_hot_pchase_cycles"] = st.metrics[0].median;
+    row["l2_hot_pchase_ns"] = st.metrics[1].median;
+    row["cycles_cv_pct"] = st.metrics[0].cv_pct;
+    return row;
 }
 
 }  // namespace
@@ -559,6 +560,8 @@ JsonValue run_hierarchy_topology_benchmarks(
 
     JsonValue auto_levels = detect_cache_levels_from_curve(ca_curve_pts);
     out["pointer_chase_ring_generator"] = "sattolo_single_cycle_random_permutation";
+    out["pointer_chase_cache_policy"] =
+        "Reset cursor and evict before each launch. Prewarm rings up to driver-reported L2 size.";
     out["pointer_chase_adaptive_meta"] = ws_sweep_res.metadata_to_json();
     out["pointer_chase_ca_curve"] = std::move(curve_json);
     out["auto_detected_cache_levels"] = auto_levels;
@@ -609,24 +612,21 @@ JsonValue run_hierarchy_topology_benchmarks(
         CUDA_CHECK(cudaMemcpy(&ovh, d_ovh.data(), sizeof(uint32_t), cudaMemcpyDeviceToHost));
         CUDA_CHECK(cudaMemcpy(h_lats.data(), d_lats.data(), kNumProbes * sizeof(uint32_t), cudaMemcpyDeviceToHost));
 
+        JsonValue raw_lines = JsonValue::array();
         std::vector<double> adj;
-        adj.reserve(kNumProbes);
         for (uint32_t raw : h_lats) {
-            const double v = (raw > ovh) ? static_cast<double>(raw - ovh) : static_cast<double>(raw);
-            if (v < 600.0) adj.push_back(v);
+            raw_lines.push_back(raw);
+            if (raw > ovh) adj.push_back(static_cast<double>(raw - ovh));
         }
+        l2_numa["clock_and_drain_overhead_cycles"] = ovh;
+        l2_numa["per_line_stride_bytes"] = static_cast<uint64_t>(kStrideBytes);
+        l2_numa["per_line_raw_cycles"] = std::move(raw_lines);
+        l2_numa["interpretation"] = "Latency quantiles do not identify physical die placement.";
         std::sort(adj.begin(), adj.end());
-
         if (adj.size() >= 16) {
-            const double p20 = adj[adj.size() * 20 / 100];
-            const double p50 = adj[adj.size() * 50 / 100];
-            const double p80 = adj[adj.size() * 80 / 100];
-            const double delta = p80 - p20;
-            l2_numa["near_l2_partition_p20_cycles"] = p20;
-            l2_numa["median_l2_cycles"] = p50;
-            l2_numa["far_l2_partition_p80_cycles"] = p80;
-            l2_numa["cross_xbar_penalty_cycles"] = delta;
-            l2_numa["dual_partition_asymmetry_detected"] = (delta > 20.0);
+            l2_numa["per_line_p20_cycles"] = adj[adj.size() / 5];
+            l2_numa["median_l2_cycles"] = adj[adj.size() / 2];
+            l2_numa["per_line_p80_cycles"] = adj[adj.size() * 4 / 5];
         }
 
         // Multi-SM cross-die L2 latency asymmetry probe (for dual-die Blackwell NV-HBI)
@@ -635,18 +635,32 @@ JsonValue run_hierarchy_topology_benchmarks(
         d_turn_token.zero();
         DeviceBuffer<uint32_t> d_sm_lats(n_sms);
         DeviceBuffer<uint32_t> d_smids(n_sms);
+        // A device-resident one-node self-loop makes each address genuinely
+        // dependent on the preceding load, with no compile-time zero mask.
+        CUDA_CHECK(cudaMemset(d_ring.data(), 0, sizeof(uint64_t)));
         probe_l2_multism_die_asymmetry_kernel<<<n_sms, 32>>>(
             d_ring.data(), 64, d_turn_token.data(), d_sm_lats.data(), d_smids.data(), d_sink64.data());
         CUDA_CHECK(cudaDeviceSynchronize());
         std::vector<uint32_t> h_sm_lats(n_sms);
         CUDA_CHECK(cudaMemcpy(h_sm_lats.data(), d_sm_lats.data(), n_sms * sizeof(uint32_t), cudaMemcpyDeviceToHost));
-        std::vector<double> sm_adj;
-        sm_adj.reserve(n_sms);
-        for (uint32_t raw : h_sm_lats) {
-            if (raw == 0u) continue;
-            const double v = (raw > ovh) ? static_cast<double>(raw - ovh) : static_cast<double>(raw);
-            if (v > 0.0 && v < 600.0) sm_adj.push_back(v);
+        std::vector<uint32_t> h_smids(n_sms);
+        CUDA_CHECK(cudaMemcpy(h_smids.data(), d_smids.data(), n_sms * sizeof(uint32_t), cudaMemcpyDeviceToHost));
+        std::map<uint32_t, uint32_t> sm_min;
+        int timeouts = 0;
+        for (int i = 0; i < n_sms; ++i) {
+            if (h_sm_lats[i] == 0) { ++timeouts; continue; }
+            auto& best = sm_min[h_smids[i]];
+            if (best == 0u || h_sm_lats[i] < best) best = h_sm_lats[i];
         }
+        l2_numa["unique_sms_sampled"] = static_cast<uint64_t>(sm_min.size());
+        l2_numa["timed_out_blocks"] = timeouts;
+        JsonValue sm_raw = JsonValue::object();
+        std::vector<double> sm_adj;
+        for (const auto& entry : sm_min) {
+            sm_raw[std::to_string(entry.first)] = entry.second;
+            if (entry.second > ovh) sm_adj.push_back(static_cast<double>(entry.second - ovh));
+        }
+        l2_numa["min_raw_cycles_by_smid"] = std::move(sm_raw);
         std::sort(sm_adj.begin(), sm_adj.end());
         if (sm_adj.size() >= 4) {
             const double sm_p10 = sm_adj[sm_adj.size() * 10 / 100];
@@ -656,8 +670,6 @@ JsonValue run_hierarchy_topology_benchmarks(
             l2_numa["multism_l2_p50_cycles"] = sm_p50;
             l2_numa["multism_l2_p90_cycles"] = sm_p90;
             l2_numa["multism_cross_die_spread_cycles"] = sm_p90 - sm_p10;
-        } else {
-            l2_numa["multism_cross_die_spread_cycles"] = 0.0;
         }
         out["l2_partition_asymmetry"] = l2_numa;
     }
@@ -792,37 +804,48 @@ JsonValue run_hierarchy_topology_benchmarks(
     if (cfg.verbose) {
         std::printf("  [Hierarchy] Probing TLB reach & page-walk latency (64KB & 2MB strides) ...\n");
     }
-    const size_t max_tlb_arena = std::min<size_t>(
-        cfg.quick_mode ? (1ull << 30) : (2ull << 30),
-        std::max<size_t>(64ull << 20, ctx.prop.totalGlobalMem / 4));
-    DeviceBuffer<uint64_t> d_tlb_arena(max_tlb_arena / sizeof(uint64_t));
+    size_t max_tlb_arena = std::min<size_t>(1ull << 30, ctx.prop.totalGlobalMem / 4);
+#if CALIB_BACKEND_NVIDIA_CUDA
+    if (!cfg.quick_mode) {
+        size_t free_bytes = 0, total_bytes = 0;
+        CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
+        constexpr size_t reserve = 8ull << 30;
+        const size_t budget = free_bytes > reserve ? free_bytes - reserve : free_bytes / 4;
+        max_tlb_arena = std::min<size_t>(250ull << 30, budget);
+    }
+#endif
+    uint64_t* arena = nullptr;
+    while (max_tlb_arena >= (64ull << 20)) {
+        auto rc = cudaMalloc(reinterpret_cast<void**>(&arena), max_tlb_arena);
+        if (rc == cudaSuccess) break;
+#if CALIB_BACKEND_NVIDIA_CUDA
+        if (rc == cudaErrorMemoryAllocation) {
+            (void)cudaGetLastError();
+            max_tlb_arena /= 2;
+            continue;
+        }
+#endif
+        CUDA_CHECK(rc);
+    }
+    if (arena == nullptr) max_tlb_arena = 0;
 
     JsonValue tlb_64k = JsonValue::array();
     for (size_t np : {8ull, 16ull, 32ull, 64ull, 128ull, 256ull, 512ull, 1024ull, 2048ull, 4096ull, 8192ull}) {
-        const size_t span = np * (64ull << 10);
-        if (span + (64ull << 10) > max_tlb_arena) break;
-        JsonValue row = JsonValue::object();
-        row["pages_touched"] = static_cast<uint64_t>(np);
-        row["virtual_span_mb"] = static_cast<double>(span) / (1024.0 * 1024.0);
-        row["l2_hot_pchase_cycles"] =
-            measure_tlb_span_cycles(d_tlb_arena, np, 64ull << 10, cfg, d_clk_ns, d_sink64);
-        tlb_64k.push_back(std::move(row));
+        if (np * (64ull << 10) > max_tlb_arena) break;
+        tlb_64k.push_back(measure_tlb_span(arena, np, 64ull << 10, cfg, d_clk_ns, d_sink64));
     }
-
     JsonValue tlb_2m = JsonValue::array();
-    for (size_t np : {8ull, 16ull, 32ull, 64ull, 128ull, 256ull, 512ull, 960ull}) {
-        const size_t span = np * (2ull << 20);
-        if (span + (2ull << 20) > max_tlb_arena) break;
-        JsonValue row = JsonValue::object();
-        row["pages_touched"] = static_cast<uint64_t>(np);
-        row["virtual_span_mb"] = static_cast<double>(span) / (1024.0 * 1024.0);
-        row["l2_hot_pchase_cycles"] =
-            measure_tlb_span_cycles(d_tlb_arena, np, 2ull << 20, cfg, d_clk_ns, d_sink64);
-        tlb_2m.push_back(std::move(row));
+    for (size_t np : {8ull, 16ull, 32ull, 64ull, 128ull, 256ull, 512ull, 960ull, 1024ull,
+                      2048ull, 4096ull, 8192ull, 16384ull, 32768ull, 65536ull, 98304ull, 128000ull}) {
+        if (np * (2ull << 20) > max_tlb_arena) break;
+        tlb_2m.push_back(measure_tlb_span(arena, np, 2ull << 20, cfg, d_clk_ns, d_sink64));
     }
-    d_tlb_arena = DeviceBuffer<uint64_t>();
+    if (arena) CUDA_CHECK(cudaFree(arena));
 
     JsonValue tlb_obj = JsonValue::object();
+    tlb_obj["arena_bytes"] = static_cast<uint64_t>(max_tlb_arena);
+    tlb_obj["interpretation"] =
+        "Warm randomized chase. Page count is virtual stride count. Actual page size and cache residency unverified.";
     tlb_obj["stride_64kb_sweep"] = std::move(tlb_64k);
     tlb_obj["stride_2mb_sweep"] = std::move(tlb_2m);
     out["tlb_hierarchy_probe"] = std::move(tlb_obj);
@@ -868,7 +891,7 @@ JsonValue run_hierarchy_topology_benchmarks(
         const int total_waves = (blocks * threads) / ws;
         const size_t total_threads = static_cast<size_t>(blocks) * threads;
         const int loops = static_cast<int>(std::clamp<size_t>(
-            (128ull << 20) / (total_threads * 16ull), 4ull, 4096ull));
+            d_hbm.size() / (total_threads * 4ull), 1ull, 1024ull)) * 4;
         const double bytes_moved = static_cast<double>(total_threads) * loops * 16.0;
 
         auto st = run_calibrated_metric(cfg, [&]() -> double {
@@ -876,7 +899,7 @@ JsonValue run_hierarchy_topology_benchmarks(
             CUDA_CHECK(cudaDeviceSynchronize());
             CUDA_CHECK(cudaEventRecord(ev0));
             probe_hbm_concurrency_bw_kernel<<<blocks, threads>>>(
-                d_hbm.data(), d_hbm.size(), loops, d_sink32.data());
+                d_hbm.data(), total_threads * loops, d_sink32.data());
             CUDA_CHECK(cudaEventRecord(ev1));
             CUDA_CHECK(cudaEventSynchronize(ev1));
             float ms = 0.0f;
@@ -884,7 +907,7 @@ JsonValue run_hierarchy_topology_benchmarks(
             return (ms > 0.0f) ? (bytes_moved / (ms * 1e-3)) * 1e-9 : 0.0;
         });
         peak_bw = std::max(peak_bw, st.median);
-        little_pts.push_back(LittlePoint{total_waves, total_threads * 16ull, st.median});
+        little_pts.push_back(LittlePoint{total_waves, total_threads * 4ull * sizeof(uint4), st.median});
     }
     CUDA_CHECK(cudaEventDestroy(ev0));
     CUDA_CHECK(cudaEventDestroy(ev1));
@@ -915,6 +938,8 @@ JsonValue run_hierarchy_topology_benchmarks(
     sat["half_bandwidth_inflight_bytes_v_half"] = static_cast<uint64_t>(min_bytes_50pct);
     sat["min_inflight_bytes_for_90pct_bw"] = static_cast<uint64_t>(min_bytes_90pct);
     sat["min_inflight_bytes_for_95pct_bw"] = static_cast<uint64_t>(min_bytes_95pct);
+    sat["nominal_vector_loads_per_thread"] = 4;
+    sat["inflight_semantics"] = "Launched threads times 4 x 16 bytes. Not a hardware counter.";
     sat["concurrency_curve"] = std::move(little_json);
     out["hbm_littles_law_saturation"] = sat;
 
@@ -941,6 +966,15 @@ JsonValue run_hierarchy_topology_benchmarks(
         CUDA_CHECK(cudaStreamCreateWithFlags(&fg_stream, cudaStreamNonBlocking));
         BackgroundStressController stress_ctrl;
 
+        // Host-mapped "go" gate for the foreground chase (see kernel comment):
+        // the chase launches FIRST on an empty device, spins on this flag, and
+        // only starts its measured loop once the background grid is resident.
+        uint32_t* go_host = nullptr;
+        CUDA_CHECK(cudaHostAlloc(reinterpret_cast<void**>(&go_host), 8, cudaHostAllocMapped));
+        *reinterpret_cast<volatile uint32_t*>(go_host) = 0u;
+        uint32_t* go_dev = nullptr;
+        CUDA_CHECK(cudaHostGetDevicePointer(reinterpret_cast<void**>(&go_dev), go_host, 0));
+
         const int sm = std::max(2, ctx.sm_count());
         const std::vector<int> bg_block_sweep = {
             0,
@@ -960,18 +994,36 @@ JsonValue run_hierarchy_topology_benchmarks(
         JsonValue loaded_curve = JsonValue::array();
 
         for (int bg_blocks : bg_block_sweep) {
+            if (getenv("CALIB_DEBUG_S6")) std::fprintf(stderr, "[s6] bg_blocks=%d begin\n", bg_blocks);
+            int dbg_iter = 0;
             auto st = run_calibrated_multi_metric<3>(cfg, [&]() -> std::array<double, 3> {
+                if (getenv("CALIB_DEBUG_S6")) std::fprintf(stderr, "[s6]   iter=%d start\n", dbg_iter);
                 if (bg_blocks > 0) {
+                    // Launch the gated chase FIRST (device empty -> guaranteed
+                    // placement), then start the persistent stress grid around
+                    // it and release the gate. Never rely on the scheduler
+                    // co-scheduling the 1-block chase behind the stress grid.
+                    *reinterpret_cast<volatile uint32_t*>(go_host) = 0u;
+                    std::atomic_thread_fence(std::memory_order_seq_cst);
+                    probe_global_pchase_kernel<CacheHintMode::kGlobalCg><<<1, 1, 0, fg_stream>>>(
+                        d_fg_ring.data(), kChaseSteps, d_fg_cursor.data(), d_clk_ns.data(),
+                        d_sink64.data(), reinterpret_cast<const volatile uint32_t*>(go_dev));
                     stress_ctrl.start_hbm_rw_stream(
                         d_hbm.data(), d_bg_dst.data(),
                         std::min(d_hbm.size(), d_bg_dst.size()),
                         bg_blocks, 256);
+                    *reinterpret_cast<volatile uint32_t*>(go_host) = 1u;
+                    std::atomic_thread_fence(std::memory_order_seq_cst);
                 } else {
                     l2_flusher.flush(fg_stream);
+                    probe_global_pchase_kernel<CacheHintMode::kGlobalCg><<<1, 1, 0, fg_stream>>>(
+                        d_fg_ring.data(), kChaseSteps, d_fg_cursor.data(), d_clk_ns.data(),
+                        d_sink64.data());
                 }
-                probe_global_pchase_kernel<CacheHintMode::kGlobalCg><<<1, 1, 0, fg_stream>>>(
-                    d_fg_ring.data(), kChaseSteps, d_fg_cursor.data(), d_clk_ns.data(), d_sink64.data());
+                if (getenv("CALIB_DEBUG_S6")) std::fprintf(stderr, "[s6]   iter=%d stress_started\n", dbg_iter);
                 CUDA_CHECK(cudaStreamSynchronize(fg_stream));
+                if (getenv("CALIB_DEBUG_S6")) std::fprintf(stderr, "[s6]   iter=%d chase_synced\n", dbg_iter);
+                ++dbg_iter;
 
                 BackgroundStressMetrics bgm{};
                 if (bg_blocks > 0) {
@@ -980,6 +1032,9 @@ JsonValue run_hierarchy_topology_benchmarks(
 
                 uint64_t pair[2] = {0, 0};
                 CUDA_CHECK(cudaMemcpy(pair, d_clk_ns.data(), 2 * sizeof(uint64_t), cudaMemcpyDeviceToHost));
+                if (pair[0] == ~0ull) {
+                    throw std::runtime_error("foreground HBM probe timed out waiting for background grid");
+                }
                 return {
                     static_cast<double>(pair[0]) / kTotalHops,
                     static_cast<double>(pair[1]) / kTotalHops,
@@ -988,8 +1043,8 @@ JsonValue run_hierarchy_topology_benchmarks(
             });
 
             const double cyc = st.metrics[0].median;
-            const double ns = st.metrics[1].median;
-            const double bg_bw = st.metrics[2].median;
+            const double ns = st.paired_at_primary_median[1];
+            const double bg_bw = st.paired_at_primary_median[2];
             if (bg_blocks == 0) {
                 unloaded_cyc = cyc;
                 unloaded_ns = ns;
@@ -1000,6 +1055,8 @@ JsonValue run_hierarchy_topology_benchmarks(
 
             JsonValue row = JsonValue::object();
             row["background_stress_blocks"] = bg_blocks;
+            row["foreground_cycles_cv_pct"] = st.metrics[0].cv_pct;
+            row["background_gbps_cv_pct"] = st.metrics[2].cv_pct;
             row["background_achieved_hbm_bw_gbps"] = bg_bw;
             row["foreground_pchase_latency_cycles"] = cyc;
             row["foreground_pchase_latency_ns"] = ns;
@@ -1008,6 +1065,7 @@ JsonValue run_hierarchy_topology_benchmarks(
         }
 
         CUDA_CHECK(cudaStreamDestroy(fg_stream));
+        if (go_host != nullptr) CUDA_CHECK(cudaFreeHost(go_host));
 
         loaded_lat_obj["unloaded_hbm_latency_cycles"] = unloaded_cyc;
         loaded_lat_obj["unloaded_hbm_latency_ns"] = unloaded_ns;
@@ -1032,25 +1090,15 @@ JsonValue run_hierarchy_topology_benchmarks(
 
         if (!lv_arr.empty() && lv_arr[0].find("approx_capacity_bytes")) {
             l1_j["capacity_per_sm_bytes"] = lv_arr[0].find("approx_capacity_bytes")->as_uint64();
-            l1_j["line_size_bytes"] = 128;
-            l1_j["sector_size_bytes"] = 32;
+            l1_j["capacity_source"] = "approximate warm plateau end, 128-byte pointer stride";
             l1_j["hit_latency_cycles"] = lv_arr[0].find("hit_latency_cycles")->as_double();
         } else {
             l1_j["hit_latency_cycles"] = paths.find("ld_global_ca_l1_hit_cycles")->as_double();
         }
 
-        if (lv_arr.size() >= 3 && lv_arr[1].find("approx_capacity_bytes")) {
-            l2_j["total_capacity_bytes"] = lv_arr[1].find("approx_capacity_bytes")->as_uint64();
-            l2_j["hit_latency_cycles"] = lv_arr[1].find("hit_latency_cycles")->as_double();
-        } else {
-            l2_j["total_capacity_bytes"] = static_cast<uint64_t>(ctx.reported_l2_bytes());
-            l2_j["hit_latency_cycles"] = paths.find("ld_global_cg_l2_hit_cycles")->as_double();
-        }
-        if (const auto* near_p = l2_numa.find("near_l2_partition_p20_cycles")) {
-            l2_j["near_partition_hit_cycles"] = near_p->as_double();
-            l2_j["far_partition_hit_cycles"] = l2_numa.find("far_l2_partition_p80_cycles")->as_double();
-            l2_j["partition_count"] = l2_numa.find("dual_partition_asymmetry_detected")->as_bool() ? 2 : 1;
-        }
+        l2_j["total_capacity_bytes"] = static_cast<uint64_t>(ctx.reported_l2_bytes());
+        l2_j["capacity_source"] = "cudaDeviceProp.l2CacheSize";
+        l2_j["hit_latency_cycles"] = paths.find("ld_global_cg_l2_hit_cycles")->as_double();
 
         hbm_j["unloaded_latency_cycles"] =
             loaded_lat_obj.find("unloaded_hbm_latency_cycles")->as_double();
