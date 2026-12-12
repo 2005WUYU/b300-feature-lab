@@ -88,3 +88,13 @@ run=03_countdown_ablation/run_local.sh
 ```
 
 前向使用确定性最近舍入，反向梯度按v7的字段选择硬件随机舍入。脚本核对16×16权重双向结果、37行尾部补零和128×4物理字节地址。对9216、2560、2048、1024、512五种K，用`scaled_mm`接收实际打包数据与两级缩放，并与相同量化值显式解码后的FP32乘积比较。此误差不包含量化前后的损失。JSON中`planned`仅列K=64与96的理论指令数和缩放列数。该脚本尚不证明自研CuTeDSL的K=96、next_src或MMA5提前退出。
+
+### prep-07　预编译库审计与本地Trace归档
+
+```bash
+03_countdown_ablation/run_local.sh python3 04_slime_traces/audit_elf.py --cubins
+```
+
+按包分别统计包含各架构的文件数和ELF条目数。省略`--cubins`只扫共享库。分母排除明确无设备代码的库，异常列入`errors`并以非零状态退出。只有`sm_103a`计入原生专用目标，`sm_103`与`sm_100f`另统计。静态覆盖率不代表运行时分派或指令执行比例。
+
+已有同模型成对采集时可追加`--pack 运行名`。在`.lab/runs/运行名/`下，`default/`与`resident/`各放一组`.nsys-rep`、Kineto的`.json`或`.json.gz`、显存`.pickle`或`.pickle.gz`、`.sass`。`ablation/`可附带JSON账本。工具检查非空和扩展名，生成不覆盖旧文件的`traces.tar.gz`，不校验事件内容，也不上传。
