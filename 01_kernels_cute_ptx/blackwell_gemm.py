@@ -116,13 +116,13 @@ def dot(mma: cute.TiledMma, acc: cute.Tensor, a: cute.Tensor, b: cute.Tensor, sa
 
 
 @cute.jit
-def store(acc: cute.Tensor, c: cute.Tensor, factor: cute.Tensor, pair: cl.Constexpr) -> None:
+def store(acc: cute.Tensor, c: cute.Tensor, factor: cute.Tensor, pair: cl.Constexpr,
+          bx: cl.Int32, by: cl.Int32) -> None:
     """背景：双CTA时每个SM各写128行、256列BF16结果。
     前因：一次读出256列FP32会耗尽单线程寄存器。
     过程：每次取64列，在寄存器内乘两个全局缩放的乘积，按行向量化写回。
     后果：最终输出只做一次BF16舍入，不额外启动全矩阵缩放内核。
     """
-    bx, by, _ = cute.arch.block_idx()
     tx, _, _ = cute.arch.thread_idx()
     block = cute.local_tile(c, (ROWS, ROWS * pair), (bx, by))  # [M,N | 128,256 | bf16 | 行主序]
     src = cute.flat_divide(acc[(None, None), 0, 0], (ROWS, 64))  # [M,N,I,J | 128,64,1,4 | fp32 | TMEM]
@@ -143,13 +143,12 @@ def store(acc: cute.Tensor, c: cute.Tensor, factor: cute.Tensor, pair: cl.Conste
 
 @cute.jit
 def transfer(args: tuple, shared: tuple, ab: pl.PipelineProducer, scales: pl.PipelineProducer,
-             blocks: cl.Constexpr, pair: cl.Constexpr) -> None:
+             blocks: cl.Constexpr, pair: cl.Constexpr, bx: cl.Int32, by: cl.Int32) -> None:
     """背景：双CTA的两个SM分别负责A的128行和B的128行，各自需要全部B缩放。
     前因：使用相同的B起始行会把一半输出列错误复制。
     过程：根据CTA在簇内的编号分配B的不同半块，A按行切分，B缩放按整个列块读取。
     后果：数据和缩放表分别推进环形队列，短内积无需多传256列数据。
     """
-    bx, by, _ = cute.arch.block_idx()
     (ta, ga), (tb, gb), (tx, gx), (tw, gw) = args
     a, b, sa, sb = shared
     fa = cute.local_tile(ga, (ROWS, BLOCK_K // 2), (bx, None))  # [M,B,T | 128,128,2 | uint8 | K连续]
@@ -174,7 +173,7 @@ def transfer(args: tuple, shared: tuple, ab: pl.PipelineProducer, scales: pl.Pip
 
 @cute.kernel
 def blackwell(mma: cute.TiledMma, args: tuple, c: cute.Tensor, factor: cute.Tensor,
-              blocks: cl.Constexpr, step: cl.Constexpr, pair: cl.Constexpr) -> None:
+              blocks: cl.Constexpr, step: cl.Constexpr, pair: cl.Constexpr, group_m: cl.Constexpr) -> None:
     """背景：256×256双CTA每个SM每阶段持有32KiB的A加B。
     前因：K=512仅需2个阶段，K=9216需要反复复用共享内存。
     过程：用两个独立的TMA完成屏障和一个累加完成屏障分离不同粒度的读写。
@@ -184,8 +183,11 @@ def blackwell(mma: cute.TiledMma, args: tuple, c: cute.Tensor, factor: cute.Tens
     【硬件同步不变量】消费完成才提交归还，所有回写线程完成TMEM读取后才由Warp0释放。
     """
     wid = cute.arch.make_warp_uniform(cute.arch.warp_idx())
-    bx, _, _ = cute.arch.block_idx()
+    bx, by, bz = cute.arch.block_idx()
     leader = bx % pair == 0
+    # z轴每组包含整数个完整簇。簇内CTA序号不变，激活、缩放和输出共用重排后的行号。
+    if cl.const_expr(group_m > 0):
+        bx = bx + bz * (group_m * pair)
     if wid == 5:
         for atom, _ in args:
             cpasync.prefetch_descriptor(atom)
@@ -217,7 +219,7 @@ def blackwell(mma: cute.TiledMma, args: tuple, c: cute.Tensor, factor: cute.Tens
     tm.allocate(TMEM_COLS if pair == 2 else TMEM_COLS // 2)
     # 只有消费TMEM的5个Warp在编号1的屏障会合，Warp5可以提前发出首组TMA。
     if wid == 5:
-        transfer(args, (a, b, sa, sb), pab, psf, blocks, pair)
+        transfer(args, (a, b, sa, sb), pab, psf, blocks, pair, bx, by)
     else:
         tm.wait_for_alloc()
     base = tm.retrieve_ptr(cl.Float32)
@@ -234,7 +236,7 @@ def blackwell(mma: cute.TiledMma, args: tuple, c: cute.Tensor, factor: cute.Tens
         pac.tail()
     if wid < 4:
         done = cac.wait_and_advance()
-        store(acc, c, factor, pair)
+        store(acc, c, factor, pair, bx, by)
         done.release()
     pl.sync(barrier_id=2)
     tm.relinquish_alloc_permit()
@@ -243,7 +245,8 @@ def blackwell(mma: cute.TiledMma, args: tuple, c: cute.Tensor, factor: cute.Tens
 
 @cute.jit
 def gemm(a: cute.Tensor, b: cute.Tensor, sx: cute.Tensor, sw: cute.Tensor, c: cute.Tensor, gain: cute.Tensor,
-         stream: cuda.CUstream, step: cl.Constexpr, early: cl.Constexpr, pair: cl.Constexpr) -> None:
+         stream: cuda.CUstream, step: cl.Constexpr, early: cl.Constexpr, pair: cl.Constexpr,
+         group_m: cl.Constexpr = 0) -> None:
     """背景：4B投影有2560个输入特征，35B专家输出投影有512个。
     前因：两者都整除256，均不能整除768，额外补齐整行会改变计时与输入占用。
     过程：直接给TMA逻辑边界，越界读取补零，按步长和物理阶段数量生成静态指令。
@@ -281,5 +284,10 @@ def gemm(a: cute.Tensor, b: cute.Tensor, sx: cute.Tensor, sw: cute.Tensor, c: cu
     tw, gw = cpasync.make_tiled_tma_atom(read, w, cute.make_layout((ROWS, SF_COLS, pair)), (ROWS, SF_COLS, pair), internal_type=cl.Uint8)
     blocks = k // BLOCK_K if early else (k + PERIOD - 1) // PERIOD * 3
     args = ((ta, ga), (tb, gb), (tx, gx), (tw, gw))
-    blackwell(mma, args, c, gain, blocks, step, pair).launch(
-        grid=(c.shape[0] // ROWS, c.shape[1] // size, 1), block=(THREADS, 1, 1), cluster=(pair, 1, 1), stream=stream)
+    # 32768×2560双CTA原网格为256×10×1。组宽8对应16×10×16，使相邻列块先复用2048行激活。
+    assert group_m >= 0, "行分组数不能为负"
+    span = group_m * pair if group_m > 0 else c.shape[0] // ROWS
+    assert c.shape[0] % (ROWS * span) == 0, "每个z分组必须包含相同数量的完整CTA簇"
+    grid = (span, c.shape[1] // size, c.shape[0] // (ROWS * span))
+    blackwell(mma, args, c, gain, blocks, step, pair, group_m).launch(
+        grid=grid, block=(THREADS, 1, 1), cluster=(pair, 1, 1), stream=stream)
