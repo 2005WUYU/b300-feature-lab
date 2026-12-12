@@ -1,0 +1,248 @@
+{
+  "time": {
+    "bf16": {
+      "median_us": 47.96750098466873,
+      "p90_us": 48.062000423669815,
+      "tflops": 691.0425565550008,
+      "flop_per_sm_cycle": 2297.8378263826107
+    },
+    "native-pad128": {
+      "median_us": 48.08250069618225,
+      "p90_us": 48.17600175738335,
+      "tflops": 689.389778652505,
+      "flop_per_sm_cycle": 2292.342049679802
+    },
+    "cta1-grid": {
+      "median_us": 55.04100024700165,
+      "p90_us": 55.10149896144867,
+      "tflops": 602.2344136779329,
+      "flop_per_sm_cycle": 2002.53515933554
+    },
+    "cta1-stride": {
+      "median_us": 46.514250338077545,
+      "p90_us": 46.558499336242676,
+      "tflops": 712.6328871490956,
+      "flop_per_sm_cycle": 2369.629466206559
+    },
+    "cta1-clc": {
+      "median_us": 46.02925106883049,
+      "p90_us": 46.06449976563454,
+      "tflops": 720.1417303625534,
+      "flop_per_sm_cycle": 2394.597688213428
+    },
+    "native-pad256": {
+      "median_us": 50.420500338077545,
+      "p90_us": 50.51099881529808,
+      "tflops": 657.4227603800067,
+      "flop_per_sm_cycle": 2186.0461014976813
+    },
+    "cta2-grid": {
+      "median_us": 57.60225094854832,
+      "p90_us": 57.706501334905624,
+      "tflops": 575.4564095352489,
+      "flop_per_sm_cycle": 1913.4935941664746
+    },
+    "cta2-stride": {
+      "median_us": 49.48149994015694,
+      "p90_us": 49.51800033450127,
+      "tflops": 669.8985388900655,
+      "flop_per_sm_cycle": 2227.5302554069535
+    },
+    "cta2-clc": {
+      "median_us": 49.58849959075451,
+      "p90_us": 49.651000648736954,
+      "tflops": 668.4530644314992,
+      "flop_per_sm_cycle": 2222.723799051325
+    }
+  },
+  "mean_mhz": 2032.0,
+  "rounds": 40,
+  "mean_watts": 617.7376666666667,
+  "origin": {
+    "route": "fa98fe99ae35242defcde9bcdeddcadd3acb55eec137aee4a70387ef503193a9",
+    "weights": {
+      "gate_up_proj": "77cb9f09a93da522021bde8a6b4e81f9be56eae995fcea55e603283039fe5edd",
+      "down_proj": "1890e2dc146386cb52d7704a38b172d1186bb34c90a504c69b58348b9586fc5e"
+    },
+    "counts": [
+      64,
+      128,
+      0,
+      391,
+      128,
+      148,
+      320,
+      64,
+      64,
+      256,
+      64,
+      128,
+      576,
+      0,
+      0,
+      1344,
+      225,
+      512,
+      64,
+      157,
+      6,
+      64,
+      64,
+      0,
+      128,
+      384,
+      579,
+      384,
+      320,
+      1,
+      16,
+      0,
+      193,
+      576,
+      17,
+      0,
+      941,
+      512,
+      0,
+      64,
+      832,
+      640,
+      64,
+      141,
+      706,
+      479,
+      409,
+      0,
+      704,
+      576,
+      576,
+      512,
+      80,
+      128,
+      128,
+      249,
+      0,
+      0,
+      64,
+      316,
+      320,
+      0,
+      0,
+      0
+    ],
+    "rank": 1
+  },
+  "native_error": 0.0,
+  "checks": {
+    "native-pad128": {
+      "padded": 18560,
+      "relative_l2": 0.0016551235457882285,
+      "tasks": "-",
+      "launches": "-",
+      "extra": "-"
+    },
+    "cta1-grid": {
+      "tasks": 2320,
+      "launches": 2320,
+      "extra": 0,
+      "max_tasks": 1,
+      "relative_l2": 0.0016551235457882285,
+      "sass": {
+        "UTCOMMA.BLOCK16": 6,
+        "UTMALDG.2D": 4,
+        "UTMALDG.3D": 2,
+        "UTCCP.T.S": 18,
+        "UGETNEXTWORKID": 0,
+        "UTMACCTL.PF": 4
+      },
+      "padded": 18560
+    },
+    "cta1-stride": {
+      "tasks": 2320,
+      "launches": 148,
+      "extra": 2172,
+      "max_tasks": 16,
+      "relative_l2": 0.0016551235457882285,
+      "sass": {
+        "UTCOMMA.BLOCK16": 6,
+        "UTMALDG.2D": 4,
+        "UTMALDG.3D": 2,
+        "UTCCP.T.S": 18,
+        "UGETNEXTWORKID": 0,
+        "UTMACCTL.PF": 4
+      },
+      "padded": 18560
+    },
+    "cta1-clc": {
+      "tasks": 2320,
+      "launches": 148,
+      "extra": 2172,
+      "max_tasks": 16,
+      "relative_l2": 0.0016551235457882285,
+      "sass": {
+        "UTCOMMA.BLOCK16": 6,
+        "UTMALDG.2D": 4,
+        "UTMALDG.3D": 2,
+        "UTCCP.T.S": 18,
+        "UGETNEXTWORKID": 1,
+        "UTMACCTL.PF": 4
+      },
+      "padded": 18560
+    },
+    "native-pad256": {
+      "padded": 23040,
+      "relative_l2": 0.0016551235457882285,
+      "tasks": "-",
+      "launches": "-",
+      "extra": "-"
+    },
+    "cta2-grid": {
+      "tasks": 720,
+      "launches": 720,
+      "extra": 0,
+      "max_tasks": 1,
+      "relative_l2": 0.0016551235457882285,
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 6,
+        "UTMALDG.2D.2CTA": 4,
+        "UTMALDG.3D.2CTA": 2,
+        "UTCCP.T.S.2CTA": 27,
+        "UGETNEXTWORKID": 0,
+        "UTMACCTL.PF": 4
+      },
+      "padded": 23040
+    },
+    "cta2-stride": {
+      "tasks": 720,
+      "launches": 74,
+      "extra": 646,
+      "max_tasks": 10,
+      "relative_l2": 0.0016551235457882285,
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 6,
+        "UTMALDG.2D.2CTA": 4,
+        "UTMALDG.3D.2CTA": 2,
+        "UTCCP.T.S.2CTA": 27,
+        "UGETNEXTWORKID": 0,
+        "UTMACCTL.PF": 4
+      },
+      "padded": 23040
+    },
+    "cta2-clc": {
+      "tasks": 720,
+      "launches": 74,
+      "extra": 646,
+      "max_tasks": 10,
+      "relative_l2": 0.0016551235457882285,
+      "sass": {
+        "UTCOMMA.2CTA.BLOCK16": 6,
+        "UTMALDG.2D.2CTA": 4,
+        "UTMALDG.3D.2CTA": 2,
+        "UTCCP.T.S.2CTA": 27,
+        "UGETNEXTWORKID": 1,
+        "UTMACCTL.PF": 4
+      },
+      "padded": 23040
+    }
+  }
+}

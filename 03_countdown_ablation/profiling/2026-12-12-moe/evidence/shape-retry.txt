@@ -1,0 +1,4 @@
+torch.Size([22144, 256]) torch.Size([64, 256, 2048]) torch.Size([22144, 32]) torch.Size([64, 65536])
+ok torch.Size([22144, 2048]) 0.0016566104022786021
+torch.Size([22144, 256]) torch.Size([64, 256, 2048]) torch.Size([30336, 32]) torch.Size([64, 65536])
+ok torch.Size([22144, 2048]) 0.0016566104022786021

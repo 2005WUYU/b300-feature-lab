@@ -209,3 +209,7 @@ run=03_countdown_ablation/run_local.sh
 ## 八、4B单词解码与完整计数器
 
 [逐项实验与复跑命令](03_countdown_ablation/profiling/2026-12-12-decode/README.md)覆盖CUDA C++半行归约与协作网格、CuTe联合投影、TMEM连续回写和核内增益。4B的14个共同更新批次中，K=96的31次解码从326.25降到273.90毫秒，整步仍比BF16慢5.1%。[证据目录](03_countdown_ablation/profiling/2026-12-12-decode/evidence/README.md)保留失败、逐核计数、两版cuBLASLt调优及原版Nsight报告的本地位置。
+
+## 九、35B真实路由与Blackwell簇启动控制
+
+[35B第0层记录与复跑入口](03_countdown_ablation/profiling/2026-12-12-moe/README.md)从9024个真实提示词恢复72192次专家分派，单卡分别测量四个EP4分片的分组down投影。对照普通网格、固定跨步、硬件CLC及原生BF16和NVFP4。分片2的双CTA确实接手734个任务，耗时仍接近固定跨步。包含描述符预取的反例、原生缩放形状失败与复测、逐任务检查及5轮原版报告的位置。[实验索引](03_countdown_ablation/profiling/README.md)按硬件、代码和训推范围列出证据。

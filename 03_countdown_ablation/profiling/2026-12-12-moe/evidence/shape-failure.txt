@@ -1,0 +1,6 @@
+torch.Size([22144, 256]) torch.Size([64, 256, 2048]) torch.Size([708608]) torch.Size([4194304])
+RuntimeError for block-scaled, scale must have same number of dimensions as parent tensor, but got mat.dim() = 2 and scale.dim() = 1 for arg 0
+torch.Size([22144, 256]) torch.Size([64, 256, 2048]) torch.Size([708608]) torch.Size([64, 65536])
+RuntimeError for block-scaled, scale must have same number of dimensions as parent tensor, but got mat.dim() = 2 and scale.dim() = 1 for arg 0
+torch.Size([22144, 256]) torch.Size([64, 256, 2048]) torch.Size([22144, 32]) torch.Size([64, 2048, 32])
+RuntimeError for block-scaled 2d-3d grouped GEMM, the 3d tensor of shape (G,K,N) must have a 2d scale of shape (G, blocked_scale_K * blocked_scale_N),but scale is 3D for arg 1
