@@ -50,3 +50,11 @@ run=03_countdown_ablation/run_local.sh
 ```
 
 `ablation.py`导入时检查基线和全部13次单字段变化。4B跳过v2并始终关闭CLC，3.5稀疏基座保留14档，3.6后训练模型当前只列推理对照。JSON中的`planned`记录目标配置。K=64与K=96分别对应采样精度开关和采样内核切换，v5才改变训练精度。64行Decode固定单CTA，Prefill和训练按实际矩阵行数选择。运行计划不代表相应内核已实现或已实测。
+
+### prep-03　八卡4+4连通性
+
+```bash
+03_countdown_ablation/run_local.sh torchrun --standalone --nproc-per-node 8 02_whitebox_engine/b300_micro_rl.py
+```
+
+仅在8张空闲B300上运行。先按0..3与4..7分组。每对训推卡通过NCCL批量交换一次64字节CUDA句柄，复用同一映射校验两轮4096字节数据，再校验两个TP4组各自的求和、相邻卡读取和多播指针。JSON记录实际软件版本、各卡强制功耗上限和工作区状态。检查失败时退出，禁止把取得多播地址当作NVSwitch归约命中或把小缓冲区连通当作21GB权重带宽实测。

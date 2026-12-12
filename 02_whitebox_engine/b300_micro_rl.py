@@ -1,0 +1,160 @@
+"""【本文件在全系统中的位置与建议Review阅读顺序】【建议Review阅读顺序第2/2步】
+背景：训练卡0..3与采样卡4..7各组成一个TP4组。
+前因：把8卡合成一个归约组，或在采样未完成时复用训练缓冲区，会破坏策略一致性。
+过程：先校验两组归约及对称地址，再从4个独立训练进程导出CUDA句柄，各原位更新两次。
+后果：本入口只验证4+4数据通路，未对GRPO、带宽或硬件归约指令作性能声明。
+"""
+
+import ctypes
+from datetime import timedelta
+from importlib.metadata import version
+import json
+import os
+import subprocess
+
+from cuda.bindings import runtime as rt
+import pynvml as nvml
+import torch
+import torch.distributed as dist
+import torch.distributed._symmetric_memory as symm
+
+from ablation import ROOT, TP
+
+WORLD = TP * 2
+HANDLE_BYTES = 64
+HIDDEN = 2048
+IPC_BYTES = HIDDEN * 2
+TIMEOUT = timedelta(seconds=90)
+
+
+def cuda_result(result: tuple) -> tuple:
+    """背景：CUDA绑定将错误码放在返回元组的第0项。
+    前因：使用无效句柄继续复制会使错误出现在后续同步处。
+    过程：逐次核对返回码，失败时立即抛出CUDA原始错误。
+    后果：调用者只接收成功创建的指针或句柄。
+    """
+    if result[0] != rt.cudaError_t.cudaSuccess:
+        raise RuntimeError(f"CUDA调用失败，返回{result[0]}")
+    return result[1:]
+
+
+def local_group(rank: int) -> dist.ProcessGroup:
+    """背景：0..3训练与4..7采样都使用组内编号0..3。
+    前因：NCCL要求所有进程按相同顺序创建子组。
+    过程：8个进程都先建训练组，再建采样组。
+    后果：每个进程只在自己的四卡组上归约。
+    """
+    train = dist.new_group(list(range(TP)), timeout=TIMEOUT)
+    sample = dist.new_group(list(range(TP, WORLD)), timeout=TIMEOUT)
+    return train if rank < TP else sample
+
+
+def check_tp(group: dist.ProcessGroup, rank: int, device: torch.device) -> bool:
+    """背景：每卡1行2048个BF16元素占4096字节。
+    前因：仅取得对称地址无法说明其对应的远端卡号正确。
+    过程：组内求和应分别为10和26，再从下一张卡映射读取其原始编号。
+    后果：能区分NCCL求和错误、对称地址错位与未分配多播地址。
+    """
+    row = symm.empty(HIDDEN, dtype=torch.bfloat16, device=device)  # [H | 2048 | bf16 | 连续]
+    row.fill_(rank + 1)
+    total = row.clone()  # [H | 2048 | bf16 | 连续]
+    dist.all_reduce(total, group=group)
+    expected = sum(range(1, TP + 1)) + (rank // TP) * TP * TP
+    assert (total == expected).all().item(), f"组内NCCL归约应为{expected}，请核对训练与采样组"
+    mapping = symm.rendezvous(row, group)
+    peer = (rank + 1) % TP
+    mapping.barrier(timeout_ms=30000)
+    remote = mapping.get_buffer(peer, row.shape, row.dtype)  # [H | 2048 | bf16 | 对端映射]
+    valid = (remote == rank // TP * TP + peer + 1).all().item()
+    mapping.barrier(timeout_ms=30000)
+    torch.cuda.synchronize()
+    assert valid, "读取的对端行与TP组内下一张卡的编号不一致"
+    return bool(mapping.multicast_ptr)
+
+
+def check_ipc(rank: int, device: torch.device) -> None:
+    """背景：训练卡2导出的64字节句柄应由采样卡6打开。
+    前因：PyTorch缓存分配器返回的子区间不一定是cudaMalloc的基址。
+    过程：每张训练卡单独分配4096字节，采样卡只打开一次，连续核对两轮不同字节。
+    后果：每轮完成后才允许覆盖，退出时先关闭导入映射再释放源内存。
+    """
+    owner = rank % TP
+    training = rank < TP
+    wire = torch.empty(HANDLE_BYTES, dtype=torch.uint8, device=device)  # [B | 64 | uint8 | 句柄字节]
+    received = torch.empty(IPC_BYTES, dtype=torch.uint8, device=device)  # [2H | 4096 | uint8 | 原始字节]
+    if training:
+        source, = cuda_result(rt.cudaMalloc(IPC_BYTES))
+        handle, = cuda_result(rt.cudaIpcGetMemHandle(source))
+        raw = ctypes.string_at(handle.getPtr(), HANDLE_BYTES)
+        wire.copy_(torch.tensor(list(raw), dtype=torch.uint8))
+        transfer = dist.P2POp(dist.isend, wire, owner + TP)
+    else:
+        transfer = dist.P2POp(dist.irecv, wire, owner)
+    for work in dist.batch_isend_irecv([transfer]):
+        work.wait()
+    if not training:
+        handle = rt.cudaIpcMemHandle_t()
+        ctypes.memmove(handle.getPtr(), bytes(wire.tolist()), HANDLE_BYTES)
+        source, = cuda_result(rt.cudaIpcOpenMemHandle(handle, rt.cudaIpcMemLazyEnablePeerAccess))
+    valid = True
+    for step in range(2):
+        value = owner + 1 + step * TP
+        if training:
+            cuda_result(rt.cudaMemset(source, value, IPC_BYTES))
+            cuda_result(rt.cudaDeviceSynchronize())
+        dist.barrier()
+        if not training:
+            copy_kind = rt.cudaMemcpyKind.cudaMemcpyDeviceToDevice
+            cuda_result(rt.cudaMemcpy(received.data_ptr(), source, IPC_BYTES, copy_kind))
+            cuda_result(rt.cudaDeviceSynchronize())
+            valid &= (received == value).all().item()
+        dist.barrier()
+    if not training:
+        cuda_result(rt.cudaIpcCloseMemHandle(source))
+    dist.barrier()
+    if training:
+        cuda_result(rt.cudaFree(source))
+    assert valid, f"采样卡{rank}连续两轮未读到训练卡{owner}的新值"
+
+
+if __name__ == "__main__":
+    rank = int(os.environ["LOCAL_RANK"])
+    assert int(os.environ["WORLD_SIZE"]) == WORLD and int(os.environ["RANK"]) == rank, "必须单机8进程运行"
+    assert torch.cuda.device_count() == WORLD, "4+4同驻必须可见8张GPU"
+    device = torch.device("cuda", rank)
+    torch.cuda.set_device(device)
+    prop = torch.cuda.get_device_properties(device)
+    assert "B300" in prop.name and (prop.major, prop.minor) == (10, 3), "本检查要求8张sm_103的B300"
+    assert torch.cuda.can_device_access_peer(rank, (rank + TP) % WORLD), "对应训推卡对不支持P2P访问"
+    if rank == 0:
+        import cutlass
+        from fla.ops.gated_delta_rule import chunk_gated_delta_rule
+    dist.init_process_group("nccl", device_id=device, timeout=TIMEOUT)
+    try:
+        group = local_group(rank)
+        check_ipc(rank, device)
+        multicast = check_tp(group, rank, device)
+        nvml.nvmlInit()
+        try:
+            gpu = nvml.nvmlDeviceGetHandleByUUID(f"GPU-{prop.uuid}")
+            watts = nvml.nvmlDeviceGetEnforcedPowerLimit(gpu) // 1000
+        finally:
+            nvml.nvmlShutdown()
+        local = torch.tensor([watts, int(multicast)], dtype=torch.int32, device=device)  # [N | 2 | int32 | 连续]
+        rows = torch.empty((WORLD, 2), dtype=torch.int32, device=device)  # [G,N | 8,2 | int32 | 行主序]
+        dist.all_gather_single(rows, local)
+        assert all(x[1] for x in rows.tolist()), "至少一张卡没有取得多播地址，不能启用multimem"
+        if rank == 0:
+            packages = ("torch", "nvidia-cutlass-dsl", "flash-linear-attention", "slime")
+            print(json.dumps({
+                "status": "connectivity_only",
+                "commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+                "dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT)),
+                "packages": {name: version(name) for name in packages},
+                "cutlass": cutlass.__file__, "fla": chunk_gated_delta_rule.__module__,
+                "enforced_power_w": [x[0] for x in rows.tolist()], "gpu": prop.name,
+                "nccl_tp4_groups": 2, "ipc_pairs": TP, "ipc_updates": 2, "multicast_mappings": WORLD,
+            }), flush=True)
+        dist.barrier()
+    finally:
+        dist.destroy_process_group()
