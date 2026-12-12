@@ -69,3 +69,13 @@ run=03_countdown_ablation/run_local.sh
 编译时显式限定原生目标，避免额外生成不支持这条FP8指令的通用代码。按[NVIDIA多播指令定义](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-multimem-ld-reduce-multimem-st-multimem-red)区分两种合法的中间累加格式。BF16走`acc::f32`，E4M3走`acc::f16`。生产残差默认BF16。FP8调用方必须提供4卡共同的量化刻度和已核实的全组幅值上界。
 
 脚本分别扫描两个内核的`LDGMC`和128位写回。在两组TP4上以64行、2048列的输入执行三轮，BF16对照NCCL，FP8对照FP32求和并核对四路112相加的边界。刻度不一致和单卡120在发射前拒绝。当前使用对称内存屏障保护原位读写，未测逐层延迟或完整v12收益。
+
+### prep-05　4B真实权重单卡Prefill对账
+
+```bash
+03_countdown_ablation/run_local.sh python3 02_whitebox_engine/b300_infer.py
+```
+
+可用`--model-dir`指定只读盘点返回的模型目录，用多个`--prompt`逐条核对。代码直接读取文本权重并复用4B词表，按24层DeltaNet和8层门控注意力展开。卷积、分块状态递推和门控归一化使用本机causal-conv1d与FLA，注意力使用PyTorch SDPA。
+
+检查点中24层的`A_log`和`linear_attn.norm.weight`共48个张量保存为FP32。脚本先保留Transformers统一BF16加载的结果，再从独立文件句柄为参考模型恢复原始FP32张量。输出同时列出统一降精度时的差值和原始精度下的实现误差，后者须小于1e-3。每条输入仅在最后位置计算完整词表。当前对账范围为4B单卡、无填充、无缓存的Prefill，尚未验证多卡Decode、35B专家路径或300步收敛。
