@@ -40,3 +40,13 @@ done
 仅准备配置与分词器时对模型加`--metadata-only`。可加`--source modelscope`从Qwen的ModelScope仓库拉取大文件。两个下载源统一核验固定HuggingFace提交的LFS SHA-256或Git对象摘要。中断后重跑同一命令，已通过校验的文件不会重写。共享副本只核对配置、索引和分片头，不在共享目录执行修复。
 
 审查脚本扫描Git跟踪与未忽略的新源码。自动检查Python函数签名、注释、变形标注、同文件直接调用深度、部分消融分支以及CUDA汇编注释。Markdown只检查行末空白，规范内的反例保留原文。跨文件调用、张量维度真值与硬件时序仍需逐行核实。
+
+### prep-02　核对消融计划
+
+```bash
+run=03_countdown_ablation/run_local.sh
+"$run" python3 03_countdown_ablation/ablation.py --model Qwen/Qwen3.5-4B-Base
+"$run" python3 03_countdown_ablation/ablation.py --model Qwen/Qwen3.5-35B-A3B-Base --stage v4 --tokens 256
+```
+
+`ablation.py`导入时检查基线和全部13次单字段变化。4B跳过v2并始终关闭CLC，3.5稀疏基座保留14档，3.6后训练模型当前只列推理对照。JSON中的`planned`记录目标配置。K=64与K=96分别对应采样精度开关和采样内核切换，v5才改变训练精度。64行Decode固定单CTA，Prefill和训练按实际矩阵行数选择。运行计划不代表相应内核已实现或已实测。
