@@ -109,3 +109,13 @@ run=03_countdown_ablation/run_local.sh
 第一条只盘点数据。第二条要求每个测试索引各有一行，例如`{"index":0,"completion":"<answer>79+17-60</answer>"}`。索引从0开始，回答中只放生成的文本。Countdown要求最后一对答案标签内是使用各个输入恰好一次的四则算式。合法算错得0.1，Pass@1只计得1的回答。GSM8K接受末尾答案标签或单个`####`后的数字。
 
 按[TinyZero数据预处理脚本](https://github.com/Jiayi-Pan/TinyZero/blob/main/examples/data_preprocess/countdown.py)的默认行号保留前327680题训练和随后的1024题测试。另按目标和含重复次数的数字集合匹配训练题，单独报告未重合子集分数。固定数据版本中有107题重合，未重合子集为917题。[GSM8K](https://huggingface.co/datasets/openai/gsm8k)使用main测试集1319题。
+
+### prep-09　四卡词表分块与策略梯度
+
+```bash
+03_countdown_ablation/run_local.sh torchrun --standalone --nproc-per-node 4 02_whitebox_engine/b300_train.py
+```
+
+测试使用本地4B共享词表，构造2049行输入和两端策略比率，分别验证开启与关闭TIS。每张训练卡负责62080个词，先归约每行最大值，再合并指数和与目标词分数。每块最多2048行，直接得到隐藏状态梯度和本地词表梯度。TIS系数在对数域截断后停止梯度，组内优势使用总体标准差。
+
+只有对照测试读全量词表并使用FP32自动微分。要求对数概率最大绝对误差小于1e-3，两路梯度相对范数误差均小于0.005。该测试不做参数更新，也未合并共享词表的输入嵌入梯度。
