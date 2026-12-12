@@ -58,3 +58,14 @@ run=03_countdown_ablation/run_local.sh
 ```
 
 仅在8张空闲B300上运行。先按0..3与4..7分组。每对训推卡通过NCCL批量交换一次64字节CUDA句柄，复用同一映射校验两轮4096字节数据，再校验两个TP4组各自的求和、相邻卡读取和多播指针。JSON记录实际软件版本、各卡强制功耗上限和工作区状态。检查失败时退出，禁止把取得多播地址当作NVSwitch归约命中或把小缓冲区连通当作21GB权重带宽实测。
+
+### prep-04　NVSwitch四卡原地求和
+
+```bash
+03_countdown_ablation/run_local.sh nvcc -O3 -std=c++17 -gencode arch=compute_103a,code=sm_103a --shared -Xcompiler=-fPIC 01_kernels_cute_ptx/multimem.cu -o .lab/cache/multimem.so
+03_countdown_ablation/run_local.sh torchrun --standalone --nproc-per-node 8 01_kernels_cute_ptx/multimem.py
+```
+
+编译时显式限定原生目标，避免额外生成不支持这条FP8指令的通用代码。按[NVIDIA多播指令定义](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#data-movement-and-conversion-instructions-multimem-ld-reduce-multimem-st-multimem-red)区分两种合法的中间累加格式。BF16走`acc::f32`，E4M3走`acc::f16`。生产残差默认BF16。FP8调用方必须提供4卡共同的量化刻度和已核实的全组幅值上界。
+
+脚本分别扫描两个内核的`LDGMC`和128位写回。在两组TP4上以64行、2048列的输入执行三轮，BF16对照NCCL，FP8对照FP32求和并核对四路112相加的边界。刻度不一致和单卡120在发射前拒绝。当前使用对称内存屏障保护原位读写，未测逐层延迟或完整v12收益。
