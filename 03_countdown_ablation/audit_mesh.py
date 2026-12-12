@@ -83,7 +83,7 @@ def segment(samples: list[dict], left: int, right: int) -> dict:
                 median_mhz=statistics.median(x["sm_mhz"] for x in points))
 
 
-def devices(run: Path, csv_path: Path) -> list[dict]:
+def devices(run: Path, csv_path: Path, steady: bool = False) -> list[dict]:
     """背景：独立测试会把训练分成多段，且包含图准备与同步等待。
     前因：按平均训练步估算的能耗忽略了阶段内的空隙与首次编译。
     过程：按第0卡时间窗口把连续相同阶段合并，另外计算首批至末批窗口。
@@ -98,6 +98,12 @@ def devices(run: Path, csv_path: Path) -> list[dict]:
     phases = [("window", rows)]
     for phase, items in itertools.groupby(rows, key=lambda row: row["phase"]):
         phases.append((phase, list(items)))
+    if steady:
+        assert info["steps"] == info["updates"] == 32, "稳态窗口要求短测32次实际更新"
+        indexes = [i for i, row in enumerate(rows) if row["phase"] == "train" and row["setup_ms"] == 0]
+        assert len(indexes) == 28 and indexes == list(range(indexes[0], indexes[-1]+1)), "应有28个连续无需设置的批次"
+        assert rows[indexes[0]]["version"] == 4 and rows[indexes[-1]]["version"] == 31, "稳态版本范围不符"
+        phases.append(("steady", rows[indexes[0]:indexes[-1]+1]))
     results = []
     for idx, (phase, subset) in enumerate(phases):
         for gpu, samples in groups.items():
@@ -110,7 +116,8 @@ def devices(run: Path, csv_path: Path) -> list[dict]:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--lengths", type=Path, nargs=3, required=True)
+    parser.add_argument("--lengths", type=Path, nargs=3)
+    parser.add_argument("--steady", action="store_true", help="另计35B短测第5至32批的连续能耗")
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--nvml", type=Path, required=True)
     args = parser.parse_args()
@@ -119,5 +126,6 @@ if __name__ == "__main__":
     check_storage(LAB / "runs", 32 << 20)
     folder = Path(tempfile.mkdtemp(prefix="mesh-audit-", dir=LAB / "runs"))
     print(folder)
-    (folder / "lengths.json").write_text(json.dumps(lengths(args.lengths), allow_nan=False, indent=2))
-    export_table(folder / "devices.csv", devices(args.run, args.nvml))
+    if args.lengths:
+        (folder / "lengths.json").write_text(json.dumps(lengths(args.lengths), allow_nan=False, indent=2))
+    export_table(folder / "devices.csv", devices(args.run, args.nvml, args.steady))

@@ -259,18 +259,31 @@ def merge(rows: torch.Tensor, layout: Layout, prob: torch.Tensor, extra: torch.T
 
 
 @torch.no_grad()
-def local(x: torch.Tensor, shard: Shard, mode: str, dest: torch.Tensor) -> Layout:
+def local(x: torch.Tensor, shard: Shard, mode: str, dest: torch.Tensor,
+          side: torch.cuda.Stream | None = None) -> Layout:
     """背景：本卡的64个路由专家与轮转共享专家共同构成一份部分和。
     前因：派发表或权重静态化会让后续重放使用上一批路由。
-    过程：每批重算全局Top8，使用选定的排序与访存方式，原位写出本卡贡献。
+    过程：侧流可提前计算本卡共享分支。主流并行做路由和分组投影，合并前等待侧流。
     后果：调用者再选择NCCL或NVSwitch归约，输入和输出必须分离。
     """
     assert mode in MODES and dest.data_ptr() != x.data_ptr(), "不允许未知路径或覆盖输入"
+    main = torch.cuda.current_stream()
+    overlap = side is not None and shard.rank == shard.layer % TP
+    if overlap:
+        assert side.device == x.device and side != main, "侧流须独立且在本卡"
+        side.wait_stream(main)
+        with torch.cuda.stream(side):
+            extra = shared(x, shard)
     ids, prob = select(x, shard.weights["gate.weight"], shard.lib if mode == "warp" else None)
     use_vector = mode != "torch"
     layout = count_layout(ids, shard.rank, shard.lib) if mode in ("hist", "warp") else sorted_layout(ids, shard.rank)
     rows = project(x, layout, shard, use_vector)
-    merge(rows, layout, prob, shared(x, shard), dest, shard.lib, use_vector)
+    if overlap:
+        main.wait_stream(side)
+        extra.record_stream(main)
+    else:
+        extra = shared(x, shard)
+    merge(rows, layout, prob, extra, dest, shard.lib, use_vector)
     return layout
 
 

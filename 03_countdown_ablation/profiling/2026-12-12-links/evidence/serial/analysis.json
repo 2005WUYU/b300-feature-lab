@@ -1,0 +1,50 @@
+{
+  "prefill_expert": {
+    "count": 40,
+    "negative": 0,
+    "medians": {
+      "gap_ns": 50028.0,
+      "tail_ns": 48190.5,
+      "common_ns": 47440.0,
+      "finish_ns": 773.0,
+      "overlap_ns": 0.0
+    },
+    "owner_last": 40
+  },
+  "prefill_attn": {
+    "count": 40,
+    "negative": 0,
+    "medians": {
+      "gap_ns": 2066.0,
+      "tail_ns": 48129.0,
+      "common_ns": 47389.5,
+      "finish_ns": 739.5,
+      "overlap_ns": 0.0
+    },
+    "owner_last": 0
+  },
+  "decode_expert": {
+    "count": 1240,
+    "negative": 0,
+    "medians": {
+      "gap_ns": 31189.0,
+      "tail_ns": 17682.0,
+      "common_ns": 16689.0,
+      "finish_ns": 1040.5,
+      "overlap_ns": 0.0
+    },
+    "owner_last": 1236
+  },
+  "decode_attn": {
+    "count": 1240,
+    "negative": 0,
+    "medians": {
+      "gap_ns": 2480.5,
+      "tail_ns": 17980.5,
+      "common_ns": 17139.0,
+      "finish_ns": 834.5,
+      "overlap_ns": 0.0
+    },
+    "owner_last": 0
+  }
+}

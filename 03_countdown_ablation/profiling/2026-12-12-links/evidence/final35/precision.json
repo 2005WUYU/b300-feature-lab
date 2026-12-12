@@ -1,0 +1,111 @@
+{
+  "reference": {
+    "model": "Qwen/Qwen3.5-35B-A3B-Base",
+    "revision": "0f0813072d2358973511097385626f21fcb6d422",
+    "prompt_sha256": "485beb5deba35855e9f1ad4eae4e013931cbbf86216bd2e1d35034fdfcdd3dc7",
+    "sha256": "75f86690d0a48f40dea42b83be7eaf4e12213e0bbe0c1ad2665e152130cb5c20",
+    "torch": "2.13.0+cu130",
+    "transformers": "5.12.1",
+    "script": "161bdfcb90194158e4e8aa272b444e050b6e6f675f7dac24afbcaf4adfed7004"
+  },
+  "library": "c5ab25c6e0cfc20986c619350f8d503222bb5ee150c5616644348738b80ea50e",
+  "fusion": "e2ff7ef6c491ac5c9df3a4acbb0a1d44c5a04bcea6be482de509badeb7c1824e",
+  "variants": {
+    "serial": [
+      false,
+      "nccl"
+    ],
+    "parallel": [
+      true,
+      "nccl"
+    ],
+    "unicast": [
+      false,
+      "unicast"
+    ],
+    "both": [
+      true,
+      "unicast"
+    ],
+    "multicast": [
+      false,
+      "multicast"
+    ],
+    "both_mc": [
+      true,
+      "multicast"
+    ]
+  },
+  "sentinel_ms": {
+    "serial": [
+      344.4894104003906,
+      344.2434997558594,
+      344.305908203125
+    ],
+    "parallel": [
+      366.8789978027344,
+      367.0008544921875,
+      366.91619873046875
+    ],
+    "unicast": [
+      366.8952331542969,
+      366.90594482421875,
+      367.1238708496094
+    ],
+    "both": [
+      366.8522033691406,
+      366.96441650390625,
+      366.8916931152344
+    ],
+    "multicast": [
+      366.853271484375,
+      367.310546875,
+      367.0591735839844
+    ],
+    "both_mc": [
+      366.8473815917969,
+      366.986083984375,
+      367.2038269042969
+    ]
+  },
+  "scalars_per_rank": 403603456,
+  "tensors_per_rank": 252,
+  "cases": {
+    "serial": [
+      {},
+      {},
+      {},
+      {}
+    ],
+    "parallel": [
+      {},
+      {},
+      {},
+      {}
+    ],
+    "unicast": [
+      {},
+      {},
+      {},
+      {}
+    ],
+    "both": [
+      {},
+      {},
+      {},
+      {}
+    ],
+    "multicast": [
+      {},
+      {},
+      {},
+      {}
+    ],
+    "both_mc": [
+      {},
+      {},
+      {},
+      {}
+    ]
+  }
+}

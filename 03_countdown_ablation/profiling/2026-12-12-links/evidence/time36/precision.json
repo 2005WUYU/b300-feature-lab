@@ -1,0 +1,79 @@
+{
+  "reference": {
+    "model": "Qwen/Qwen3.6-35B-A3B",
+    "revision": "345d467b117d1fd5eda9b879a5988de9ae5f47a7",
+    "prompt_sha256": "485beb5deba35855e9f1ad4eae4e013931cbbf86216bd2e1d35034fdfcdd3dc7",
+    "sha256": "ed5d7afd8582810af0185db27415cf0c609441afaf1be2f4874c913f3c41a048",
+    "torch": "2.13.0+cu130",
+    "transformers": "5.12.1",
+    "script": "161bdfcb90194158e4e8aa272b444e050b6e6f675f7dac24afbcaf4adfed7004"
+  },
+  "library": "47414d5d0ef48c28ddaf57631b683314cd39a56e50311e9d79debc7af3fc78d1",
+  "fusion": "e2ff7ef6c491ac5c9df3a4acbb0a1d44c5a04bcea6be482de509badeb7c1824e",
+  "variants": {
+    "serial": [
+      false,
+      "nccl"
+    ],
+    "parallel": [
+      true,
+      "nccl"
+    ],
+    "unicast": [
+      false,
+      "unicast"
+    ],
+    "both": [
+      true,
+      "unicast"
+    ],
+    "multicast": [
+      false,
+      "multicast"
+    ],
+    "both_mc": [
+      true,
+      "multicast"
+    ]
+  },
+  "scalars_per_rank": 403603456,
+  "tensors_per_rank": 252,
+  "cases": {
+    "serial": [
+      {},
+      {},
+      {},
+      {}
+    ],
+    "parallel": [
+      {},
+      {},
+      {},
+      {}
+    ],
+    "unicast": [
+      {},
+      {},
+      {},
+      {}
+    ],
+    "both": [
+      {},
+      {},
+      {},
+      {}
+    ],
+    "multicast": [
+      {},
+      {},
+      {},
+      {}
+    ],
+    "both_mc": [
+      {},
+      {},
+      {},
+      {}
+    ]
+  }
+}

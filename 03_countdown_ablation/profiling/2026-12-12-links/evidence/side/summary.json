@@ -1,0 +1,103 @@
+{
+  "prefill_mode": "shared",
+  "batch_repack": false,
+  "setup_by_width_ms": {
+    "144": 219.57630920410156,
+    "145": 277.02728271484375,
+    "141": 281.9643249511719,
+    "140": 263.37127685546875
+  },
+  "requested_updates": 0,
+  "eval_every": 0,
+  "batch_limit": 32,
+  "utc": "2026-12-12T20:28:13.244484+00:00",
+  "seed": 2026,
+  "model": "Qwen/Qwen3.5-35B-A3B-Base",
+  "steps": 32,
+  "updates": 32,
+  "shard_bytes": 17372518816,
+  "peak_bytes": [
+    144474696192,
+    144373148672,
+    145156813824,
+    144280659456,
+    55194836992,
+    55194836992,
+    55194836992,
+    55194836992
+  ],
+  "learning_rate": 2e-07,
+  "projections": "off",
+  "backend": "cute",
+  "tis": false,
+  "trace_batch": 0,
+  "pow2_activation": false,
+  "reuse_pack": false,
+  "multimem": false,
+  "mlp_step": 0,
+  "fused_pack": false,
+  "decode_pack": "plain",
+  "join_gate_up": false,
+  "inline_gain": false,
+  "mean_after_first": {
+    "prefill_ms": 15.727806983455535,
+    "decode_ms": 324.43185227917087,
+    "rollout_ms": 340.2621578875809,
+    "judge_ms": 6.2469110764082405,
+    "train_ms": 341.0728426439868,
+    "refresh_ms": 31.910926959807835,
+    "verify_ms": 43.73046172963035,
+    "repack_ms": 0.0016635223742454282,
+    "total_ms": 763.2249638197884
+  },
+  "evaluation": {
+    "before": {
+      "version": 0,
+      "total": 1024,
+      "correct": 217,
+      "novel": 917,
+      "novel_correct": 174
+    },
+    "after": {
+      "version": 32,
+      "total": 1024,
+      "correct": 264,
+      "novel": 917,
+      "novel_correct": 214
+    }
+  },
+  "max_drift": 1.223994493484497,
+  "completed": true,
+  "commit": "2e8472e525528ab2cb6397963c1e1ad31b3c4f41",
+  "dirty": true,
+  "model_revision": "0f0813072d2358973511097385626f21fcb6d422",
+  "task_revision": "408f70d177020686d34a56bba5952feb45aaaee4",
+  "mesh": {
+    "route": "warp",
+    "transport": "nccl",
+    "end_replicas": {
+      "tp4": {
+        "tensors": 171,
+        "bytes": 42300416
+      },
+      "kv2": {
+        "tensors": 20,
+        "bytes": 20971520
+      }
+    },
+    "direct_ipc": true,
+    "fusion": "all",
+    "train_norm": true,
+    "parallel_shared": true,
+    "decode_reduce": "nccl"
+  },
+  "gpu": "NVIDIA B300 SXM6 AC",
+  "torch": "2.13.0+cu130",
+  "cuda": "13.0",
+  "width": 64,
+  "generated": 32,
+  "equations": false,
+  "ipc_verified": true,
+  "sources_sha256": "9bb2d6d320cbcfc85f4fd9d321bcf2bf14c53f66de2cb620180141d390a238fc",
+  "batches_sha256": "9b994dc6e8c0a8c071bb73b46607e020151ee5b43970b9dd3c77571ead2dd604"
+}

@@ -20,6 +20,7 @@ from b300_ep import Exchange, LOCAL, Shard, WIDTH, allocate, bind, count_layout,
 from b300_infer import CAPACITY, EPS, HEAD, PREFIX, ROTARY, THETA, VOCAB, Cache, Weights, delta, full_attention, rms
 from b300_fusion import Fusion, skip_norm
 from b300_norm_grad import TrainNorm
+from b300_peer import Peer, publish
 from b300_tp import PER_HEAD, REPLICATED, embed, exchange
 from b300_tp import select as split_attention
 
@@ -42,6 +43,8 @@ class Mesh:
     pair: dist.ProcessGroup | None = None
     fusion: Fusion | None = None
     learn_norm: ct.CDLL | None = None
+    side: torch.cuda.Stream | None = None
+    peer: Peer | None = None
 
 
 def load_parts(folder: Path, rank: int) -> tuple[dict, Weights]:
@@ -160,7 +163,8 @@ def routed_grad(x: torch.Tensor, shard: Shard) -> torch.Tensor:
     return combined.bfloat16()
 
 
-def experts(x: torch.Tensor, mesh: Mesh, layer: int, switch: Exchange | None) -> torch.Tensor:
+def experts(x: torch.Tensor, mesh: Mesh, layer: int, switch: Exchange | None,
+            peer: Peer | None = None) -> torch.Tensor:
     """背景：完整隐状态在四卡复制，路由器按全部256个专家选择本卡槽。
     前因：分组投影后仍需合并各卡的局部和，每个词只加入一次共享专家。
     过程：训练采用可导紧凑行，采样采用全设备动态图，按开关选择归约原语。
@@ -174,10 +178,13 @@ def experts(x: torch.Tensor, mesh: Mesh, layer: int, switch: Exchange | None) ->
         out = exchange(contribution, mesh.group, False)
     elif switch is None:
         out = torch.empty_like(flat)
-        local(flat, shard, mesh.route, out)
-        dist.all_reduce(out, group=mesh.group)
+        local(flat, shard, mesh.route, out, mesh.side)
+        if peer is None:
+            dist.all_reduce(out, group=mesh.group)
+        else:
+            out = publish(out, peer)
     else:
-        local(flat, shard, mesh.route, switch.row)
+        local(flat, shard, mesh.route, switch.row, mesh.side)
         reduce(switch, "mc")
         out = switch.row
     return out.reshape(batch, length, width)  # [B,T,H | 64,141,2048 | bf16 | 连续]
@@ -227,6 +234,8 @@ def mesh_hidden(ids: torch.Tensor, w: Weights, cfg: dict, mesh: Mesh,
     phase = torch.cat((angles, angles), dim=-1)  # [T,R | 141,64 | fp32 | 两半旋转]
     cos, sin = phase.cos().to(x.dtype), phase.sin().to(x.dtype)
     assert mesh.learn_norm is None or mesh.training, "反传融合只用于训练"
+    peer = mesh.peer if position is not None else None
+    assert peer is None or switch is None and not mesh.training, "对端交换仅用于独立解码"
     fusion = mesh.fusion
     assert fusion is None or not mesh.training and not torch.is_grad_enabled(), "融合仅供无梯度前向"
     x, norm = skip(x, None, w["layers.0.input_layernorm.weight"], mesh)
@@ -237,7 +246,9 @@ def mesh_hidden(ids: torch.Tensor, w: Weights, cfg: dict, mesh: Mesh,
             y = delta(norm, w, prefix + "linear_attn.", cache, position is not None, fusion=fusion)
         else:
             y = full_attention(norm, w, prefix + "self_attn.", cos, sin, cache, position, fusion=fusion)
-        if switch is None:
+        if peer is not None:
+            y = publish(y, peer)
+        elif switch is None:
             y = exchange(y, group, False)
         else:
             switch.row.copy_(y.flatten(0, 1))  # [T,H | 9024,2048 | bf16 | 词优先]
@@ -245,7 +256,7 @@ def mesh_hidden(ids: torch.Tensor, w: Weights, cfg: dict, mesh: Mesh,
             y = switch.row.reshape_as(x)  # [B,T,H | 64,141,2048 | bf16 | 连续]
         x, norm = skip(x, y, w[prefix + "post_attention_layernorm.weight"], mesh)
         key = f"layers.{i + 1}.input_layernorm.weight" if i < 39 else "norm.weight"
-        x, norm = skip(x, experts(norm, mesh, i, switch), w[key], mesh)
+        x, norm = skip(x, experts(norm, mesh, i, switch, peer), w[key], mesh)
         if mesh.states is not None and i < 39:
             mesh.states.append(x[:, -1].clone())
     output = norm

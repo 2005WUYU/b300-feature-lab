@@ -20,6 +20,7 @@ from grpo_log import BATCH, provenance, schedule, summarize
 from b300_infer import load_text
 from b300_fusion import MODES as FUSIONS, create as create_fusion
 from b300_norm_grad import bind_train_norm
+from b300_peer import decode_peer
 from b300_mesh import Mesh, SHARD_BYTES, check_replicas, load_mesh
 from b300_mlp import create, repack
 from b300_linear import MODES, Projections, create_projections, keys, verify_refresh
@@ -45,6 +46,7 @@ if __name__ == "__main__":
     parser.add_argument("--multimem", action="store_true", help="仅在单步解码残差上使用NVSwitch多播归约")
     parser.add_argument("--projections", choices=("off", *MODES), default="off", help="200个大投影的训推规则")
     parser.add_argument("--backend", choices=("cute", "native"), default="cute")
+    parser.add_argument("--trace-group", action="store_true", help="同步采集四个采样进程的时间线")
     parser.add_argument("--trace-batch", type=int, default=0, help="仅用于trace_grpo.py对指定训练批做单次采集")
     parser.add_argument("--reuse-pack", action="store_true", help="相同采样激活的两路或三路投影共用一次打包")
     parser.add_argument("--pow2-activation", action="store_true", help="只将激活全局增益上取整为2的幂")
@@ -64,6 +66,9 @@ if __name__ == "__main__":
     parser.add_argument("--compare-ipc", action="store_true", help="训练前对同一分片交替计时两种IPC路径")
     parser.add_argument("--train-norm", action="store_true", help="35B训练的残差归一化前反向融合")
     parser.add_argument("--fusion", choices=FUSIONS, default="off", help="35B采样侧的残差、头部和线性门控融合")
+    parser.add_argument("--decode-reduce", choices=("nccl", "unicast", "multicast"), default="nccl",
+                        help="35B单步归约。单播和多播仅为本机实验，须通过组内自检，跨映射可见性未经通用证明")
+    parser.add_argument("--parallel-shared", action="store_true", help="35B采样侧用独立流计算共享专家")
     parser.add_argument("--route", choices=("warp", "hist"), default="warp", help="35B采样的Top8实现")
     parser.add_argument("--transport", choices=("nccl", "mc", "hybrid"), default="nccl", help="35B采样两处残差归约")
     parser.add_argument("--model-dir", type=Path)
@@ -87,13 +92,15 @@ if __name__ == "__main__":
     assert not sparse or args.projections == "off" and not args.mlp_step and not args.multimem, "35B使用独立的专家与归约选项"
     assert sparse or not args.direct_ipc, "直接导出仅为35B配置"
     assert not args.compare_ipc or args.direct_ipc, "交替计时需要启用直接导出"
+    assert args.decode_reduce == "nccl" or sparse and args.transport != "mc", "解码必须选择唯一的归约实现"
+    assert sparse or not args.parallel_shared, "共享专家并行只支持35B"
     assert sparse or not args.train_norm, "训练归一化只支持35B"
     assert sparse or args.fusion == "off", "逐元素融合只支持35B采样"
     assert sparse or args.route == "warp" and args.transport == "nccl", "仅35B支持专家采样选项"
     check_storage(LAB / "runs", 3 << 30)
     rank = int(os.environ["LOCAL_RANK"])
     assert int(os.environ["WORLD_SIZE"]) == WORLD and rank == int(os.environ["RANK"]), "4+4需要单机8进程"
-    if args.trace_batch and rank in (0, TP):
+    if args.trace_batch and (rank in (0, TP) or args.trace_group and rank >= TP):
         # 分析器已注入本进程，避免编译和反汇编子进程继承注入库。
         os.environ.pop("LD_PRELOAD", None)
     device = torch.device("cuda", rank)
@@ -122,6 +129,9 @@ if __name__ == "__main__":
             else:
                 mesh.route, mesh.method = args.route, args.transport
                 mesh.fusion = create_fusion(args.fusion)
+                mesh.peer = decode_peer(group, args.decode_reduce)
+                if args.parallel_shared:
+                    mesh.side = torch.cuda.Stream()
                 plan = mesh
         else:
             cfg, full = load_text(args.model_dir, device)
@@ -194,7 +204,7 @@ if __name__ == "__main__":
             dist.barrier()
             torch.cuda.synchronize()
             batch_id += int(not greedy)
-            trace = not greedy and args.trace_batch == batch_id and rank in (0, TP)
+            trace = not greedy and args.trace_batch == batch_id and (rank in (0, TP) or args.trace_group and rank >= TP)
             if trace:
                 torch.cuda.profiler.start()
                 torch.cuda.nvtx.range_push("rollout")
@@ -280,7 +290,8 @@ if __name__ == "__main__":
             replicas = check_replicas(weights, trainer)
             if rank == 0:
                 start_info["mesh"] = dict(route=args.route, transport=args.transport, end_replicas=replicas,
-                                          direct_ipc=args.direct_ipc, fusion=args.fusion, train_norm=args.train_norm)
+                                          direct_ipc=args.direct_ipc, fusion=args.fusion, train_norm=args.train_norm,
+                                          parallel_shared=args.parallel_shared, decode_reduce=args.decode_reduce)
         peak = torch.tensor([torch.cuda.max_memory_allocated()], device=device)
         peaks = peak.new_empty(WORLD)
         dist.all_gather_single(peaks, peak)

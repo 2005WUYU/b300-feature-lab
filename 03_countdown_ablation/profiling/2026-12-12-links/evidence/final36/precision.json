@@ -1,0 +1,111 @@
+{
+  "reference": {
+    "model": "Qwen/Qwen3.6-35B-A3B",
+    "revision": "345d467b117d1fd5eda9b879a5988de9ae5f47a7",
+    "prompt_sha256": "485beb5deba35855e9f1ad4eae4e013931cbbf86216bd2e1d35034fdfcdd3dc7",
+    "sha256": "ed5d7afd8582810af0185db27415cf0c609441afaf1be2f4874c913f3c41a048",
+    "torch": "2.13.0+cu130",
+    "transformers": "5.12.1",
+    "script": "161bdfcb90194158e4e8aa272b444e050b6e6f675f7dac24afbcaf4adfed7004"
+  },
+  "library": "c5ab25c6e0cfc20986c619350f8d503222bb5ee150c5616644348738b80ea50e",
+  "fusion": "e2ff7ef6c491ac5c9df3a4acbb0a1d44c5a04bcea6be482de509badeb7c1824e",
+  "variants": {
+    "serial": [
+      false,
+      "nccl"
+    ],
+    "parallel": [
+      true,
+      "nccl"
+    ],
+    "unicast": [
+      false,
+      "unicast"
+    ],
+    "both": [
+      true,
+      "unicast"
+    ],
+    "multicast": [
+      false,
+      "multicast"
+    ],
+    "both_mc": [
+      true,
+      "multicast"
+    ]
+  },
+  "sentinel_ms": {
+    "serial": [
+      362.3222961425781,
+      362.280029296875,
+      362.3386535644531
+    ],
+    "parallel": [
+      385.10125732421875,
+      385.2503967285156,
+      385.1441345214844
+    ],
+    "unicast": [
+      385.077880859375,
+      385.2725830078125,
+      385.0591125488281
+    ],
+    "both": [
+      385.0923767089844,
+      385.0525817871094,
+      385.31072998046875
+    ],
+    "multicast": [
+      385.2725830078125,
+      385.2687683105469,
+      385.1143798828125
+    ],
+    "both_mc": [
+      384.9969177246094,
+      385.03466796875,
+      385.0169372558594
+    ]
+  },
+  "scalars_per_rank": 403603456,
+  "tensors_per_rank": 252,
+  "cases": {
+    "serial": [
+      {},
+      {},
+      {},
+      {}
+    ],
+    "parallel": [
+      {},
+      {},
+      {},
+      {}
+    ],
+    "unicast": [
+      {},
+      {},
+      {},
+      {}
+    ],
+    "both": [
+      {},
+      {},
+      {},
+      {}
+    ],
+    "multicast": [
+      {},
+      {},
+      {},
+      {}
+    ],
+    "both_mc": [
+      {},
+      {},
+      {},
+      {}
+    ]
+  }
+}

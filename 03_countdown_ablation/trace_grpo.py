@@ -1,7 +1,7 @@
 """【本文件在全系统中的位置与建议Review阅读顺序】【建议Review阅读顺序第1/1步】
 背景：4B和35B八卡闭环需要检查采样投影、专家调度、训练反向和跨卡同步。
 前因：静态机器码与Python调用次数不能证明图重放实际执行了这些核。
-过程：选择重复长度的第5批，在第0和4卡分别采集一轮，核对预期发射量。
+过程：选择重复长度的第5批，采集训练代表卡与采样代表卡或全部采样卡，核对预期发射量。
 后果：保留独立时间线、CUDA节点与计数，含采集器的墙钟不参与性能排序。
 """
 
@@ -24,8 +24,9 @@ ROLES = {0: "trainer", 4: "sampler"}
 EP_KERNELS = ("select_ep8", "histogram", "place", "dispatch", "activate", "combine", "reduce_tp4")
 
 
-def launch(folder: Path, rank: int, backend: str, reuse: bool, direct: bool, fusion: str, train_norm: bool) -> None:
-    """背景：每个TP4组只需一个进程留时间线，另6个进程仍需参与通信。
+def launch(folder: Path, rank: int, backend: str, reuse: bool, direct: bool, fusion: str,
+           train_norm: bool, parallel_shared: bool, decode_reduce: str) -> None:
+    """背景：常规采集每组保留一张卡的时间线。定位晚到时保留全部采样卡的时间线。
     前因：直接把启动器放进分析器将收集所有卡，重复追踪还会放大时间线。
     过程：各进程透传相同参数，仅在指定卡启用Nsight的CUDA图节点追踪。
     后果：前4批完成初始化，第5批采集，第6批再次使用更新后的模型。
@@ -34,7 +35,9 @@ def launch(folder: Path, rank: int, backend: str, reuse: bool, direct: bool, fus
     cmd = [sys.executable, "-u", str(LOOP), "--steps", "6", "--trace-batch", "5", "--prefill", "shared",
            "--lr", "2e-7", "--seed", "2026"]
     if backend == "mesh":
-        cmd.extend(["--model", MOE, "--fusion", fusion])
+        cmd.extend(["--model", MOE, "--fusion", fusion, "--decode-reduce", decode_reduce])
+        if parallel_shared:
+            cmd.append("--parallel-shared")
         if train_norm:
             cmd.append("--train-norm")
         if direct:
@@ -43,6 +46,8 @@ def launch(folder: Path, rank: int, backend: str, reuse: bool, direct: bool, fus
         cmd.extend(["--projections", "sr", "--backend", backend])
     if reuse:
         cmd.append("--reuse-pack")
+    if len(ROLES) > 2:
+        cmd.append("--trace-group")
     if rank in ROLES:
         cmd = ["nsys", "profile", "--trace=cuda,nvtx", "--cuda-graph-trace=node", "--capture-range=cudaProfilerApi",
                "--capture-range-end=stop", "--sample=none", "--cpuctxsw=none", "-o", str(folder / ROLES[rank]), *cmd]
@@ -68,7 +73,7 @@ def profile_stage(db: sqlite3.Connection, stage: str) -> dict:
         union += max(0, stop - max(start, end))
         end = max(stop, end)
         in_graph += int(bool(node))
-        if short in EP_KERNELS + ("warp_norm", "tile_norm", "head_phase", "delta_gates", "rms_grad"):
+        if short in EP_KERNELS + ("warp_norm", "tile_norm", "head_phase", "delta_gates", "rms_grad", "tagged_sum", "parallel_sum"):
             label = short
         elif "prepare_grouped_gemm_data" in symbol:
             label = "grouped_setup"
@@ -144,6 +149,11 @@ def analyze(folder: Path, backend: str) -> dict:
         assert meta["mesh"]["route"] == "warp" and meta["mesh"]["transport"] == "nccl", "时间线需要标准专家采样"
         for symbol in EP_KERNELS[:6]:
             assert sample[symbol] == 1280, f"{symbol}应覆盖32个词乘40层"
+        peer = meta["mesh"].get("decode_reduce", "nccl") != "nccl"
+        for role in ROLES.values():
+            if role.startswith("sampler"):
+                counts = info[role]["rollout"]["counts"]
+                assert counts.get("parallel_sum", 0) == 31*80*int(peer), "单步通信核次数不符"
         fused = meta["mesh"].get("fusion", "off") == "all"
         for symbol, count in (("tile_norm", 2592), ("head_phase", 320), ("delta_gates", 960)):
             assert sample.get(symbol, 0) == count * int(fused), f"{symbol}融合次数错误"
@@ -155,7 +165,7 @@ def analyze(folder: Path, backend: str) -> dict:
         assert train["grouped_2sm"] == 240 and train["grouped_setup"] == 240, "训练乘法或指针准备数错误"
         for role in ROLES.values():
             copies = info[role]["ipc"]["copies"]
-            expected = int(role == "sampler" or not meta["mesh"]["direct_ipc"])
+            expected = int(role.startswith("sampler") or not meta["mesh"]["direct_ipc"])
             assert sum(n for _, size, n in copies if size == meta["shard_bytes"]) == expected, "IPC整片复制次数不符"
         return info
     assert train["train_gain"] == 600 and sample["train_gain"] == 32 * (128 if reuse else 200), "训练或生成打包数不符"
@@ -180,6 +190,9 @@ if __name__ == "__main__":
     cli.add_argument("--direct-ipc", action="store_true")
     cli.add_argument("--train-norm", action="store_true")
     cli.add_argument("--fusion", choices=("off", "all"), default="off")
+    cli.add_argument("--decode-reduce", choices=("nccl", "unicast", "multicast"), default="nccl")
+    cli.add_argument("--parallel-shared", action="store_true")
+    cli.add_argument("--trace-group", action="store_true", help="同时记录四卡采样的到达时间")
     cli.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     args = cli.parse_args()
     if not __debug__ or os.environ.get("TMPDIR") != str(LAB / "tmp"):
@@ -188,12 +201,21 @@ if __name__ == "__main__":
     assert args.backend == "mesh" or not args.direct_ipc, "35B专用直接导出"
     assert args.backend == "mesh" or args.fusion == "off" and not args.train_norm, "融合仅用于35B"
     assert args.backend != "mesh" or not args.reuse_pack, "35B本轮使用BF16"
+    assert args.backend == "mesh" or not args.parallel_shared and args.decode_reduce == "nccl", "通信选项仅用于35B"
+    if args.trace_group:
+        assert args.backend == "mesh", "四卡时间线仅用于35B"
+        ROLES.update({5: "sampler1", 6: "sampler2", 7: "sampler3"})
     if args.worker:
-        launch(args.worker, int(os.environ["LOCAL_RANK"]), args.backend, args.reuse_pack, args.direct_ipc, args.fusion, args.train_norm)
+        launch(args.worker, int(os.environ["LOCAL_RANK"]), args.backend, args.reuse_pack, args.direct_ipc,
+               args.fusion, args.train_norm, args.parallel_shared, args.decode_reduce)
     folder = Path(tempfile.mkdtemp(prefix="trace-grpo-", dir=LAB / "runs"))
     print(folder, flush=True)
     cmd = ["torchrun", "--standalone", "--nproc-per-node=8", __file__, "--worker", str(folder), "--backend", args.backend]
-    cmd.extend(["--fusion", args.fusion])
+    cmd.extend(["--fusion", args.fusion, "--decode-reduce", args.decode_reduce])
+    if args.parallel_shared:
+        cmd.append("--parallel-shared")
+    if args.trace_group:
+        cmd.append("--trace-group")
     if args.train_norm:
         cmd.append("--train-norm")
     if args.direct_ipc:

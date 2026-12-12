@@ -164,13 +164,23 @@ def run(tag: str) -> tuple:
     后果：返回逐批记录和可检索的整窗指标。
     """
     info, rows = read(tag + "/summary"), table(tag + "/steps")
+    mesh = info["mesh"]
+    assert mesh["fusion"] == ("off" if tag == "base" else "all"), "采样模式错误"
+    assert mesh.get("train_norm", False) == (tag in ("train", "long")), "训练模式错误"
+    return check_run(info, rows, table(tag + "/eval"), table(tag + "/devices"), tag == "long")
+
+
+def check_run(info: dict, rows: list, tests: list, devices: list, long_run: bool) -> tuple:
+    """背景：融合与通信两轮共用相同的题库、分片和评测规则。
+    前因：把选项判断写进通用计数会使后续通信消融误用旧路径。
+    过程：调用方验证选项，此处核对批次、真实版本、题目、设备及能耗。
+    后果：同一套完整性检查覆盖不同来源的短测和长测。
+    """
     assert info["completed"] and info["ipc_verified"] and info["shard_bytes"] == SHARD, "传输或训练不完整"
     assert info["seed"] == 2026 and info["prefill_mode"] == "shared" and info["learning_rate"] == 2e-7, "训练配置不符"
     assert info["width"] == 64 and info["generated"] == 32 and info["trace_batch"] == 0, "批量、长度或采集冲突"
     mesh = info["mesh"]
     assert mesh["route"] == "warp" and mesh["transport"] == "nccl" and mesh["direct_ipc"], "通信或路由配置不符"
-    assert mesh["fusion"] == ("off" if tag == "base" else "all"), "采样模式错误"
-    assert mesh.get("train_norm", False) == (tag in ("train", "long")), "训练模式错误"
     assert mesh["end_replicas"]["tp4"]["tensors"] == 171 and mesh["end_replicas"]["kv2"]["tensors"] == 20, "副本检查缺失"
     state = 0
     for i, r in enumerate(rows, 1):
@@ -182,18 +192,17 @@ def run(tag: str) -> tuple:
         parts = ("rollout", "judge", "train", "refresh", "verify", "repack")
         assert abs(sum(float(r[k + "_ms"]) for k in parts) - float(r["total_ms"])) < 0.001, "批时长拆分错误"
         assert all(math.isfinite(float(r[k])) for k in ("drift_max", "drift_mean", "loss")), "出现非有限数"
-    assert len(rows) == info["steps"] and state == info["updates"] == (300 if tag == "long" else 32), "实际更新数错误"
+    assert len(rows) == info["steps"] and state == info["updates"] == (300 if long_run else 32), "实际更新数错误"
     evaluation = info["evaluation"]
-    versions = [0, 100, 200, 300] if tag == "long" else [0, 32]
+    versions = [0, 100, 200, 300] if long_run else [0, 32]
     assert [p["version"] for p in evaluation.values()] == versions, "评估版本错误"
-    tests = table(tag + "/eval")
     assert len(tests) == len(evaluation) * 2, "评估缺失"
     for r in tests:
         meta, novel = evaluation[r["phase"]], r["subset"] == "novel"
         assert int(r["total"]) == (917 if novel else 1024) and int(r["version"]) == meta["version"], "评估口径错误"
         assert int(r["correct"]) == meta["novel_correct" if novel else "correct"], "重判数不符"
         assert (174 if novel else 217) + int(r["gained"]) - int(r["lost"]) == int(r["correct"]), "增减题数错误"
-    power = [r for r in table(tag + "/devices") if r["phase"] == "window"]
+    power = [r for r in devices if r["phase"] == "window"]
     assert sorted(int(r["gpu"]) for r in power) == list(range(8)), "缺少卡"
     for r in power:
         assert abs(float(r["mean_w"]) * float(r["seconds"]) - float(r["joules"])) < 1e-4, "能耗口径错误"

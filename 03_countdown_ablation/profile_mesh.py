@@ -78,15 +78,16 @@ def forced(d: Decoder, pre: Prefill, prompt: torch.Tensor, w: dict, words: torch
     return labels, scores, stamps.tolist()
 
 
-def benchmark(prompt: torch.Tensor, w: dict, cfg: dict, base: Mesh, fusion: bool = False) -> dict:
+def benchmark(prompt: torch.Tensor, w: dict, cfg: dict, base: Mesh, fusion: bool = False,
+              prepared: dict | None = None) -> dict:
     """背景：以同一套权重分别比较通信或逐元素融合。
     前因：同一条路径总排第一会引入固定顺序偏差。
     过程：每条先预热一次，再按路径数轮转首位，通信测12轮，融合测16轮。
     后果：对照记录每轮每路径的三个时间和2048个最高分词的一致数。
     """
     events = [torch.cuda.Event(enable_timing=True) for _ in range(3)]
-    graphs = build(prompt, w, cfg, base, fusion)
-    first = "off" if fusion else "native"
+    graphs = prepared if prepared is not None else build(prompt, w, cfg, base, fusion)
+    first = next(iter(graphs))
     ref, _ = rollout(graphs[first][0], prompt, w, cfg, base.group, 32, True, events)
     words = ref.T.contiguous()  # [S,B | 32,64 | int64 | 每次读64行]
     rng = random.Random(2026)
@@ -107,12 +108,14 @@ def benchmark(prompt: torch.Tensor, w: dict, cfg: dict, base: Mesh, fusion: bool
             if fusion or name in ("native", "warp"):
                 assert same == words.numel() and torch.equal(scores, baseline), "切换路径后预测或概率改变"
             if step:
-                samples.append(dict(round=step, mode=name, top1=same, prefill_ms=times[0],
+                samples.append(dict(round=step, mode=name, top1=same, logp_equal=torch.equal(scores, baseline),
+                                    prefill_ms=times[0],
                                     decode_ms=times[1], total_ms=times[2]))
     for d, pre in graphs.values():
         pre.graph.reset()
         d.graph.reset()
-    return dict(samples=samples, forced_sha256=hashlib.sha256(words.cpu().numpy().tobytes()).hexdigest())
+    return dict(samples=samples, logp_sha256=hashlib.sha256(baseline.cpu().numpy().tobytes()).hexdigest(),
+                forced_sha256=hashlib.sha256(words.cpu().numpy().tobytes()).hexdigest())
 
 
 if __name__ == "__main__":

@@ -1,0 +1,62 @@
+{
+  "before": {
+    "base": {
+      "sha256": "8d755cce4485b1b57d24aae65b9ef9bd1b6f93fdbb82baa2eb33bdca4f881ef5",
+      "compared": 1024,
+      "same": 1024,
+      "prefix": 1024
+    },
+    "side": {
+      "sha256": "8d755cce4485b1b57d24aae65b9ef9bd1b6f93fdbb82baa2eb33bdca4f881ef5",
+      "compared": 1024,
+      "same": 1024,
+      "prefix": 1024
+    },
+    "fast": {
+      "sha256": "8d755cce4485b1b57d24aae65b9ef9bd1b6f93fdbb82baa2eb33bdca4f881ef5",
+      "compared": 1024,
+      "same": 1024,
+      "prefix": 1024
+    }
+  },
+  "train": {
+    "base": {
+      "sha256": "1268c18e81d33c870e99118eaa9f39eb529bbdb206c5723077e678b6eeb9bf7b",
+      "compared": 2048,
+      "same": 2048,
+      "prefix": 2048
+    },
+    "side": {
+      "sha256": "56db61f286b16e47401e82c0d118902d9e698e98c3f1b091c789874ad1e883a1",
+      "compared": 2048,
+      "same": 1697,
+      "prefix": 69
+    },
+    "fast": {
+      "sha256": "b7f29abf7d075ec67a66141c1ccb17f72306d2eef8c87fc36e604903cadab857",
+      "compared": 2048,
+      "same": 1715,
+      "prefix": 69
+    }
+  },
+  "after": {
+    "base": {
+      "sha256": "74a5eb2b4809d39ba89dccc3fb6375da22979d80e0d900975b868b5f9b2741ec",
+      "compared": 1024,
+      "same": 1024,
+      "prefix": 1024
+    },
+    "side": {
+      "sha256": "38491eb278df942d68b8575d7c00416f39a370fb9e1be93b87535a560adca768",
+      "compared": 1024,
+      "same": 902,
+      "prefix": 0
+    },
+    "fast": {
+      "sha256": "94e3fd34e04fa00567e2f7f1e63f816bed0aacc54d7889a30fc4f81ac71eb3cf",
+      "compared": 1024,
+      "same": 920,
+      "prefix": 21
+    }
+  }
+}

@@ -42,7 +42,7 @@ def synthetic(rank: int) -> tuple[torch.Tensor, Shard]:
 def replay(rank: int) -> dict:
     """背景：设备端门控切换时，整张图上的地址和维度保持不变。
     前因：全相等分数让256列中的前8列进入选择集合，此时3张卡没有命中行。
-    过程：普通门控、清零门控、恢复三次重放，同步核验每张卡的行数和输出。
+    过程：普通门控、翻转输入并清零门控、恢复三次重放，逐卡核对串行和侧流的局部和。
     后果：返回门控与跨卡归约的独立对照，恢复后应逐元素复现。
     """
     x, shard = synthetic(rank)
@@ -50,15 +50,21 @@ def replay(rank: int) -> dict:
     buf = allocate(x, shard, dist.group.WORLD)
     local(x, shard, "warp", buf.row)
     info["reduction"] = check_reduce(buf.row.clone(), buf)
+    side, parallel = torch.cuda.Stream(), torch.empty_like(x)
+    local(x, shard, "warp", parallel, side)
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph, stream=torch.cuda.current_stream()):
         layout = local(x, shard, "warp", buf.row)
+        serial = buf.row.clone()
+        local(x, shard, "warp", parallel, side)
         reduce(buf, "mc4")
     gate = shard.weights["gate.weight"]
     saved = gate.clone()
     ref = torch.empty_like(x)
     bound = x.size(0) * TOP
     for i in range(3):
+        if i:
+            x.neg_()
         if i == 1:
             gate.zero_()
         else:
@@ -67,6 +73,7 @@ def replay(rank: int) -> dict:
         total = ref.float()
         dist.all_reduce(total)
         graph.replay()
+        assert torch.equal(serial, parallel), "侧流切换批次后结果不同"
         assert torch.equal(layout.ends, native.ends) and torch.equal(layout.inverse, native.inverse), "动态图行数或逆表不符"
         delta = error(buf.row, total.bfloat16())
         assert delta["relative_l2"] < 0.005, "换批后归约超出BF16误差限"

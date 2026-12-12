@@ -1,0 +1,36 @@
+{
+  "reference": {
+    "model": "Qwen/Qwen3.5-35B-A3B-Base",
+    "revision": "0f0813072d2358973511097385626f21fcb6d422",
+    "prompt_sha256": "485beb5deba35855e9f1ad4eae4e013931cbbf86216bd2e1d35034fdfcdd3dc7",
+    "sha256": "75f86690d0a48f40dea42b83be7eaf4e12213e0bbe0c1ad2665e152130cb5c20",
+    "torch": "2.13.0+cu130",
+    "transformers": "5.12.1",
+    "script": "161bdfcb90194158e4e8aa272b444e050b6e6f675f7dac24afbcaf4adfed7004"
+  },
+  "library": "c5ab25c6e0cfc20986c619350f8d503222bb5ee150c5616644348738b80ea50e",
+  "fusion": "e2ff7ef6c491ac5c9df3a4acbb0a1d44c5a04bcea6be482de509badeb7c1824e",
+  "variants": {
+    "both": [
+      true,
+      "unicast"
+    ]
+  },
+  "sentinel_ms": {
+    "both": [
+      296.41552734375,
+      295.7694091796875,
+      296.3851318359375
+    ]
+  },
+  "scalars_per_rank": 403603456,
+  "tensors_per_rank": 252,
+  "cases": {
+    "both": [
+      {},
+      {},
+      {},
+      {}
+    ]
+  }
+}
