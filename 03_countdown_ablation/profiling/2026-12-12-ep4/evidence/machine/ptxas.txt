@@ -1,0 +1,36 @@
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN2ep7combineEPK14ulonglong4_32aPKiPK13__nv_bfloat16S2_PS0_' for 'sm_103a'
+ptxas info    : Function properties for _ZN2ep7combineEPK14ulonglong4_32aPKiPK13__nv_bfloat16S2_PS0_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 0 barriers
+ptxas info    : Compile time = 6.581 ms
+ptxas info    : Compiling entry function '_ZN2ep8activateEPK14ulonglong4_32aPKiPS0_' for 'sm_103a'
+ptxas info    : Function properties for _ZN2ep8activateEPK14ulonglong4_32aPKiPS0_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 0 barriers
+ptxas info    : Compile time = 18.294 ms
+ptxas info    : Compiling entry function '_ZN2ep8dispatchEPK14ulonglong4_32aPKiS4_PS0_' for 'sm_103a'
+ptxas info    : Function properties for _ZN2ep8dispatchEPK14ulonglong4_32aPKiS4_PS0_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 26 registers, used 0 barriers
+ptxas info    : Compile time = 1.710 ms
+ptxas info    : Compiling entry function '_ZN2ep5placeEPKliiPKiPiS4_S4_' for 'sm_103a'
+ptxas info    : Function properties for _ZN2ep5placeEPKliiPKiPiS4_S4_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 14 registers, used 0 barriers
+ptxas info    : Compile time = 1.920 ms
+ptxas info    : Compiling entry function '_ZN2ep9histogramEPKliiPiS2_' for 'sm_103a'
+ptxas info    : Function properties for _ZN2ep9histogramEPKliiPiS2_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 27 registers, used 1 barriers, 2048 bytes smem
+ptxas info    : Compile time = 3.208 ms
+ptxas info    : Compiling entry function '_Z10select_ep8PK14ulonglong4_32aPfPli' for 'sm_103a'
+ptxas info    : Function properties for _Z10select_ep8PK14ulonglong4_32aPfPli
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 31 registers, used 0 barriers, 256 bytes smem
+ptxas info    : Compile time = 12.250 ms
+ptxas info    : Compiling entry function '_Z10reduce_ep4P5uint4ii' for 'sm_103a'
+ptxas info    : Function properties for _Z10reduce_ep4P5uint4ii
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 0 barriers
+ptxas info    : Compile time = 2.599 ms

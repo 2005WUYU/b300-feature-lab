@@ -1,0 +1,37 @@
+0 plans 15499 True True True
+2 plans 19752 True True True
+1 plans 15806 True True True
+3 plans 21135 True True True
+3 torch nccl local 0.0 0
+1 torch nccl local 0.0 0
+2 torch nccl local 0.0 0
+0 torch nccl local 0.0 0
+torch nccl overall 0.0037774888332933187 [2334.9, 2335.4, 2336.2, 2335.3, 2334.7, 2335.0, 2335.2]
+1 torch switch local 0.0 0
+0 torch switch local 0.0 0
+2 torch switch local 0.0 0
+3 torch switch local 0.0 0
+torch switch overall 0.003774345852434635 [2310.0, 2311.1, 2310.9, 2310.2, 2310.9, 2309.3, 2309.6]
+1 vector nccl local 0.0 0
+2 vector nccl local 0.0 0
+3 vector nccl local 0.0 0
+0 vector nccl local 0.0 0
+vector nccl overall 0.0037774888332933187 [650.7, 649.7, 648.8, 650.1, 649.7, 649.8, 650.0]
+2 vector switch local 0.0 0
+1 vector switch local 0.0 0
+0 vector switch local 0.0 0
+3 vector switch local 0.0 0
+vector switch overall 0.003774345852434635 [629.6, 629.3, 628.5, 628.3, 629.3, 630.4, 628.8]
+0 hist nccl local 0.0 0
+1 hist nccl local 0.0 0
+2 hist nccl local 0.0 0
+3 hist nccl local 0.0 0
+hist nccl overall 0.0037774888332933187 [586.6, 586.3, 585.6, 586.0, 585.4, 586.4, 585.5]
+2 hist switch local 0.0 0
+1 hist switch local 0.0 0
+3 hist switch local 0.0 0
+0 hist switch local 0.0 0
+hist switch overall 0.003774345852434635 [562.4, 562.3, 561.6, 561.9, 561.7, 561.1, 562.3]
+
+.lab/runs/ep4-twqt1hhe
+{'torch-nccl': 2335.045, 'vector-nccl': 650.719, 'hist-nccl': 585.642, 'hist-mc': 568.186, 'hist-mc4': 576.697, 'fixed-nccl': 907.592, 'fixed-none': 769.98, 'vector-none': 508.054, 'hist-none': 445.887, 'comm-none': 8.586, 'comm-nccl': 141.865, 'comm-mc': 133.204, 'comm-mc4': 141.995, 'short-none': 4.635, 'short-nccl': 24.937, 'short-mc': 30.709, 'short-mc4': 49.696}

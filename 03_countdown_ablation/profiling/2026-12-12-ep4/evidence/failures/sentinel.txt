@@ -1,0 +1,147 @@
+Traceback (most recent call last):
+  File ".lab/tmp/ep4/testcheck.py", line 14, in <module>
+    print(tag,rank,poison(w),flush=True)
+                   ^^^^^^^^^
+  File "03_countdown_ablation/check_ep.py", line 139, in poison
+    assert torch.isfinite(t[:size]).all().item() and t[size:].isnan().all().item(), "有效边界被破坏"
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 有效边界被破坏
+
+poison 0 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 0 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 0 264 torch.Size([264, 512]) 135168 135168 0 0
+poison 0 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 0 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 0 264 torch.Size([264, 512]) 135168 135168 0 0
+poison 0 0 torch.Size([264, 2048]) 0 0 540672 540672
+poison 0 0 torch.Size([264, 1024]) 0 0 269692 270336
+poison 0 0 torch.Size([264, 512]) 0 0 133440 135168
+poison 0 72 torch.Size([264, 2048]) 147456 147456 393216 393216
+poison 0 72 torch.Size([264, 1024]) 73728 73728 196608 196608
+poison 0 72 torch.Size([264, 512]) 36864 36864 75624 98304
+poison 0 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 0 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 0 264 torch.Size([264, 512]) 135168 135168 0 0
+3.5 0 5
+{'relative_l2': 0.0, 'max_abs': 0.0, 'unequal': 0}
+poison 1 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 1 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 1 264 torch.Size([264, 512]) 135168 135168 0 0
+poison 1 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 1 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 1 264 torch.Size([264, 512]) 135168 135168 0 0
+poison 1 0 torch.Size([264, 2048]) 0 0 540672 540672
+poison 1 0 torch.Size([264, 1024]) 0 0 269692 270336
+poison 1 0 torch.Size([264, 512]) 0 0 133441 135168
+poison 1 64 torch.Size([264, 2048]) 131072 131072 409600 409600
+poison 1 64 torch.Size([264, 1024]) 65536 65536 204800 204800
+poison 1 64 torch.Size([264, 512]) 32768 32768 78712 102400
+poison 1 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 1 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 1 264 torch.Size([264, 512]) 135168 135168 0 0
+3.5 1 5
+{'relative_l2': 0.0, 'max_abs': 0.0, 'unequal': 0}
+poison 2 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 2 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 2 264 torch.Size([264, 512]) 135168 135168 0 0
+poison 2 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 2 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 2 264 torch.Size([264, 512]) 135168 135168 0 0
+poison 2 0 torch.Size([264, 2048]) 0 0 540672 540672
+poison 2 0 torch.Size([264, 1024]) 0 0 269692 270336
+poison 2 0 torch.Size([264, 512]) 0 0 133440 135168
+poison 2 64 torch.Size([264, 2048]) 131072 131072 409600 409600
+poison 2 64 torch.Size([264, 1024]) 65536 65536 204800 204800
+poison 2 64 torch.Size([264, 512]) 32768 32768 78712 102400
+poison 2 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 2 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 2 264 torch.Size([264, 512]) 135168 135168 0 0
+3.5 2 5
+{'relative_l2': 0.0, 'max_abs': 0.0, 'unequal': 0}
+poison 3 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 3 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 3 264 torch.Size([264, 512]) 135168 135168 0 0
+poison 3 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 3 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 3 264 torch.Size([264, 512]) 135168 135168 0 0
+poison 3 0 torch.Size([264, 2048]) 0 0 540672 540672
+poison 3 0 torch.Size([264, 1024]) 0 0 269692 270336
+poison 3 0 torch.Size([264, 512]) 0 0 133440 135168
+poison 3 64 torch.Size([264, 2048]) 131072 131072 409600 409600
+poison 3 64 torch.Size([264, 1024]) 65536 65536 204800 204800
+poison 3 64 torch.Size([264, 512]) 32768 32768 78712 102400
+poison 3 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 3 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 3 264 torch.Size([264, 512]) 135168 135168 0 0
+3.5 3 5
+{'relative_l2': 0.0, 'max_abs': 0.0, 'unequal': 0}
+reference 3.5 {'relative_l2': 0.0033065963070839643, 'max_abs': 0.0009765625, 'unequal': 8280634}
+poison 0 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 0 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 0 264 torch.Size([264, 512]) 135168 135168 0 0
+poison 0 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 0 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 0 264 torch.Size([264, 512]) 135168 135168 0 0
+poison 0 0 torch.Size([264, 2048]) 0 0 540672 540672
+poison 0 0 torch.Size([264, 1024]) 0 0 269692 270336
+poison 0 0 torch.Size([264, 512]) 0 0 133440 135168
+poison 0 72 torch.Size([264, 2048]) 147456 147456 393216 393216
+poison 0 72 torch.Size([264, 1024]) 73728 73728 196608 196608
+poison 0 72 torch.Size([264, 512]) 36864 36864 75624 98304
+poison 0 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 0 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 0 264 torch.Size([264, 512]) 135168 135168 0 0
+3.6 0 5
+{'relative_l2': 0.0, 'max_abs': 0.0, 'unequal': 0}
+poison 1 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 1 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 1 264 torch.Size([264, 512]) 135168 135168 0 0
+poison 1 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 1 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 1 264 torch.Size([264, 512]) 135168 135168 0 0
+poison 1 0 torch.Size([264, 2048]) 0 0 540672 540672
+poison 1 0 torch.Size([264, 1024]) 0 0 269692 270336
+poison 1 0 torch.Size([264, 512]) 0 0 133440 135168
+poison 1 64 torch.Size([264, 2048]) 131072 131072 409600 409600
+poison 1 64 torch.Size([264, 1024]) 65536 65536 204800 204800
+poison 1 64 torch.Size([264, 512]) 32768 32768 78712 102400
+poison 1 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 1 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 1 264 torch.Size([264, 512]) 135168 135168 0 0
+3.6 1 5
+{'relative_l2': 0.0, 'max_abs': 0.0, 'unequal': 0}
+poison 2 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 2 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 2 264 torch.Size([264, 512]) 135168 135168 0 0
+poison 2 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 2 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 2 264 torch.Size([264, 512]) 135168 135168 0 0
+poison 2 0 torch.Size([264, 2048]) 0 0 540672 540672
+poison 2 0 torch.Size([264, 1024]) 0 0 269692 270336
+poison 2 0 torch.Size([264, 512]) 0 0 133440 135168
+poison 2 64 torch.Size([264, 2048]) 131072 131072 409600 409600
+poison 2 64 torch.Size([264, 1024]) 65536 65536 204800 204800
+poison 2 64 torch.Size([264, 512]) 32768 32768 78712 102400
+poison 2 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 2 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 2 264 torch.Size([264, 512]) 135168 135168 0 0
+3.6 2 5
+{'relative_l2': 0.0, 'max_abs': 0.0, 'unequal': 0}
+poison 3 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 3 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 3 264 torch.Size([264, 512]) 135168 135168 0 0
+poison 3 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 3 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 3 264 torch.Size([264, 512]) 135168 135168 0 0
+poison 3 0 torch.Size([264, 2048]) 0 0 540672 540672
+poison 3 0 torch.Size([264, 1024]) 0 0 269692 270336
+poison 3 0 torch.Size([264, 512]) 0 0 133440 135168
+poison 3 64 torch.Size([264, 2048]) 131072 131072 409600 409600
+poison 3 64 torch.Size([264, 1024]) 65536 65536 204800 204800
+poison 3 64 torch.Size([264, 512]) 32768 32768 78712 102400
+poison 3 264 torch.Size([264, 2048]) 540672 540672 0 0
+poison 3 264 torch.Size([264, 1024]) 270336 270336 0 0
+poison 3 264 torch.Size([264, 512]) 135168 135168 0 0
+3.6 3 5
+{'relative_l2': 0.0, 'max_abs': 0.0, 'unequal': 0}
+reference 3.6 {'relative_l2': 0.0033099299762398005, 'max_abs': 0.0009765625, 'unequal': 8202497}

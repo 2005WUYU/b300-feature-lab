@@ -1,0 +1,18 @@
+3.5 0 5
+{'relative_l2': 0.0, 'max_abs': 0.0, 'unequal': 0}
+3.5 1 5
+{'relative_l2': 0.0, 'max_abs': 0.0, 'unequal': 0}
+3.5 2 5
+{'relative_l2': 0.0, 'max_abs': 0.0, 'unequal': 0}
+3.5 3 5
+{'relative_l2': 0.0, 'max_abs': 0.0, 'unequal': 0}
+reference 3.5 {'relative_l2': 0.0033065963070839643, 'max_abs': 0.0009765625, 'unequal': 8280634}
+3.6 0 5
+{'relative_l2': 0.0, 'max_abs': 0.0, 'unequal': 0}
+3.6 1 5
+{'relative_l2': 0.0, 'max_abs': 0.0, 'unequal': 0}
+3.6 2 5
+{'relative_l2': 0.0, 'max_abs': 0.0, 'unequal': 0}
+3.6 3 5
+{'relative_l2': 0.0, 'max_abs': 0.0, 'unequal': 0}
+reference 3.6 {'relative_l2': 0.0033099299762398005, 'max_abs': 0.0009765625, 'unequal': 8202497}

@@ -229,3 +229,7 @@ run=03_countdown_ablation/run_local.sh
 ## 十三、4B双CTA训练投影的流水线对照
 
 [14种CuTe调度与原生复测](03_countdown_ablation/profiling/2026-12-12-pipeline/README.md)分别改变A/B和刻度缓冲深度、TMA生产Warp及送往TMEM的时机。三种预打包乘法缩短1.16%至4.13%，含双向打包和随机舍入的投影却在两次复测中增加0.74%和1.00%。保留默认调度，三份默认cubin均与上一轮相同。
+
+## 十四、两套35B的四卡首层MoE
+
+[真实路由、Top8同分、NVSwitch和双流共享专家](03_countdown_ablation/profiling/2026-12-12-ep4/README.md)覆盖同批9024个词。B300上用Warp归约、有效行派发和单向量多播，再按3∶3∶1∶1分配共享专家，实测3.5两轮为417.15和416.80微秒，3.6为409.77和410.26微秒。共享分支调度相对同轮串行版本再缩短8.42%至10.01%。仅覆盖第0层的BF16专家前向。保留小消息多播退化、图地址复用失败和[无需GPU的复核脚本](03_countdown_ablation/verify_ep_evidence.py)。

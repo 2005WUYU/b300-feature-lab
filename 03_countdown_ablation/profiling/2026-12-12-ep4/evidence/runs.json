@@ -1,0 +1,53 @@
+{
+  "q35": {
+    "route": "moe-routes-pbhe__dw",
+    "reference": "ep-reference-4tz5cys5",
+    "first": {
+      "directory": "ep4-97uoepsi",
+      "gpu": "0-3"
+    },
+    "repeat": {
+      "directory": "ep4-6ekf0jqm",
+      "gpu": "4-7"
+    },
+    "ncu": "ep-local-il0drbu1",
+    "nsys_before": "trace-ep-sowiss2u",
+    "nsys_failed": "trace-ep-iwql9ltm",
+    "nsys_gpu": "4-7",
+    "nsys": "trace-ep-1x83u6iu",
+    "balance-first": {
+      "directory": "ep-balance-24z3kve3",
+      "gpu": "0-3"
+    },
+    "balance-repeat": {
+      "directory": "ep-balance-_bry393s",
+      "gpu": "4-7"
+    }
+  },
+  "q36": {
+    "route": "moe-routes-5vuetsbk",
+    "reference": "ep-reference-q5sexmrw",
+    "first": {
+      "directory": "ep4-rd7itfom",
+      "gpu": "0-3"
+    },
+    "repeat": {
+      "directory": "ep4-_51us3p0",
+      "gpu": "4-7"
+    },
+    "ncu": "ep-local-pl4m3c4x",
+    "balance-first": {
+      "directory": "ep-balance-pddecyzt",
+      "gpu": "0-3"
+    },
+    "balance-repeat": {
+      "directory": "ep-balance-6gshu3ry",
+      "gpu": "4-7"
+    }
+  },
+  "before": {
+    "ncu": "ep-local-gsuslsf2",
+    "ep4": "ep4-twqt1hhe",
+    "route": "moe-routes-wmc3ciq1"
+  }
+}

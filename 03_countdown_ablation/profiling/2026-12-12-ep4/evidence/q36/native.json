@@ -1,0 +1,99 @@
+{
+  "utc": "2026-12-12T16:33:10.784309+00:00",
+  "model": "Qwen/Qwen3.6-35B-A3B",
+  "target_revision": "345d467b117d1fd5eda9b879a5988de9ae5f47a7",
+  "layer": 0,
+  "batch": 64,
+  "width": 141,
+  "tokens": 9024,
+  "top_k": 8,
+  "experts": 256,
+  "ids_sha256": "485beb5deba35855e9f1ad4eae4e013931cbbf86216bd2e1d35034fdfcdd3dc7",
+  "route_sha256": "b806eb47158c86b0292606fa7608cbacf098deb05101fa47dd174929d16f3507",
+  "sha256": "b581b6ccb1b4831294d05b579e894008346aeaf3ed1c1c86e2985706db65a6b7",
+  "weights": {
+    "gate.weight": {
+      "sha256": "7e79efc3ff4f395be4667108f668061a4f40d32db4d0889431ffdbc70aafff40",
+      "dtype": "torch.bfloat16",
+      "shape": [256, 2048]
+    },
+    "experts.gate_up_proj": {
+      "sha256": "7ebaa2e2927f3a1aaf6965ce737170eb7cc4cf0ca3c2f00635347832dc5b201e",
+      "dtype": "torch.bfloat16",
+      "shape": [256, 1024, 2048]
+    },
+    "experts.down_proj": {
+      "sha256": "bedfbba11fb8f16aef994c14a86bf8f3675b6e24f127e5bd2d188b26d01f9380",
+      "dtype": "torch.bfloat16",
+      "shape": [256, 2048, 512]
+    },
+    "shared_expert.gate_proj.weight": {
+      "sha256": "fd6a6d7141e34b202802f21907be7b0946ac1a649fcfbb1651037c15dfafe869",
+      "dtype": "torch.bfloat16",
+      "shape": [512, 2048]
+    },
+    "shared_expert.up_proj.weight": {
+      "sha256": "5138ca73efe99193b8df70380773614c59f48125136e652698ef7691df304386",
+      "dtype": "torch.bfloat16",
+      "shape": [512, 2048]
+    },
+    "shared_expert.down_proj.weight": {
+      "sha256": "6322d07efb4659fcae2ab95bba3a30244a4fbca48b4aac7068556ce944aef7ed",
+      "dtype": "torch.bfloat16",
+      "shape": [2048, 512]
+    },
+    "shared_expert_gate.weight": {
+      "sha256": "b371ec6a6b72f7f7b249cebfcda69913ca8bec1071750637e7632a24f1d175c8",
+      "dtype": "torch.bfloat16",
+      "shape": [1, 2048]
+    }
+  },
+  "tensors": {
+    "output": [9024, 2048],
+    "shared": [9024, 2048]
+  },
+  "dtype": "torch.bfloat16",
+  "backend": "Transformers Qwen3_5MoeSparseMoeBlock / grouped_mm / torch.nn.functional.grouped_mm",
+  "scope": {
+    "full": "router, routed experts, shared expert",
+    "fixed": "routed experts, shared expert"
+  },
+  "residual": false,
+  "repeats": 64,
+  "warmup": 12,
+  "checks": {
+    "dispatch": {"aten::topk": 1, "aten::_grouped_mm": 2},
+    "router_exact": true,
+    "fixed_exact": true,
+    "shared_exact": true,
+    "errors": {
+      "independent": {"relative_l2": 0.0, "max_abs": 0.0, "unequal": 0},
+      "missing": {"relative_l2": 0.44608449935913086, "max_abs": 0.13848876953125, "unequal": 18411666},
+      "twice": {"relative_l2": 0.44610902667045593, "max_abs": 0.1396484375, "unequal": 18411311},
+      "four_times": {"relative_l2": 1.3382229804992676, "max_abs": 0.4169921875, "unequal": 18411311}
+    }
+  },
+  "timing": {
+    "time": {
+      "full": {"median_us": 2337.7116918563843, "p90_us": 2338.000535964966},
+      "fixed": {"median_us": 2194.3923234939575, "p90_us": 2194.8153972625732}
+    },
+    "mean_mhz": 2032.0,
+    "rounds": 40,
+    "mean_watts": 833.8728969957081,
+    "driver": "590.44.01"
+  },
+  "transformers": "5.12.1",
+  "torch": "2.13.0+cu130",
+  "cuda": "13.0",
+  "gpu": "NVIDIA B300 SXM6 AC",
+  "commit": "60a2a7328f5119bf54c275bb8e37dd511c81b750",
+  "dirty": true,
+  "sources": {
+    "prepare_ep_reference.py": "aa3091551afab4f88086c1105ef301a2deff19e8eafe421bef6fc3e4e2c654d5",
+    "moe_routes.py": "cc80e624d9abe2e8f99ac7601e180c54947f1de0ccb88901af08857f55c34bd0",
+    "compare_gemm.py": "136b4a6022cd05c52922db847a8ac7d89f8be4077a31f0c8619478c394b6f7b0",
+    "modeling_qwen3_5_moe.py": "f738a9eb46d1351a751f36a1cae5f7435d589e8c3218e7315182419c4c0230f1",
+    "moe.py": "6fd3f84f70131eaf0814cae4f0e1c3f255ffd6b30d1c54d0c68cb7cc0aa98a89"
+  }
+}

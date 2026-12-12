@@ -1,0 +1,59 @@
+.lab/runs/ep-local-gsuslsf2
+{'select': 155.14849871397018, 'sort': 67.77849793434143, 'hist': 6.288000149652362, 'gather': 93.17699819803238, 'dispatch': 20.740999840199947, 'up': 77.8219997882843, 'activate': 29.974999837577343, 'down': 56.07900023460388, 'materialize': 1209.3009948730469, 'combine': 21.31200022995472} {'select': 8, 'sort': 19, 'hist': 4, 'gather': 2, 'dispatch': 1, 'up': 2, 'activate': 1, 'down': 2, 'materialize': 9, 'combine': 1}
+Traceback (most recent call last):
+  File "03_countdown_ablation/profile_ep_local.py", line 173, in <module>
+    profile(folder, args.ncu, result["kernels"])
+  File "03_countdown_ablation/profile_ep_local.py", line 132, in profile
+    assert sep and scope in expected, "缺少采集范围"
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 缺少采集范围
+
+0 select
+1 select
+2 select
+3 select
+4 select
+5 select
+6 select
+7 select
+8 sort
+9 sort
+10 sort
+11 sort
+12 sort
+13 sort
+14 sort
+15 cub::DeviceRadixSort
+16 cub::DeviceRadixSort
+17 cub::DeviceRadixSort
+18 cub::DeviceRadixSort
+19 cub::DeviceRadixSort
+20 cub::DeviceRadixSort
+21 sort
+22 sort
+23 sort
+24 sort
+25 sort
+26 sort
+27 hist
+28 cub::DeviceScan::InclusiveScan
+29 cub::DeviceScan::InclusiveScan
+30 hist
+31 gather
+32 gather
+33 dispatch
+34 up
+35 up
+36 activate
+37 down
+38 down
+39 materialize
+40 materialize
+41 materialize
+42 materialize
+43 materialize
+44 materialize
+45 materialize
+46 materialize
+47 materialize
+48 combine

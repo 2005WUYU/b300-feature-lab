@@ -1,0 +1,43 @@
+Function : _ZN2ep7combineEPK14ulonglong4_32aPKiPK13__nv_bfloat16S2_PS0_
+/*01d0*/                   LDG.E.ENL2.256 R12, R8, desc[UR6][R8.64]
+/*04f0*/                   LDG.E.ENL2.256 R12, R8, desc[UR6][R8.64]
+/*09e0*/                   STG.E.ENL2.256 desc[UR6][R8.64], R4, R12
+Function : _ZN2ep8activateEPK14ulonglong4_32aPKiPS0_
+/*0140*/                   LDG.E.ENL2.256 R4, R16, desc[UR4][R24.64]
+/*0170*/                   LDG.E.ENL2.256 R12, R8, desc[UR4][R24.64+0x400]
+/*1e80*/                   STG.E.ENL2.256 desc[UR4][R16.64], R24, R4
+Function : _ZN2ep8dispatchEPK14ulonglong4_32aPKiS4_PS0_
+/*0150*/                   LDG.E.ENL2.256 R8, R4, desc[UR4][R4.64]
+/*01a0*/                   STG.E.ENL2.256 desc[UR4][R22.64], R4, R8
+Function : _ZN2ep5placeEPKliiPKiPiS4_S4_
+Function : _ZN2ep9histogramEPKliiPiS2_
+/*0200*/                   MATCH.ANY R9, R9
+/*0250*/              @!P0 POPC R7, R9
+/*04c0*/              @!P0 POPC R7, R8
+Function : _Z10select_ep8PK14ulonglong4_32aPfPli
+/*00e0*/                   LDG.E.ENL2.256 R4, R8, desc[UR6][R4.64]
+/*01d0*/                   CREDUX.MAX UR4, R5
+/*0360*/                   CREDUX.MIN.S32 UR4, R21
+/*04c0*/                   CREDUX.MAX UR4, R14
+/*05e0*/                   CREDUX.MIN.S32 UR4, R23
+/*0740*/                   CREDUX.MAX UR4, R15
+/*0860*/                   CREDUX.MIN.S32 UR4, R15
+/*09e0*/                   CREDUX.MAX UR4, R21
+/*0b60*/                   CREDUX.MIN.S32 UR4, R21
+/*0cf0*/                   CREDUX.MAX UR4, R26
+/*0e10*/                   CREDUX.MIN.S32 UR4, R27
+/*0f70*/                   CREDUX.MAX UR4, R26
+/*10b0*/                   CREDUX.MIN.S32 UR4, R27
+/*1230*/                   CREDUX.MAX UR4, R19
+/*1350*/                   CREDUX.MIN.S32 UR4, R27
+/*14b0*/                   CREDUX.MAX UR4, R15
+/*15b0*/                   CREDUX.MIN.S32 UR4, R4
+Function : _Z10reduce_ep4P5uint4ii
+/*0100*/                   LDGMC.E.HPADD.BF16x8.RN.STRONG.SYS R4, [R2.64+URZ]
+/*0190*/                   LDGMC.E.HPADD.BF16x8.RN.STRONG.SYS R8, [R8.64+URZ]
+/*0220*/                   LDGMC.E.HPADD.BF16x8.RN.STRONG.SYS R12, [R12.64+URZ]
+/*02b0*/                   LDGMC.E.HPADD.BF16x8.RN.STRONG.SYS R16, [R16.64+URZ]
+/*0350*/                   STG.E.128.STRONG.SYS desc[UR6][R2.64], R4
+/*0400*/                   STG.E.128.STRONG.SYS desc[UR6][R2.64], R8
+/*04b0*/                   STG.E.128.STRONG.SYS desc[UR6][R2.64], R12
+/*0540*/                   STG.E.128.STRONG.SYS desc[UR6][R2.64], R16

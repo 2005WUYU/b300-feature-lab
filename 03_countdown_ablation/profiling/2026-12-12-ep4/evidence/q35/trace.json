@@ -1,0 +1,2283 @@
+{
+  "nsys": "NVIDIA Nsight Systems version 2026.4.1.191-264138605071v0",
+  "model": "Qwen/Qwen3.5-35B-A3B-Base",
+  "rank": 3,
+  "reference": "dababcf3a8037adef67d571ecfabc570522e1b8db1ee1c4b04f6434863fb1dee",
+  "groups": {
+    "torch-nccl": {
+      "nodes": 49,
+      "scope_ns": 3576399,
+      "copies": [288768, 288768, 147849216],
+      "kernels": [
+        {
+          "name": "nvjet_sm103_tst_128x128_64x8_2_1...",
+          "start_ns": 45459,
+          "duration_ns": 10752,
+          "stream": 150
+        },
+        {
+          "name": "unrolled_elementwise_kernel",
+          "start_ns": 56371,
+          "duration_ns": 6368,
+          "stream": 150
+        },
+        {
+          "name": "softmax_warp_forward",
+          "start_ns": 62899,
+          "duration_ns": 4416,
+          "stream": 150
+        },
+        {
+          "name": "gatherTopK",
+          "start_ns": 67475,
+          "duration_ns": 122242,
+          "stream": 150
+        },
+        {
+          "name": "bitonicSortKVInPlace",
+          "start_ns": 189877,
+          "duration_ns": 9376,
+          "stream": 150
+        },
+        {
+          "name": "reduce_kernel",
+          "start_ns": 199413,
+          "duration_ns": 2496,
+          "stream": 150
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 202069,
+          "duration_ns": 2144,
+          "stream": 150
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 204373,
+          "duration_ns": 1376,
+          "stream": 150
+        },
+        {
+          "name": "unrolled_elementwise_kernel",
+          "start_ns": 205909,
+          "duration_ns": 2112,
+          "stream": 150
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 208181,
+          "duration_ns": 1408,
+          "stream": 150
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 209749,
+          "duration_ns": 1504,
+          "stream": 150
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 211413,
+          "duration_ns": 1120,
+          "stream": 150
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 212693,
+          "duration_ns": 1472,
+          "stream": 150
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 215829,
+          "duration_ns": 1664,
+          "stream": 150
+        },
+        {
+          "name": "fill_reverse_indices_kernel",
+          "start_ns": 218869,
+          "duration_ns": 1760,
+          "stream": 150
+        },
+        {
+          "name": "DeviceRadixSortHistogramKernel",
+          "start_ns": 227349,
+          "duration_ns": 2848,
+          "stream": 150
+        },
+        {
+          "name": "DeviceRadixSortExclusiveSumKernel",
+          "start_ns": 230357,
+          "duration_ns": 1440,
+          "stream": 150
+        },
+        {
+          "name": "DeviceRadixSortOnesweepKernel",
+          "start_ns": 233045,
+          "duration_ns": 8224,
+          "stream": 150
+        },
+        {
+          "name": "DeviceRadixSortOnesweepKernel",
+          "start_ns": 242518,
+          "duration_ns": 6080,
+          "stream": 150
+        },
+        {
+          "name": "DeviceRadixSortOnesweepKernel",
+          "start_ns": 249846,
+          "duration_ns": 5856,
+          "stream": 150
+        },
+        {
+          "name": "DeviceRadixSortOnesweepKernel",
+          "start_ns": 256950,
+          "duration_ns": 5856,
+          "stream": 150
+        },
+        {
+          "name": "elementwise_kernel_with_index",
+          "start_ns": 262966,
+          "duration_ns": 864,
+          "stream": 150
+        },
+        {
+          "name": "searchsorted_cuda_kernel",
+          "start_ns": 263990,
+          "duration_ns": 4064,
+          "stream": 150
+        },
+        {
+          "name": "elementwise_kernel_with_index",
+          "start_ns": 268214,
+          "duration_ns": 1024,
+          "stream": 150
+        },
+        {
+          "name": "_scatter_gather_elementwise_kernel",
+          "start_ns": 269430,
+          "duration_ns": 6784,
+          "stream": 150
+        },
+        {
+          "name": "unrolled_elementwise_kernel",
+          "start_ns": 276374,
+          "duration_ns": 1760,
+          "stream": 150
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 278294,
+          "duration_ns": 1632,
+          "stream": 150
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 280086,
+          "duration_ns": 2400,
+          "stream": 150
+        },
+        {
+          "name": "vectorized_gather_kernel",
+          "start_ns": 282614,
+          "duration_ns": 88481,
+          "stream": 150
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 371255,
+          "duration_ns": 1760,
+          "stream": 150
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 373175,
+          "duration_ns": 81345,
+          "stream": 150
+        },
+        {
+          "name": "elementwise_kernel_with_index",
+          "start_ns": 454680,
+          "duration_ns": 1408,
+          "stream": 150
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 456248,
+          "duration_ns": 4033,
+          "stream": 150
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 460441,
+          "duration_ns": 1664,
+          "stream": 150
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 505017,
+          "duration_ns": 132578,
+          "stream": 150
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 637755,
+          "duration_ns": 122978,
+          "stream": 150
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 760861,
+          "duration_ns": 93985,
+          "stream": 150
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 855006,
+          "duration_ns": 1760,
+          "stream": 150
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 856926,
+          "duration_ns": 53089,
+          "stream": 150
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 910175,
+          "duration_ns": 1984,
+          "stream": 150
+        },
+        {
+          "name": "vectorized_gather_kernel",
+          "start_ns": 912319,
+          "duration_ns": 75521,
+          "stream": 150
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 988000,
+          "duration_ns": 1824,
+          "stream": 150
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 989984,
+          "duration_ns": 233091,
+          "stream": 150
+        },
+        {
+          "name": "unrolled_elementwise_kernel",
+          "start_ns": 1223235,
+          "duration_ns": 377445,
+          "stream": 150
+        },
+        {
+          "name": "unrolled_elementwise_kernel",
+          "start_ns": 1600840,
+          "duration_ns": 3776,
+          "stream": 150
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 1604776,
+          "duration_ns": 394214,
+          "stream": 150
+        },
+        {
+          "name": "reduce_kernel",
+          "start_ns": 1999150,
+          "duration_ns": 108929,
+          "stream": 150
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 2108239,
+          "duration_ns": 14048,
+          "stream": 150
+        },
+        {
+          "name": "ncclDevKernel_AllReduce_Sum_bf16_RING_LL",
+          "start_ns": 2125039,
+          "duration_ns": 1438228,
+          "stream": 150
+        }
+      ],
+      "compute_overlap_ns": 0
+    },
+    "fixed-nccl": {
+      "nodes": 13,
+      "scope_ns": 940568,
+      "copies": [],
+      "kernels": [
+        {
+          "name": "vectorized_gather_kernel",
+          "start_ns": 23381,
+          "duration_ns": 30433,
+          "stream": 161
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 53974,
+          "duration_ns": 1952,
+          "stream": 161
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 56086,
+          "duration_ns": 80385,
+          "stream": 161
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 136631,
+          "duration_ns": 40928,
+          "stream": 161
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 177719,
+          "duration_ns": 25665,
+          "stream": 161
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 203544,
+          "duration_ns": 2176,
+          "stream": 161
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 205912,
+          "duration_ns": 55489,
+          "stream": 161
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 261561,
+          "duration_ns": 10496,
+          "stream": 161
+        },
+        {
+          "name": "unrolled_elementwise_kernel",
+          "start_ns": 272185,
+          "duration_ns": 112545,
+          "stream": 161
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 384890,
+          "duration_ns": 118306,
+          "stream": 161
+        },
+        {
+          "name": "indexFuncLargeIndex",
+          "start_ns": 503356,
+          "duration_ns": 283620,
+          "stream": 161
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 787136,
+          "duration_ns": 16416,
+          "stream": 161
+        },
+        {
+          "name": "ncclDevKernel_AllReduce_Sum_bf16_RING_LL",
+          "start_ns": 807072,
+          "duration_ns": 125122,
+          "stream": 161
+        }
+      ],
+      "compute_overlap_ns": 0
+    },
+    "vector-nccl": {
+      "nodes": 35,
+      "scope_ns": 675955,
+      "copies": [288768, 288768],
+      "kernels": [
+        {
+          "name": "nvjet_sm103_tst_128x128_64x8_2_1...",
+          "start_ns": 21602,
+          "duration_ns": 11488,
+          "stream": 153
+        },
+        {
+          "name": "unrolled_elementwise_kernel",
+          "start_ns": 33250,
+          "duration_ns": 6208,
+          "stream": 153
+        },
+        {
+          "name": "softmax_warp_forward",
+          "start_ns": 39618,
+          "duration_ns": 4480,
+          "stream": 153
+        },
+        {
+          "name": "gatherTopK",
+          "start_ns": 44258,
+          "duration_ns": 123746,
+          "stream": 153
+        },
+        {
+          "name": "bitonicSortKVInPlace",
+          "start_ns": 168164,
+          "duration_ns": 9280,
+          "stream": 153
+        },
+        {
+          "name": "reduce_kernel",
+          "start_ns": 177604,
+          "duration_ns": 2560,
+          "stream": 153
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 180324,
+          "duration_ns": 2272,
+          "stream": 153
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 182756,
+          "duration_ns": 1408,
+          "stream": 153
+        },
+        {
+          "name": "unrolled_elementwise_kernel",
+          "start_ns": 184324,
+          "duration_ns": 2080,
+          "stream": 153
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 186564,
+          "duration_ns": 1376,
+          "stream": 153
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 188068,
+          "duration_ns": 1440,
+          "stream": 153
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 189668,
+          "duration_ns": 1088,
+          "stream": 153
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 190916,
+          "duration_ns": 1440,
+          "stream": 153
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 194180,
+          "duration_ns": 1952,
+          "stream": 153
+        },
+        {
+          "name": "fill_reverse_indices_kernel",
+          "start_ns": 197508,
+          "duration_ns": 1792,
+          "stream": 153
+        },
+        {
+          "name": "DeviceRadixSortHistogramKernel",
+          "start_ns": 207812,
+          "duration_ns": 2912,
+          "stream": 153
+        },
+        {
+          "name": "DeviceRadixSortExclusiveSumKernel",
+          "start_ns": 210884,
+          "duration_ns": 1632,
+          "stream": 153
+        },
+        {
+          "name": "DeviceRadixSortOnesweepKernel",
+          "start_ns": 213764,
+          "duration_ns": 8544,
+          "stream": 153
+        },
+        {
+          "name": "DeviceRadixSortOnesweepKernel",
+          "start_ns": 223588,
+          "duration_ns": 6080,
+          "stream": 153
+        },
+        {
+          "name": "DeviceRadixSortOnesweepKernel",
+          "start_ns": 230948,
+          "duration_ns": 5825,
+          "stream": 153
+        },
+        {
+          "name": "DeviceRadixSortOnesweepKernel",
+          "start_ns": 238021,
+          "duration_ns": 5856,
+          "stream": 153
+        },
+        {
+          "name": "elementwise_kernel_with_index",
+          "start_ns": 244069,
+          "duration_ns": 832,
+          "stream": 153
+        },
+        {
+          "name": "searchsorted_cuda_kernel",
+          "start_ns": 245061,
+          "duration_ns": 4000,
+          "stream": 153
+        },
+        {
+          "name": "elementwise_kernel_with_index",
+          "start_ns": 249221,
+          "duration_ns": 1056,
+          "stream": 153
+        },
+        {
+          "name": "_scatter_gather_elementwise_kernel",
+          "start_ns": 250437,
+          "duration_ns": 6880,
+          "stream": 153
+        },
+        {
+          "name": "unrolled_elementwise_kernel",
+          "start_ns": 257477,
+          "duration_ns": 1792,
+          "stream": 153
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 259429,
+          "duration_ns": 1568,
+          "stream": 153
+        },
+        {
+          "name": "dispatch",
+          "start_ns": 261157,
+          "duration_ns": 18560,
+          "stream": 153
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 279877,
+          "duration_ns": 1728,
+          "stream": 153
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 281765,
+          "duration_ns": 80289,
+          "stream": 153
+        },
+        {
+          "name": "activate",
+          "start_ns": 362214,
+          "duration_ns": 31361,
+          "stream": 153
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 393703,
+          "duration_ns": 1760,
+          "stream": 153
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 395591,
+          "duration_ns": 54368,
+          "stream": 153
+        },
+        {
+          "name": "combine",
+          "start_ns": 450119,
+          "duration_ns": 19329,
+          "stream": 153
+        },
+        {
+          "name": "ncclDevKernel_AllReduce_Sum_bf16_RING_LL",
+          "start_ns": 471528,
+          "duration_ns": 195842,
+          "stream": 153
+        }
+      ],
+      "compute_overlap_ns": 0
+    },
+    "hist-nccl": {
+      "nodes": 20,
+      "scope_ns": 606606,
+      "copies": [],
+      "kernels": [
+        {
+          "name": "nvjet_sm103_tst_128x128_64x8_2_1...",
+          "start_ns": 26261,
+          "duration_ns": 11456,
+          "stream": 156
+        },
+        {
+          "name": "unrolled_elementwise_kernel",
+          "start_ns": 37877,
+          "duration_ns": 6368,
+          "stream": 156
+        },
+        {
+          "name": "softmax_warp_forward",
+          "start_ns": 44405,
+          "duration_ns": 4320,
+          "stream": 156
+        },
+        {
+          "name": "gatherTopK",
+          "start_ns": 48885,
+          "duration_ns": 122818,
+          "stream": 156
+        },
+        {
+          "name": "bitonicSortKVInPlace",
+          "start_ns": 171863,
+          "duration_ns": 9408,
+          "stream": 156
+        },
+        {
+          "name": "reduce_kernel",
+          "start_ns": 181399,
+          "duration_ns": 2464,
+          "stream": 156
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 184023,
+          "duration_ns": 2240,
+          "stream": 156
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 186391,
+          "duration_ns": 1408,
+          "stream": 156
+        },
+        {
+          "name": "histogram",
+          "start_ns": 187959,
+          "duration_ns": 1760,
+          "stream": 156
+        },
+        {
+          "name": "DeviceScanInitKernel",
+          "start_ns": 189879,
+          "duration_ns": 992,
+          "stream": 156
+        },
+        {
+          "name": "DeviceScanKernel",
+          "start_ns": 191031,
+          "duration_ns": 3456,
+          "stream": 156
+        },
+        {
+          "name": "place",
+          "start_ns": 194647,
+          "duration_ns": 1888,
+          "stream": 156
+        },
+        {
+          "name": "dispatch",
+          "start_ns": 196695,
+          "duration_ns": 19041,
+          "stream": 156
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 215896,
+          "duration_ns": 2016,
+          "stream": 156
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 218072,
+          "duration_ns": 80257,
+          "stream": 156
+        },
+        {
+          "name": "activate",
+          "start_ns": 298489,
+          "duration_ns": 30752,
+          "stream": 156
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 329401,
+          "duration_ns": 2304,
+          "stream": 156
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 331865,
+          "duration_ns": 53089,
+          "stream": 156
+        },
+        {
+          "name": "combine",
+          "start_ns": 385114,
+          "duration_ns": 19392,
+          "stream": 156
+        },
+        {
+          "name": "ncclDevKernel_AllReduce_Sum_bf16_RING_LL",
+          "start_ns": 405818,
+          "duration_ns": 193763,
+          "stream": 156
+        }
+      ],
+      "compute_overlap_ns": 0
+    },
+    "warp-nccl": {
+      "nodes": 19,
+      "scope_ns": 473350,
+      "copies": [],
+      "kernels": [
+        {
+          "name": "nvjet_sm103_tst_128x128_64x8_2_1...",
+          "start_ns": 21481,
+          "duration_ns": 11297,
+          "stream": 164
+        },
+        {
+          "name": "unrolled_elementwise_kernel",
+          "start_ns": 32938,
+          "duration_ns": 6624,
+          "stream": 164
+        },
+        {
+          "name": "softmax_warp_forward",
+          "start_ns": 39722,
+          "duration_ns": 4576,
+          "stream": 164
+        },
+        {
+          "name": "select_ep8",
+          "start_ns": 44458,
+          "duration_ns": 9152,
+          "stream": 164
+        },
+        {
+          "name": "reduce_kernel",
+          "start_ns": 53770,
+          "duration_ns": 2624,
+          "stream": 164
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 56554,
+          "duration_ns": 2080,
+          "stream": 164
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 58794,
+          "duration_ns": 1376,
+          "stream": 164
+        },
+        {
+          "name": "histogram",
+          "start_ns": 60330,
+          "duration_ns": 1984,
+          "stream": 164
+        },
+        {
+          "name": "DeviceScanInitKernel",
+          "start_ns": 62474,
+          "duration_ns": 960,
+          "stream": 164
+        },
+        {
+          "name": "DeviceScanKernel",
+          "start_ns": 63594,
+          "duration_ns": 2880,
+          "stream": 164
+        },
+        {
+          "name": "place",
+          "start_ns": 66634,
+          "duration_ns": 1856,
+          "stream": 164
+        },
+        {
+          "name": "dispatch",
+          "start_ns": 68650,
+          "duration_ns": 19232,
+          "stream": 164
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 88042,
+          "duration_ns": 1952,
+          "stream": 164
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 90154,
+          "duration_ns": 80834,
+          "stream": 164
+        },
+        {
+          "name": "activate",
+          "start_ns": 171148,
+          "duration_ns": 31552,
+          "stream": 164
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 202860,
+          "duration_ns": 1952,
+          "stream": 164
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 204972,
+          "duration_ns": 52673,
+          "stream": 164
+        },
+        {
+          "name": "combine",
+          "start_ns": 257837,
+          "duration_ns": 19584,
+          "stream": 164
+        },
+        {
+          "name": "ncclDevKernel_AllReduce_Sum_bf16_RING_LL",
+          "start_ns": 279789,
+          "duration_ns": 185763,
+          "stream": 164
+        }
+      ],
+      "compute_overlap_ns": 0
+    },
+    "warp-mc": {
+      "nodes": 21,
+      "scope_ns": 462648,
+      "copies": [],
+      "kernels": [
+        {
+          "name": "nvjet_sm103_tst_128x128_64x8_2_1...",
+          "start_ns": 32289,
+          "duration_ns": 10880,
+          "stream": 166
+        },
+        {
+          "name": "unrolled_elementwise_kernel",
+          "start_ns": 43329,
+          "duration_ns": 6240,
+          "stream": 166
+        },
+        {
+          "name": "softmax_warp_forward",
+          "start_ns": 49697,
+          "duration_ns": 4065,
+          "stream": 166
+        },
+        {
+          "name": "select_ep8",
+          "start_ns": 53954,
+          "duration_ns": 8608,
+          "stream": 166
+        },
+        {
+          "name": "reduce_kernel",
+          "start_ns": 62690,
+          "duration_ns": 2176,
+          "stream": 166
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 65026,
+          "duration_ns": 1856,
+          "stream": 166
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 67042,
+          "duration_ns": 1088,
+          "stream": 166
+        },
+        {
+          "name": "histogram",
+          "start_ns": 68290,
+          "duration_ns": 1504,
+          "stream": 166
+        },
+        {
+          "name": "DeviceScanInitKernel",
+          "start_ns": 69954,
+          "duration_ns": 672,
+          "stream": 166
+        },
+        {
+          "name": "DeviceScanKernel",
+          "start_ns": 70786,
+          "duration_ns": 2400,
+          "stream": 166
+        },
+        {
+          "name": "place",
+          "start_ns": 73346,
+          "duration_ns": 1600,
+          "stream": 166
+        },
+        {
+          "name": "dispatch",
+          "start_ns": 75106,
+          "duration_ns": 18240,
+          "stream": 166
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 93506,
+          "duration_ns": 1504,
+          "stream": 166
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 95170,
+          "duration_ns": 79681,
+          "stream": 166
+        },
+        {
+          "name": "activate",
+          "start_ns": 175011,
+          "duration_ns": 31745,
+          "stream": 166
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 206916,
+          "duration_ns": 1536,
+          "stream": 166
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 208612,
+          "duration_ns": 52800,
+          "stream": 166
+        },
+        {
+          "name": "combine",
+          "start_ns": 261572,
+          "duration_ns": 19105,
+          "stream": 166
+        },
+        {
+          "name": "barrier_kernel",
+          "start_ns": 280837,
+          "duration_ns": 57088,
+          "stream": 166
+        },
+        {
+          "name": "reduce_tp4",
+          "start_ns": 338085,
+          "duration_ns": 95682,
+          "stream": 166
+        },
+        {
+          "name": "barrier_kernel",
+          "start_ns": 433927,
+          "duration_ns": 23808,
+          "stream": 166
+        }
+      ],
+      "compute_overlap_ns": 0
+    },
+    "warp-mc4": {
+      "nodes": 21,
+      "scope_ns": 473599,
+      "copies": [],
+      "kernels": [
+        {
+          "name": "nvjet_sm103_tst_128x128_64x8_2_1...",
+          "start_ns": 23596,
+          "duration_ns": 10657,
+          "stream": 167
+        },
+        {
+          "name": "unrolled_elementwise_kernel",
+          "start_ns": 34413,
+          "duration_ns": 6240,
+          "stream": 167
+        },
+        {
+          "name": "softmax_warp_forward",
+          "start_ns": 40813,
+          "duration_ns": 4224,
+          "stream": 167
+        },
+        {
+          "name": "select_ep8",
+          "start_ns": 45197,
+          "duration_ns": 8704,
+          "stream": 167
+        },
+        {
+          "name": "reduce_kernel",
+          "start_ns": 54061,
+          "duration_ns": 2176,
+          "stream": 167
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 56397,
+          "duration_ns": 1792,
+          "stream": 167
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 58349,
+          "duration_ns": 1088,
+          "stream": 167
+        },
+        {
+          "name": "histogram",
+          "start_ns": 59597,
+          "duration_ns": 1504,
+          "stream": 167
+        },
+        {
+          "name": "DeviceScanInitKernel",
+          "start_ns": 61261,
+          "duration_ns": 672,
+          "stream": 167
+        },
+        {
+          "name": "DeviceScanKernel",
+          "start_ns": 62125,
+          "duration_ns": 2368,
+          "stream": 167
+        },
+        {
+          "name": "place",
+          "start_ns": 64653,
+          "duration_ns": 1664,
+          "stream": 167
+        },
+        {
+          "name": "dispatch",
+          "start_ns": 66477,
+          "duration_ns": 19392,
+          "stream": 167
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 86029,
+          "duration_ns": 1536,
+          "stream": 167
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 87757,
+          "duration_ns": 80289,
+          "stream": 167
+        },
+        {
+          "name": "activate",
+          "start_ns": 168206,
+          "duration_ns": 30849,
+          "stream": 167
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 199215,
+          "duration_ns": 1536,
+          "stream": 167
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 200911,
+          "duration_ns": 52449,
+          "stream": 167
+        },
+        {
+          "name": "combine",
+          "start_ns": 253520,
+          "duration_ns": 18656,
+          "stream": 167
+        },
+        {
+          "name": "barrier_kernel",
+          "start_ns": 272336,
+          "duration_ns": 68385,
+          "stream": 167
+        },
+        {
+          "name": "reduce_ep4",
+          "start_ns": 340881,
+          "duration_ns": 116289,
+          "stream": 167
+        },
+        {
+          "name": "barrier_kernel",
+          "start_ns": 457330,
+          "duration_ns": 11489,
+          "stream": 167
+        }
+      ],
+      "compute_overlap_ns": 0
+    },
+    "short-nccl": {
+      "nodes": 1,
+      "scope_ns": 50230,
+      "copies": [262144],
+      "kernels": [
+        {
+          "name": "ncclDevKernel_AllReduce_Sum_bf16_RING_LL",
+          "start_ns": 18051,
+          "duration_ns": 25312,
+          "stream": 180
+        }
+      ],
+      "compute_overlap_ns": 0
+    },
+    "short-mc": {
+      "nodes": 3,
+      "scope_ns": 46734,
+      "copies": [262144],
+      "kernels": [
+        {
+          "name": "barrier_kernel",
+          "start_ns": 16672,
+          "duration_ns": 5216,
+          "stream": 182
+        },
+        {
+          "name": "reduce_tp4",
+          "start_ns": 22048,
+          "duration_ns": 11104,
+          "stream": 182
+        },
+        {
+          "name": "barrier_kernel",
+          "start_ns": 33312,
+          "duration_ns": 8768,
+          "stream": 182
+        }
+      ],
+      "compute_overlap_ns": 0
+    },
+    "short-mc4": {
+      "nodes": 3,
+      "scope_ns": 71140,
+      "copies": [262144],
+      "kernels": [
+        {
+          "name": "barrier_kernel",
+          "start_ns": 16448,
+          "duration_ns": 4832,
+          "stream": 183
+        },
+        {
+          "name": "reduce_ep4",
+          "start_ns": 21440,
+          "duration_ns": 28289,
+          "stream": 183
+        },
+        {
+          "name": "barrier_kernel",
+          "start_ns": 49889,
+          "duration_ns": 16576,
+          "stream": 183
+        }
+      ],
+      "compute_overlap_ns": 0
+    },
+    "equal-mc": {
+      "nodes": 29,
+      "scope_ns": 462709,
+      "copies": [9240576],
+      "kernels": [
+        {
+          "name": "nvjet_sm103_tst_128x128_64x8_2_1...",
+          "start_ns": 30046,
+          "duration_ns": 10561,
+          "stream": 205
+        },
+        {
+          "name": "unrolled_elementwise_kernel",
+          "start_ns": 40735,
+          "duration_ns": 6176,
+          "stream": 205
+        },
+        {
+          "name": "softmax_warp_forward",
+          "start_ns": 47071,
+          "duration_ns": 4256,
+          "stream": 205
+        },
+        {
+          "name": "select_ep8",
+          "start_ns": 51487,
+          "duration_ns": 8576,
+          "stream": 205
+        },
+        {
+          "name": "reduce_kernel",
+          "start_ns": 60255,
+          "duration_ns": 2080,
+          "stream": 205
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 62495,
+          "duration_ns": 1824,
+          "stream": 205
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 64479,
+          "duration_ns": 1088,
+          "stream": 205
+        },
+        {
+          "name": "histogram",
+          "start_ns": 65727,
+          "duration_ns": 1600,
+          "stream": 205
+        },
+        {
+          "name": "DeviceScanInitKernel",
+          "start_ns": 67487,
+          "duration_ns": 672,
+          "stream": 205
+        },
+        {
+          "name": "DeviceScanKernel",
+          "start_ns": 68319,
+          "duration_ns": 2464,
+          "stream": 205
+        },
+        {
+          "name": "place",
+          "start_ns": 70943,
+          "duration_ns": 1664,
+          "stream": 205
+        },
+        {
+          "name": "dispatch",
+          "start_ns": 72767,
+          "duration_ns": 19008,
+          "stream": 205
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 91935,
+          "duration_ns": 1504,
+          "stream": 205
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 93631,
+          "duration_ns": 80001,
+          "stream": 205
+        },
+        {
+          "name": "activate",
+          "start_ns": 173792,
+          "duration_ns": 31521,
+          "stream": 205
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 205473,
+          "duration_ns": 1504,
+          "stream": 205
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 207137,
+          "duration_ns": 52769,
+          "stream": 205
+        },
+        {
+          "name": "nvjet_sm103_tst_64x128_64x13_2_2...",
+          "start_ns": 259618,
+          "duration_ns": 6816,
+          "stream": 205
+        },
+        {
+          "name": "nvjet_sm103_tst_64x128_64x13_2_2...",
+          "start_ns": 265602,
+          "duration_ns": 5728,
+          "stream": 205
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 271490,
+          "duration_ns": 2176,
+          "stream": 205
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 273794,
+          "duration_ns": 1504,
+          "stream": 205
+        },
+        {
+          "name": "nvjet_sm103_tst_128x256_64x6_2_3...",
+          "start_ns": 275170,
+          "duration_ns": 6816,
+          "stream": 205
+        },
+        {
+          "name": "nvjet_sm103_tst_16x64_64x16_2x_4...",
+          "start_ns": 279522,
+          "duration_ns": 14240,
+          "stream": 205
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 293922,
+          "duration_ns": 1632,
+          "stream": 205
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 295682,
+          "duration_ns": 9760,
+          "stream": 205
+        },
+        {
+          "name": "combine",
+          "start_ns": 308226,
+          "duration_ns": 28321,
+          "stream": 205
+        },
+        {
+          "name": "barrier_kernel",
+          "start_ns": 336675,
+          "duration_ns": 5056,
+          "stream": 205
+        },
+        {
+          "name": "reduce_tp4",
+          "start_ns": 341891,
+          "duration_ns": 96449,
+          "stream": 205
+        },
+        {
+          "name": "barrier_kernel",
+          "start_ns": 438500,
+          "duration_ns": 19712,
+          "stream": 205
+        }
+      ],
+      "compute_overlap_ns": 3712
+    },
+    "equal_async-mc": {
+      "nodes": 29,
+      "scope_ns": 450240,
+      "copies": [9240576],
+      "kernels": [
+        {
+          "name": "nvjet_sm103_tst_64x128_64x13_2_2...",
+          "start_ns": 17002,
+          "duration_ns": 6304,
+          "stream": 211
+        },
+        {
+          "name": "nvjet_sm103_tst_64x128_64x13_2_2...",
+          "start_ns": 21994,
+          "duration_ns": 6272,
+          "stream": 211
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 28426,
+          "duration_ns": 2624,
+          "stream": 211
+        },
+        {
+          "name": "nvjet_sm103_tst_128x128_64x8_2_1...",
+          "start_ns": 30026,
+          "duration_ns": 10624,
+          "stream": 212
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 31338,
+          "duration_ns": 9440,
+          "stream": 211
+        },
+        {
+          "name": "nvjet_sm103_tst_128x256_64x6_2_3...",
+          "start_ns": 40554,
+          "duration_ns": 6912,
+          "stream": 211
+        },
+        {
+          "name": "unrolled_elementwise_kernel",
+          "start_ns": 40938,
+          "duration_ns": 13760,
+          "stream": 212
+        },
+        {
+          "name": "nvjet_sm103_tst_16x64_64x16_2x_4...",
+          "start_ns": 53482,
+          "duration_ns": 12608,
+          "stream": 211
+        },
+        {
+          "name": "softmax_warp_forward",
+          "start_ns": 55050,
+          "duration_ns": 13760,
+          "stream": 212
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 66442,
+          "duration_ns": 1824,
+          "stream": 211
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 68586,
+          "duration_ns": 9857,
+          "stream": 211
+        },
+        {
+          "name": "select_ep8",
+          "start_ns": 75754,
+          "duration_ns": 9633,
+          "stream": 212
+        },
+        {
+          "name": "reduce_kernel",
+          "start_ns": 85547,
+          "duration_ns": 3552,
+          "stream": 212
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 89259,
+          "duration_ns": 2176,
+          "stream": 212
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 91595,
+          "duration_ns": 1376,
+          "stream": 212
+        },
+        {
+          "name": "histogram",
+          "start_ns": 93131,
+          "duration_ns": 1728,
+          "stream": 212
+        },
+        {
+          "name": "DeviceScanInitKernel",
+          "start_ns": 95019,
+          "duration_ns": 960,
+          "stream": 212
+        },
+        {
+          "name": "DeviceScanKernel",
+          "start_ns": 96139,
+          "duration_ns": 2880,
+          "stream": 212
+        },
+        {
+          "name": "place",
+          "start_ns": 99211,
+          "duration_ns": 1856,
+          "stream": 212
+        },
+        {
+          "name": "dispatch",
+          "start_ns": 101227,
+          "duration_ns": 20896,
+          "stream": 212
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 122283,
+          "duration_ns": 1984,
+          "stream": 212
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 124427,
+          "duration_ns": 81217,
+          "stream": 212
+        },
+        {
+          "name": "activate",
+          "start_ns": 205804,
+          "duration_ns": 31073,
+          "stream": 212
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 237037,
+          "duration_ns": 1952,
+          "stream": 212
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 239149,
+          "duration_ns": 52480,
+          "stream": 212
+        },
+        {
+          "name": "combine",
+          "start_ns": 294765,
+          "duration_ns": 25729,
+          "stream": 211
+        },
+        {
+          "name": "barrier_kernel",
+          "start_ns": 320686,
+          "duration_ns": 5056,
+          "stream": 211
+        },
+        {
+          "name": "reduce_tp4",
+          "start_ns": 325902,
+          "duration_ns": 96129,
+          "stream": 211
+        },
+        {
+          "name": "barrier_kernel",
+          "start_ns": 422191,
+          "duration_ns": 22849,
+          "stream": 211
+        }
+      ],
+      "compute_overlap_ns": 35297
+    },
+    "biased-mc": {
+      "nodes": 29,
+      "scope_ns": 451405,
+      "copies": [4620288],
+      "kernels": [
+        {
+          "name": "nvjet_sm103_tst_128x128_64x8_2_1...",
+          "start_ns": 25824,
+          "duration_ns": 10528,
+          "stream": 218
+        },
+        {
+          "name": "unrolled_elementwise_kernel",
+          "start_ns": 36480,
+          "duration_ns": 6176,
+          "stream": 218
+        },
+        {
+          "name": "softmax_warp_forward",
+          "start_ns": 42816,
+          "duration_ns": 4096,
+          "stream": 218
+        },
+        {
+          "name": "select_ep8",
+          "start_ns": 47072,
+          "duration_ns": 8608,
+          "stream": 218
+        },
+        {
+          "name": "reduce_kernel",
+          "start_ns": 55840,
+          "duration_ns": 2176,
+          "stream": 218
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 58176,
+          "duration_ns": 1824,
+          "stream": 218
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 60192,
+          "duration_ns": 1088,
+          "stream": 218
+        },
+        {
+          "name": "histogram",
+          "start_ns": 61440,
+          "duration_ns": 1504,
+          "stream": 218
+        },
+        {
+          "name": "DeviceScanInitKernel",
+          "start_ns": 63104,
+          "duration_ns": 705,
+          "stream": 218
+        },
+        {
+          "name": "DeviceScanKernel",
+          "start_ns": 63969,
+          "duration_ns": 2784,
+          "stream": 218
+        },
+        {
+          "name": "place",
+          "start_ns": 66913,
+          "duration_ns": 1600,
+          "stream": 218
+        },
+        {
+          "name": "dispatch",
+          "start_ns": 68673,
+          "duration_ns": 18816,
+          "stream": 218
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 87649,
+          "duration_ns": 1664,
+          "stream": 218
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 89505,
+          "duration_ns": 79137,
+          "stream": 218
+        },
+        {
+          "name": "activate",
+          "start_ns": 168802,
+          "duration_ns": 31776,
+          "stream": 218
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 200738,
+          "duration_ns": 1696,
+          "stream": 218
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 202594,
+          "duration_ns": 52929,
+          "stream": 218
+        },
+        {
+          "name": "nvjet_sm103_tst_64x64_64x16_2x_5...",
+          "start_ns": 255267,
+          "duration_ns": 5888,
+          "stream": 218
+        },
+        {
+          "name": "nvjet_sm103_tst_64x64_64x16_2x_5...",
+          "start_ns": 260099,
+          "duration_ns": 5632,
+          "stream": 218
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 265891,
+          "duration_ns": 1728,
+          "stream": 218
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 267779,
+          "duration_ns": 1280,
+          "stream": 218
+        },
+        {
+          "name": "nvjet_sm103_tst_128x128_64x8_2_1...",
+          "start_ns": 268899,
+          "duration_ns": 5120,
+          "stream": 218
+        },
+        {
+          "name": "nvjet_sm103_tst_8x64_64x16_2x1_6...",
+          "start_ns": 271907,
+          "duration_ns": 13281,
+          "stream": 218
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 285348,
+          "duration_ns": 1728,
+          "stream": 218
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 287236,
+          "duration_ns": 5952,
+          "stream": 218
+        },
+        {
+          "name": "combine",
+          "start_ns": 295204,
+          "duration_ns": 27072,
+          "stream": 218
+        },
+        {
+          "name": "barrier_kernel",
+          "start_ns": 322436,
+          "duration_ns": 5088,
+          "stream": 218
+        },
+        {
+          "name": "reduce_tp4",
+          "start_ns": 327684,
+          "duration_ns": 95329,
+          "stream": 218
+        },
+        {
+          "name": "barrier_kernel",
+          "start_ns": 423173,
+          "duration_ns": 23393,
+          "stream": 218
+        }
+      ],
+      "compute_overlap_ns": 3584
+    },
+    "biased_async-mc": {
+      "nodes": 29,
+      "scope_ns": 568358,
+      "copies": [4620288],
+      "kernels": [
+        {
+          "name": "nvjet_sm103_tst_64x64_64x16_2x_5...",
+          "start_ns": 17032,
+          "duration_ns": 5600,
+          "stream": 224
+        },
+        {
+          "name": "nvjet_sm103_tst_64x64_64x16_2x_5...",
+          "start_ns": 21320,
+          "duration_ns": 5728,
+          "stream": 224
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 27208,
+          "duration_ns": 2112,
+          "stream": 224
+        },
+        {
+          "name": "nvjet_sm103_tst_128x128_64x8_2_1...",
+          "start_ns": 29000,
+          "duration_ns": 10624,
+          "stream": 225
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 29608,
+          "duration_ns": 8256,
+          "stream": 224
+        },
+        {
+          "name": "nvjet_sm103_tst_128x128_64x8_2_1...",
+          "start_ns": 37800,
+          "duration_ns": 4928,
+          "stream": 224
+        },
+        {
+          "name": "unrolled_elementwise_kernel",
+          "start_ns": 40040,
+          "duration_ns": 7969,
+          "stream": 225
+        },
+        {
+          "name": "nvjet_sm103_tst_8x64_64x16_2x1_6...",
+          "start_ns": 46537,
+          "duration_ns": 12160,
+          "stream": 224
+        },
+        {
+          "name": "softmax_warp_forward",
+          "start_ns": 48329,
+          "duration_ns": 13248,
+          "stream": 225
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 59081,
+          "duration_ns": 1984,
+          "stream": 224
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 61385,
+          "duration_ns": 6144,
+          "stream": 224
+        },
+        {
+          "name": "select_ep8",
+          "start_ns": 64745,
+          "duration_ns": 9472,
+          "stream": 225
+        },
+        {
+          "name": "reduce_kernel",
+          "start_ns": 74505,
+          "duration_ns": 3232,
+          "stream": 225
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 77865,
+          "duration_ns": 2144,
+          "stream": 225
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 80201,
+          "duration_ns": 1408,
+          "stream": 225
+        },
+        {
+          "name": "histogram",
+          "start_ns": 81769,
+          "duration_ns": 1792,
+          "stream": 225
+        },
+        {
+          "name": "DeviceScanInitKernel",
+          "start_ns": 83721,
+          "duration_ns": 960,
+          "stream": 225
+        },
+        {
+          "name": "DeviceScanKernel",
+          "start_ns": 84873,
+          "duration_ns": 2880,
+          "stream": 225
+        },
+        {
+          "name": "place",
+          "start_ns": 87913,
+          "duration_ns": 1856,
+          "stream": 225
+        },
+        {
+          "name": "dispatch",
+          "start_ns": 89961,
+          "duration_ns": 19808,
+          "stream": 225
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 109929,
+          "duration_ns": 1952,
+          "stream": 225
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 112041,
+          "duration_ns": 80130,
+          "stream": 225
+        },
+        {
+          "name": "activate",
+          "start_ns": 192331,
+          "duration_ns": 31712,
+          "stream": 225
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 224203,
+          "duration_ns": 1952,
+          "stream": 225
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 226315,
+          "duration_ns": 53441,
+          "stream": 225
+        },
+        {
+          "name": "combine",
+          "start_ns": 282380,
+          "duration_ns": 25760,
+          "stream": 224
+        },
+        {
+          "name": "barrier_kernel",
+          "start_ns": 308300,
+          "duration_ns": 136354,
+          "stream": 224
+        },
+        {
+          "name": "reduce_tp4",
+          "start_ns": 444814,
+          "duration_ns": 94529,
+          "stream": 224
+        },
+        {
+          "name": "barrier_kernel",
+          "start_ns": 539503,
+          "duration_ns": 24001,
+          "stream": 224
+        }
+      ],
+      "compute_overlap_ns": 31136
+    },
+    "biased_fused-mc": {
+      "nodes": 28,
+      "scope_ns": 463746,
+      "copies": [4620288],
+      "kernels": [
+        {
+          "name": "nvjet_sm103_tst_128x128_64x8_2_1...",
+          "start_ns": 28802,
+          "duration_ns": 10273,
+          "stream": 231
+        },
+        {
+          "name": "unrolled_elementwise_kernel",
+          "start_ns": 39235,
+          "duration_ns": 6048,
+          "stream": 231
+        },
+        {
+          "name": "softmax_warp_forward",
+          "start_ns": 45443,
+          "duration_ns": 4032,
+          "stream": 231
+        },
+        {
+          "name": "select_ep8",
+          "start_ns": 49635,
+          "duration_ns": 8544,
+          "stream": 231
+        },
+        {
+          "name": "reduce_kernel",
+          "start_ns": 58339,
+          "duration_ns": 2176,
+          "stream": 231
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 60675,
+          "duration_ns": 1792,
+          "stream": 231
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 62627,
+          "duration_ns": 1088,
+          "stream": 231
+        },
+        {
+          "name": "histogram",
+          "start_ns": 63875,
+          "duration_ns": 1536,
+          "stream": 231
+        },
+        {
+          "name": "DeviceScanInitKernel",
+          "start_ns": 65571,
+          "duration_ns": 672,
+          "stream": 231
+        },
+        {
+          "name": "DeviceScanKernel",
+          "start_ns": 66371,
+          "duration_ns": 2496,
+          "stream": 231
+        },
+        {
+          "name": "place",
+          "start_ns": 69027,
+          "duration_ns": 1664,
+          "stream": 231
+        },
+        {
+          "name": "dispatch",
+          "start_ns": 70851,
+          "duration_ns": 19264,
+          "stream": 231
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 90275,
+          "duration_ns": 1504,
+          "stream": 231
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 91939,
+          "duration_ns": 80097,
+          "stream": 231
+        },
+        {
+          "name": "activate",
+          "start_ns": 172196,
+          "duration_ns": 30849,
+          "stream": 231
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 203205,
+          "duration_ns": 1504,
+          "stream": 231
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 204901,
+          "duration_ns": 52129,
+          "stream": 231
+        },
+        {
+          "name": "nvjet_sm103_tst_64x128_64x13_2_2...",
+          "start_ns": 257286,
+          "duration_ns": 6432,
+          "stream": 231
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 263878,
+          "duration_ns": 3040,
+          "stream": 231
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 267078,
+          "duration_ns": 2848,
+          "stream": 231
+        },
+        {
+          "name": "nvjet_sm103_tst_128x128_64x8_2_1...",
+          "start_ns": 269734,
+          "duration_ns": 4896,
+          "stream": 231
+        },
+        {
+          "name": "nvjet_sm103_tst_8x64_64x16_2x1_6...",
+          "start_ns": 272774,
+          "duration_ns": 13632,
+          "stream": 231
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 286566,
+          "duration_ns": 1568,
+          "stream": 231
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 288294,
+          "duration_ns": 6112,
+          "stream": 231
+        },
+        {
+          "name": "combine",
+          "start_ns": 296518,
+          "duration_ns": 26848,
+          "stream": 231
+        },
+        {
+          "name": "barrier_kernel",
+          "start_ns": 323526,
+          "duration_ns": 16033,
+          "stream": 231
+        },
+        {
+          "name": "reduce_tp4",
+          "start_ns": 339719,
+          "duration_ns": 94977,
+          "stream": 231
+        },
+        {
+          "name": "barrier_kernel",
+          "start_ns": 434856,
+          "duration_ns": 24160,
+          "stream": 231
+        }
+      ],
+      "compute_overlap_ns": 2048
+    },
+    "biased_fused_async-mc": {
+      "nodes": 28,
+      "scope_ns": 432391,
+      "copies": [4620288],
+      "kernels": [
+        {
+          "name": "nvjet_sm103_tst_64x128_64x13_2_2...",
+          "start_ns": 15237,
+          "duration_ns": 6624,
+          "stream": 237
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 22021,
+          "duration_ns": 3232,
+          "stream": 237
+        },
+        {
+          "name": "nvjet_sm103_tst_128x128_64x8_2_1...",
+          "start_ns": 25189,
+          "duration_ns": 10528,
+          "stream": 238
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 25605,
+          "duration_ns": 12448,
+          "stream": 237
+        },
+        {
+          "name": "unrolled_elementwise_kernel",
+          "start_ns": 36005,
+          "duration_ns": 6400,
+          "stream": 238
+        },
+        {
+          "name": "nvjet_sm103_tst_128x128_64x8_2_1...",
+          "start_ns": 41093,
+          "duration_ns": 4960,
+          "stream": 237
+        },
+        {
+          "name": "softmax_warp_forward",
+          "start_ns": 42757,
+          "duration_ns": 6720,
+          "stream": 238
+        },
+        {
+          "name": "nvjet_sm103_tst_8x64_64x16_2x1_6...",
+          "start_ns": 45893,
+          "duration_ns": 13984,
+          "stream": 237
+        },
+        {
+          "name": "select_ep8",
+          "start_ns": 49765,
+          "duration_ns": 18112,
+          "stream": 238
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 60165,
+          "duration_ns": 2624,
+          "stream": 237
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 63077,
+          "duration_ns": 7808,
+          "stream": 237
+        },
+        {
+          "name": "reduce_kernel",
+          "start_ns": 68357,
+          "duration_ns": 3328,
+          "stream": 238
+        },
+        {
+          "name": "elementwise_kernel",
+          "start_ns": 71973,
+          "duration_ns": 2816,
+          "stream": 238
+        },
+        {
+          "name": "vectorized_elementwise_kernel",
+          "start_ns": 75077,
+          "duration_ns": 1249,
+          "stream": 238
+        },
+        {
+          "name": "histogram",
+          "start_ns": 76486,
+          "duration_ns": 1824,
+          "stream": 238
+        },
+        {
+          "name": "DeviceScanInitKernel",
+          "start_ns": 78470,
+          "duration_ns": 960,
+          "stream": 238
+        },
+        {
+          "name": "DeviceScanKernel",
+          "start_ns": 79590,
+          "duration_ns": 2784,
+          "stream": 238
+        },
+        {
+          "name": "place",
+          "start_ns": 82534,
+          "duration_ns": 1920,
+          "stream": 238
+        },
+        {
+          "name": "dispatch",
+          "start_ns": 84614,
+          "duration_ns": 19808,
+          "stream": 238
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 104582,
+          "duration_ns": 1760,
+          "stream": 238
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 106502,
+          "duration_ns": 80737,
+          "stream": 238
+        },
+        {
+          "name": "activate",
+          "start_ns": 187367,
+          "duration_ns": 31616,
+          "stream": 238
+        },
+        {
+          "name": "prepare_grouped_gemm_data",
+          "start_ns": 219143,
+          "duration_ns": 1953,
+          "stream": 238
+        },
+        {
+          "name": "device_kernel",
+          "start_ns": 221256,
+          "duration_ns": 54048,
+          "stream": 238
+        },
+        {
+          "name": "combine",
+          "start_ns": 278248,
+          "duration_ns": 25697,
+          "stream": 237
+        },
+        {
+          "name": "barrier_kernel",
+          "start_ns": 304105,
+          "duration_ns": 5088,
+          "stream": 237
+        },
+        {
+          "name": "reduce_tp4",
+          "start_ns": 309353,
+          "duration_ns": 93953,
+          "stream": 237
+        },
+        {
+          "name": "barrier_kernel",
+          "start_ns": 403466,
+          "duration_ns": 23936,
+          "stream": 237
+        }
+      ],
+      "compute_overlap_ns": 40320
+    }
+  },
+  "sources": {
+    "trace_ep.py": "4887a502062920ee8212bacd8136d7050866651f9ce20e217117122d098c7f39",
+    "profile_ep.py": "f20b374267f789641b8e18282cb34082d9b38888da0c3ce468b6d4b6472b0350",
+    "profile_ep_balance.py": "a31d6240666cd0b295280634d6838a0b0754ce29b762f68f77957183cbdc2f0b"
+  }
+}

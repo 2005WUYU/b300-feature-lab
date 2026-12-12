@@ -7,7 +7,8 @@
 |一次矩阵乘能否少发几条指令|B300的sm_103a与K=96，CuTe的SM103MmaMXF4NVF4Op，PTX的tcgen05.mma，SASS的UTCOMMA|[K尾块与原生库调优](2026-12-12-nvfp4/README.md)和[分组专家下投影](2026-12-12-moe/README.md)对照K=64与96|其它模型和其它GPU的相对收益|
 |怎样把块刻度、权重与激活送入Tensor Core|Blackwell的TMA、双CTA、UTCCP与TMEM，CUTLASS流水线和CuTe布局|[行分组与缓存](2026-12-12-nvfp4/README.md)以及[关掉TMA描述符预取的对照](2026-12-12-moe/evidence/prefetch-off/record.md)|各个开销对全部模型的独立贡献|
 |减少发射是否改善4B解码|CUDA C++向量读取、Warp归约与网格屏障，CuTe的TMEM回写|[从布局失败到单层和八卡复测](2026-12-12-decode/README.md)含BF16及原生NVFP4，四核版在单层慢于六核版|免补行的白盒投影、完整原生引擎上限|
-|专家分布不均时怎样分工|Blackwell CLC、双CTA多播、CuTe的异步取消与mbarrier|[35B真实路由、所有者和计数器](2026-12-12-moe/README.md)，固定跨步在部分分片快于CLC|跨卡专家通信、共享专家和完整35B训推|
+|专家分布不均时怎样分工|Blackwell CLC、双CTA多播、CuTe的异步取消与mbarrier|[35B真实路由、所有者和计数器](2026-12-12-moe/README.md)，固定跨步在部分分片快于CLC|CLC与跨卡专家通信合用、完整35B训推|
+|真实Top8与共享专家怎样分工|Warp同值匹配、整型归约、256位复制、CUTLASS分组乘法、NVSwitch与CUDA双流|[两套35B的EP4首层、同分核对与四卡复测](2026-12-12-ep4/README.md)，多播在64行时慢于NCCL|不同批次和层的动态调度、整模型生成|
 |分组下投影中哪些等待可以隐藏|TMA间接索引、双CTA物理簇号、Warp等待和TMEM回写|[尾块与提前读取对照](2026-12-12-moe-tail/README.md)，单CTA提前读取比双CTA主体加单CTA尾块更快|冷缓存、其它层或其它路由分布|
 |如何在训练更新后重用采样图|256位全局读取、双半字比较、Warp归约、CUDA图与IPC固定地址|[96矩阵刷新、缩批误差与七组训练对照](2026-12-12-prefill/README.md)，含录图准备与逐层误差|更长训练的摊销、其它提示长度分布|
 |跨卡归约与模型更新耗时多少|内联PTX的multimem、NVSwitch、CUDA IPC和CUDA图地址复用|[四训四采的逐步记录](2026-12-12-4b/README.md)，多播路径含缓冲复制与屏障，IPC另做逐字节核对|通信与计算重叠、单链路上限|

@@ -1,5 +1,5 @@
 """【本文件在全系统中的位置与建议Review阅读顺序】【建议Review阅读顺序第1/1步】
-背景：一次检查包含数据、代码、两个本地CUDA库和多进程数值对账。
+背景：一次检查包含数据、代码、三个本地CUDA库和多进程数值对账。
 前因：在不同提交之间复用旧日志或旧二进制，无法复现某版结果。
 过程：逐次新建独立目录，保存提交号、输入路径、每项输出和失败状态。
 后果：只读使用既有权重，默认不占用GPU，不下载文件或触发训练。
@@ -133,7 +133,7 @@ if __name__ == "__main__":
     if args.gpu:
         dense_dir = assets["dense"]
         os.environ["B300_KERNEL_DIR"] = str(folder)
-        for kernel in ("multimem", "round_fp4"):
+        for kernel in ("multimem", "round_fp4", "ep_route"):
             execute(folder, f"build-{kernel}", [
                 "nvcc", "-O3", "-std=c++17", "-gencode", "arch=compute_103a,code=sm_103a", "--shared",
                 "-Xcompiler=-fPIC", str(KERNELS / f"{kernel}.cu"), "-o", str(folder / f"{kernel}.so"),
@@ -142,6 +142,7 @@ if __name__ == "__main__":
         four = ["torchrun", "--standalone", "--nproc-per-node", "4"]
         execute(folder, "connect", [*eight, str(ENGINE / "b300_micro_rl.py")])
         execute(folder, "multimem", [*eight, str(KERNELS / "multimem.py")])
+        execute(folder, "ep4", [*four, str(SCRIPTS / "verify_ep.py")])
         execute(folder, "nvfp4", [PYTHON, str(KERNELS / "nvfp4.py")])
         execute(folder, "prefill", [PYTHON, str(ENGINE / "b300_infer.py"), "--model-dir", dense_dir])
         execute(folder, "train-head", [*four, str(ENGINE / "b300_train.py"), "--model-dir", dense_dir])

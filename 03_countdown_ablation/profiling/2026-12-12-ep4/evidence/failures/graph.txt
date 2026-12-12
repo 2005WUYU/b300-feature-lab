@@ -1,0 +1,2 @@
+19: vectorized_gather_kernel: block: [125,0,0], thread: [96,0,0] Assertion `ind >=0 && ind < ind_dim_size && "vectorized gather kernel index out of bounds"` failed.
+torch.AcceleratorError: CUDA error: device-side assert triggered

@@ -1,0 +1,43 @@
+.version 9.0
+.target sm_103a
+.visible .entry _Z10reduce_ep4P5uint4ii(
+multimem.ld_reduce.acquire.sys.global.add.acc::f32.v4.bf16x2 {%r99,%r98,%r97,%r96}, [%rd2]
+multimem.ld_reduce.acquire.sys.global.add.acc::f32.v4.bf16x2 {%r95,%r94,%r93,%r92}, [%rd8]
+multimem.ld_reduce.acquire.sys.global.add.acc::f32.v4.bf16x2 {%r91,%r90,%r89,%r88}, [%rd12]
+multimem.ld_reduce.acquire.sys.global.add.acc::f32.v4.bf16x2 {%r87,%r86,%r85,%r84}, [%rd16]
+multimem.st.release.sys.global.v4.f32 [%rd2], {%r99,%r98,%r97,%r96}
+multimem.st.release.sys.global.v4.f32 [%rd21], {%r95,%r94,%r93,%r92}
+multimem.st.release.sys.global.v4.f32 [%rd25], {%r91,%r90,%r89,%r88}
+multimem.st.release.sys.global.v4.f32 [%rd29], {%r87,%r86,%r85,%r84}
+.visible .entry _Z10select_ep8PK14ulonglong4_32aPfPli(
+ld.global.v4.u64 	{%rd7, %rd8, %rd9, %rd10}, [%rd6]
+redux.sync.max.u32 %r39, %r37, %r38
+redux.sync.min.s32 %r55, %r54, %r38
+redux.sync.max.u32 %r73, %r72, %r38
+redux.sync.min.s32 %r82, %r81, %r38
+redux.sync.max.u32 %r100, %r99, %r38
+redux.sync.min.s32 %r109, %r108, %r38
+redux.sync.max.u32 %r127, %r126, %r38
+redux.sync.min.s32 %r136, %r135, %r38
+redux.sync.max.u32 %r154, %r153, %r38
+redux.sync.min.s32 %r163, %r162, %r38
+redux.sync.max.u32 %r181, %r180, %r38
+redux.sync.min.s32 %r190, %r189, %r38
+redux.sync.max.u32 %r208, %r207, %r38
+redux.sync.min.s32 %r217, %r216, %r38
+redux.sync.max.u32 %r5, %r234, %r38
+redux.sync.min.s32 %r243, %r242, %r38
+.visible .entry _ZN2ep9histogramEPKliiPiS2_(
+match.any.sync.b32 	%r6, %r24, -1
+.visible .entry _ZN2ep5placeEPKliiPKiPiS4_S4_(
+.visible .entry _ZN2ep8dispatchEPK14ulonglong4_32aPKiS4_PS0_(
+ld.global.v4.u64 	{%rd15, %rd16, %rd17, %rd18}, [%rd14]
+st.global.v4.u64 	[%rd12], {%rd15, %rd16, %rd17, %rd18}
+.visible .entry _ZN2ep8activateEPK14ulonglong4_32aPKiPS0_(
+ld.global.v4.u64 	{%rd9, %rd10, %rd11, %rd12}, [%rd8]
+ld.global.v4.u64 	{%rd13, %rd14, %rd15, %rd16}, [%rd8+1024]
+st.global.v4.u64 	[%rd54], {%rd25, %rd34, %rd43, %rd52}
+.visible .entry _ZN2ep7combineEPK14ulonglong4_32aPKiPK13__nv_bfloat16S2_PS0_(
+ld.global.v4.u64 	{%rd14, %rd15, %rd16, %rd17}, [%rd13]
+ld.global.v4.u64 	{%rd22, %rd23, %rd24, %rd25}, [%rd21]
+st.global.v4.u64 	[%rd64], {%rd34, %rd43, %rd52, %rd61}
