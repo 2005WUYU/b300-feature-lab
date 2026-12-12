@@ -1,0 +1,15 @@
+.lab/runs/mlp-k96-8v_1nb75
+('plain', False, False) 0 0.0
+kernels 21.0 median 58.54199826717377
+('split', False, False) 0 0.0
+kernels 10.0 median 25.482000783085823
+('grid', False, False) 0 0.0
+kernels 8.0 median 26.496000587940216
+('split', True, False) 0 0.0
+kernels 8.0 median 19.328000023961067
+('split', True, True) 0 0.0
+kernels 6.0 median 17.152000218629837
+('split', False, True) 0 0.0
+kernels 7.0 median 22.269999608397484
+('grid', True, True) 0 0.0
+kernels 4.0 median 17.791999503970146

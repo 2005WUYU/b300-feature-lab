@@ -150,6 +150,7 @@ def summarize(folder: Path, rows: list[dict], args: argparse.Namespace, size: in
                 utc=datetime.now(timezone.utc).isoformat(), seed=args.seed, model=DENSE, steps=len(train),
                 updates=train[-1]["optimizer_step"], shard_bytes=size, peak_bytes=peaks, learning_rate=args.lr,
                 multimem=args.multimem, mlp_step=args.mlp_step, fused_pack=args.fused_pack,
+                decode_pack=args.decode_pack, join_gate_up=args.join_gate_up, inline_gain=args.inline_gain,
                 mean_after_first=means, evaluation=results, max_drift=max(r["drift_max"] for r in train))
     files = ("b300_tp.py", "b300_infer.py", "b300_micro_rl.py", "b300_mlp.py", "b300_rollout.py", "b300_train.py")
     refs = [ROOT / "02_whitebox_engine" / name for name in files] + [Path(__file__)]
@@ -160,6 +161,7 @@ def summarize(folder: Path, rows: list[dict], args: argparse.Namespace, size: in
     notes = ["# 4B常驻采样与训练", "", f"{info['utc']}，{info['commit']}，工作区有修改={info['dirty']}。",
              f"{info['gpu']}，CUDA{info['cuda']}，PyTorch{info['torch']}，种子{args.seed}。",
              f"采样MLP步长{args.mlp_step}，0代表BF16。融合打包={args.fused_pack}，解码多播={args.multimem}，训练使用BF16。",
+             f"单词解码打包={args.decode_pack}，合并gate与up={args.join_gate_up}，投影内缩放={args.inline_gain}。",
              f"每批{BATCH}条，每条生成{STEPS}个词。{len(train)}批，实际更新{info['updates']}次。",
              f"每对卡传输{size}字节，另以NCCL逐字节验证。训练前后贪心评估各{args.evaluate}题。",
              "首批、按长度预热及编译不计入以下均值。生成包含预填充、31次解码和广播。",
@@ -178,6 +180,9 @@ if __name__ == "__main__":
     parser.add_argument("--multimem", action="store_true", help="仅在单步解码残差上使用NVSwitch多播归约")
     parser.add_argument("--mlp-step", type=int, choices=(0, 64, 96), default=0, help="0为BF16，64和96仅替换采样MLP")
     parser.add_argument("--fused-pack", action="store_true", help="仅对NVFP4前向使用256位读取融合打包")
+    parser.add_argument("--decode-pack", choices=("plain", "split", "grid"), default="plain", help="64行解码打包，分别为原路径、双核和协作单核")
+    parser.add_argument("--join-gate-up", action="store_true", help="解码合并gate和up投影，分块写回")
+    parser.add_argument("--inline-gain", action="store_true", help="解码在投影写回时合并全局增益")
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--lr", type=float, default=LEARNING_RATE)
     parser.add_argument("--model-dir", type=Path, default=LAB / "models" / Path(DENSE).name)
@@ -186,7 +191,8 @@ if __name__ == "__main__":
     if not __debug__ or os.environ.get("TMPDIR") != str(LAB / "tmp"):
         raise RuntimeError("请通过run_local.sh启动且启用断言")
     assert 0 < args.steps <= TRAIN // QUESTIONS and 0 <= args.evaluate <= TEST, "训练或评估范围超出数据切分"
-    assert not args.fused_pack or args.mlp_step, "融合打包需要开启采样侧NVFP4投影"
+    custom = args.fused_pack or args.decode_pack != "plain" or args.join_gate_up or args.inline_gain
+    assert not custom or args.mlp_step, "解码优化和融合打包需要开启采样侧NVFP4投影"
     check_storage(LAB / "runs", 1 << 30)
     rank = int(os.environ["LOCAL_RANK"])
     assert int(os.environ["WORLD_SIZE"]) == WORLD and rank == int(os.environ["RANK"]), "4+4需要单机8进程"
@@ -211,7 +217,9 @@ if __name__ == "__main__":
             tokenizer = AutoTokenizer.from_pretrained(args.model_dir, local_files_only=True, trust_remote_code=False)
             jobs = iter(batches(args, tokenizer))
             records, version = [], 0
-        plan = create(args.mlp_step, args.fused_pack) if not training and args.mlp_step else None
+        plan = None
+        if not training and args.mlp_step:
+            plan = create(args.mlp_step, args.fused_pack, args.decode_pack, args.join_gate_up, args.inline_gain)
         if plan is not None:
             print(f"rank={rank} {plan.directory}", flush=True)
         switch = switch_buffer(group) if not training and args.multimem else None

@@ -16,7 +16,7 @@ import torch.nn.functional as F
 
 from ablation import DENSE, TP
 from b300_infer import VOCAB, Weights, dense_hidden, load_text
-from b300_mlp import create, pack, pack_1d16, product
+from b300_mlp import create, mlp, pack, pack_1d16, pack_decode, product, repack
 from b300_rollout import draw
 from b300_tp import partition
 from nvfp4 import PACK_TYPE, SF_TYPE
@@ -63,6 +63,61 @@ def check_products(weights: Weights) -> dict:
     return errors
 
 
+@torch.no_grad()
+def check_decode(weights: Weights) -> dict:
+    """背景：每卡64行的两次打包共享同一个半行归约实现，只有后一次执行门控。
+    前因：峰值遗漏尾列、补行未清零或训练后联合权重失效，都可能躲过一次随机输出比较。
+    过程：检查零值、正常值和末列峰值的全量字节，捕获两种调度，再替换第0层up并重放。
+    后果：两种调度都必须逐位复现独立原路径，新旧输出必须不同，原始模型参数保持不变。
+    """
+    plan = create(96, True, "split", True, True)
+    baseline = create(96, True)
+    cases = 0
+    for k in (2560, 2304):
+        for mode in ("zero", "normal", "tail"):
+            x = torch.randn((64, k), device="cuda", dtype=torch.bfloat16)  # [M,K | 64,2560 | bf16 | 行主序]
+            up = torch.randn_like(x) if k == 2304 else None
+            if mode == "zero":
+                x.zero_()
+            if mode == "tail":
+                x[-1, -1] = 64
+                if up is not None:
+                    up[-1, -1] = -8
+            y = F.silu(x) * up if up is not None else x
+            ref = pack_1d16(F.pad(y, (0, 0, 0, 64)), plan.lib)
+            for plan.decode in ("split", "grid"):
+                out = pack_decode(x, up, plan)
+                assert all(torch.equal(a, b) for a, b in zip(ref, out, strict=True)), f"{k}列{mode}解码打包不符"
+                cases += 1
+    x = torch.randn((64, 1, 2560), device="cuda", dtype=torch.bfloat16)  # [B,T,H | 64,1,2560 | bf16 | 单词]
+    repack(plan, weights)
+    repack(baseline, weights)
+    name = "layers.0.mlp.up_proj.weight"
+    changed = dict(weights)
+    changed[name] = weights[name].roll(16, dims=1) * 2
+    before = mlp(x, "layers.0.", baseline)
+    graphs = {}
+    for plan.decode in ("split", "grid"):
+        mlp(x, "layers.0.", plan)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, stream=torch.cuda.current_stream()):
+            result = mlp(x, "layers.0.", plan)
+        graphs[plan.decode] = graph, result
+    for current in (weights, changed):
+        if current is changed:
+            repack(plan, current)
+            repack(baseline, current)
+        ref = mlp(x, "layers.0.", baseline)
+        if current is changed:
+            assert not torch.equal(ref, before), "更换up分片后参考输出应变化"
+        bits = ref.view(torch.int16)  # [B,T,H | 64,1,2560 | int16 | BF16原位比特]
+        for mode, (graph, result) in graphs.items():
+            graph.replay()
+            got = result.view(torch.int16)  # [B,T,H | 64,1,2560 | int16 | BF16原位比特]
+            assert torch.equal(got, bits), f"{mode}联合投影重放与独立参考不符"
+    return dict(pack_cases=cases, replays=2 * len(graphs))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="4B四卡主干、缓存和本地MLP数值复核")
     parser.add_argument("--model-dir", type=Path, default=LAB / "models" / Path(DENSE).name)
@@ -71,6 +126,7 @@ if __name__ == "__main__":
     assert int(os.environ["WORLD_SIZE"]) == TP and rank == int(os.environ["RANK"]), "要求单机4卡"
     device = torch.device("cuda", rank)
     torch.cuda.set_device(device)
+    torch.cuda.set_stream(torch.cuda.Stream())
     torch.manual_seed(2026)
     dist.init_process_group("nccl", device_id=device)
     try:
@@ -102,6 +158,6 @@ if __name__ == "__main__":
         assert len(grads) == 426 and all(g is not None for g in grads), "主干或共享词表漏梯度"
         assert torch.stack([g.norm() for g in grads]).isfinite().all().item(), "梯度出现非有限值"
         result = check_products(local)
-        print(json.dumps(dict(rank=rank, hidden_relative=errors, mlp_relative=result, grads=len(grads))))
+        print(json.dumps(dict(rank=rank, hidden_relative=errors, mlp_relative=result, grads=len(grads), decode=check_decode(local))))
     finally:
         dist.destroy_process_group()

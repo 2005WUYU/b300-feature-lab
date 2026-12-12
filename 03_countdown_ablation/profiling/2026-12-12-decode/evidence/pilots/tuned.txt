@@ -1,0 +1,17 @@
+.lab/runs/profile-decode-pf7lu8el
+Traceback (most recent call last):
+  File "03_countdown_ablation/profile_decode.py", line 256, in <module>
+    graphs, results, counts, errors = capture(x, weights, plan)
+                                      ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "03_countdown_ablation/profile_decode.py", line 118, in capture
+    layer(label, x, w, plan)
+  File "03_countdown_ablation/profile_decode.py", line 100, in layer
+    gate = scaled(a, plan.tensors[PREFIX + "mlp.gate_proj.weight"])
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "03_countdown_ablation/profile_decode.py", line 82, in scaled
+    return F.scaled_mm(x, w.T, [sx, gx], recipe, [sw, gw], recipe, layout, layout, output_dtype=torch.bfloat16)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "torch/nn/functional.py", line 7207, in scaled_mm
+    out = torch._scaled_mm_v2(
+          ^^^^^^^^^^^^^^^^^^^^
+RuntimeError: CUDA error: CUBLAS_STATUS_NOT_INITIALIZED when calling `cublasLtMatmulAlgoGetHeuristic( ltHandle, computeDesc.descriptor(), Adesc.descriptor(), Bdesc.descriptor(), Cdesc.descriptor(), Ddesc.descriptor(), preference.descriptor(), 1, &heuristicResult, &returnedResult)`

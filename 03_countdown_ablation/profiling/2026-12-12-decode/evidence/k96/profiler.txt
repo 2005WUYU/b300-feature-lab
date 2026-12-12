@@ -1,0 +1,46 @@
+==WARNING== Note: Running with uncontrolled GPU caches. Profiling results may be inconsistent.
+==WARNING== Note: Running with unmodified GPU clocks. If not controlled otherwise, profiling results may be inconsistent.
+==PROF== Connected to process PID (python3.12)
+==PROF== Profiling "encode" - 0: 0%....50%....100% - 13 passes
+==PROF== Profiling "encode" - 1: 0%....50%....100% - 13 passes
+==PROF== Profiling "vectorized_elementwise_kernel" - 2: 0%....50%....100% - 13 passes
+==PROF== Profiling "nvjet_sm103_ootst_128x128_256..." - 3: 0%....50%....100% - 13 passes
+==PROF== Profiling "unrolled_elementwise_kernel" - 4: 0%....50%....100% - 13 passes
+==PROF== Profiling "nvjet_sm103_ootst_128x128_256..." - 5: 0%....50%....100% - 13 passes
+==PROF== Profiling "encode" - 6: 0%....50%....100% - 13 passes
+==PROF== Profiling "encode" - 7: 0%....50%....100% - 13 passes
+==PROF== Profiling "vectorized_elementwise_kernel" - 8: 0%....50%....100% - 13 passes
+==PROF== Profiling "nvjet_sm103_ootst_128x128_256..." - 9: 0%....50%....100% - 13 passes
+==PROF== Profiling "vectorized_elementwise_kernel" - 10: 0%....50%....100% - 13 passes
+==PROF== Profiling "vectorized_elementwise_kernel" - 11: 0%....50%....100% - 13 passes
+==PROF== Profiling "reduce_kernel" - 12: 0%....50%....100% - 13 passes
+==PROF== Profiling "unrolled_elementwise_kernel" - 13: 0%....50%....100% - 13 passes
+==PROF== Profiling "vectorized_elementwise_kernel" - 14: 0%....50%....100% - 13 passes
+==PROF== Profiling "vectorized_elementwise_kernel" - 15: 0%....50%....100% - 13 passes
+==PROF== Profiling "forward_1d16" - 16: 0%....50%....100% - 13 passes
+==PROF== Profiling "vectorized_elementwise_kernel" - 17: 0%....50%....100% - 13 passes
+==PROF== Profiling "kernel_cutlass_blackwell_Tile..." - 18: 0%....50%....100% - 13 passes
+==PROF== Profiling "unrolled_elementwise_kernel" - 19: 0%....50%....100% - 13 passes
+==PROF== Profiling "kernel_cutlass_blackwell_Tile..." - 20: 0%....50%....100% - 13 passes
+==PROF== Profiling "vectorized_elementwise_kernel" - 21: 0%....50%....100% - 13 passes
+==PROF== Profiling "vectorized_elementwise_kernel" - 22: 0%....50%....100% - 13 passes
+==PROF== Profiling "vectorized_elementwise_kernel" - 23: 0%....50%....100% - 13 passes
+==PROF== Profiling "reduce_kernel" - 24: 0%....50%....100% - 13 passes
+==PROF== Profiling "unrolled_elementwise_kernel" - 25: 0%....50%....100% - 13 passes
+==PROF== Profiling "vectorized_elementwise_kernel" - 26: 0%....50%....100% - 13 passes
+==PROF== Profiling "vectorized_elementwise_kernel" - 27: 0%....50%....100% - 13 passes
+==PROF== Profiling "forward_1d16" - 28: 0%....50%....100% - 13 passes
+==PROF== Profiling "vectorized_elementwise_kernel" - 29: 0%....50%....100% - 13 passes
+==PROF== Profiling "kernel_cutlass_blackwell_Tile..." - 30: 0%....50%....100% - 13 passes
+==PROF== Profiling "encode" - 31: 0%....50%....100% - 13 passes
+==PROF== Profiling "encode" - 32: 0%....50%....100% - 13 passes
+==PROF== Profiling "kernel_cutlass_blackwell_Tile..." - 33: 0%....50%....100% - 13 passes
+==PROF== Profiling "encode" - 34: 0%....50%....100% - 13 passes
+==PROF== Profiling "encode" - 35: 0%....50%....100% - 13 passes
+==PROF== Profiling "kernel_cutlass_blackwell_Tile..." - 36: 0%....50%....100% - 13 passes
+==PROF== Profiling "encode" - 37: 0%....50%....100% - 13 passes
+==PROF== Profiling "kernel_cutlass_blackwell_Tile..." - 38: 0%....50%....100% - 13 passes
+==PROF== Profiling "encode" - 39: 0%....50%....100% - 13 passes
+==PROF== Profiling "kernel_cutlass_blackwell_Tile..." - 40: 0%....50%....100% - 13 passes
+==PROF== Disconnected from process PID
+==PROF== Report: .lab/runs/profile-decode-101rme9r/kernels.ncu-rep

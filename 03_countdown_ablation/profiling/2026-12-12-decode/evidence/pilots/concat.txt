@@ -1,0 +1,15 @@
+.lab/runs/mlp-k96-fs9zssbu
+('plain', False, False) 0 0.0
+kernels 21.0 median 58.107998222112656
+('split', False, False) 0 0.0
+kernels 10.0 median 25.485999882221222
+('grid', False, False) 0 0.0
+kernels 8.0 median 26.496000587940216
+('split', True, False) 0 0.0
+kernels 10.0 median 24.701999500393867
+('split', True, True) 0 0.0
+kernels 8.0 median 22.398000583052635
+('split', False, True) 0 0.0
+kernels 7.0 median 22.272000089287758
+('grid', True, True) 0 0.0
+kernels 6.0 median 22.919999435544014

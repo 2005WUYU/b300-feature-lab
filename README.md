@@ -205,3 +205,7 @@ run=03_countdown_ablation/run_local.sh
 [分片与TP4归约](02_whitebox_engine/b300_tp.py)按4B的实际头数切分，训练组和采样组各4卡。[解码图](02_whitebox_engine/b300_rollout.py)保留24层卷积与递推状态、8层KV缓存。[采样侧MLP](02_whitebox_engine/b300_mlp.py)可在BF16、NVFP4的K=64与K=96之间切换。每次更新用CUDA IPC原位刷新权重，另以NCCL逐字节核对。训练始终用BF16主干和FP32主权重。
 
 [4B对照记录与复跑命令](03_countdown_ablation/profiling/2026-12-12-4b/README.md)覆盖CUDA C++的256位读取与融合打包、CUTLASS和CuTe的双CTA与K=96、PTX的NVSwitch归约。[八卡入口](03_countdown_ablation/countdown_loop.py)默认使用BF16和NCCL。只运行短回答对照，尚未验收全链路NVFP4或300步收敛。
+
+## 八、4B单词解码与完整计数器
+
+[逐项实验与复跑命令](03_countdown_ablation/profiling/2026-12-12-decode/README.md)覆盖CUDA C++半行归约与协作网格、CuTe联合投影、TMEM连续回写和核内增益。4B的14个共同更新批次中，K=96的31次解码从326.25降到273.90毫秒，整步仍比BF16慢5.1%。[证据目录](03_countdown_ablation/profiling/2026-12-12-decode/evidence/README.md)保留失败、逐核计数、两版cuBLASLt调优及原版Nsight报告的本地位置。

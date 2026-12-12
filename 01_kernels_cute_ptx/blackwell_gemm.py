@@ -116,7 +116,7 @@ def dot(mma: cute.TiledMma, acc: cute.Tensor, a: cute.Tensor, b: cute.Tensor, sa
 
 
 @cute.jit
-def store(acc: cute.Tensor, c: cute.Tensor, factor: cute.Tensor, pair: cl.Constexpr,
+def store(acc: cute.Tensor, c: cute.Tensor, factor: tuple, pair: cl.Constexpr,
           bx: cl.Int32, by: cl.Int32) -> None:
     """背景：双CTA时每个SM各写128行、256列BF16结果。
     前因：一次读出256列FP32会耗尽单线程寄存器。
@@ -124,7 +124,12 @@ def store(acc: cute.Tensor, c: cute.Tensor, factor: cute.Tensor, pair: cl.Conste
     后果：最终输出只做一次BF16舍入，不额外启动全矩阵缩放内核。
     """
     tx, _, _ = cute.arch.thread_idx()
-    block = cute.local_tile(c, (ROWS, ROWS * pair), (bx, by))  # [M,N | 128,256 | bf16 | 行主序]
+    if cl.const_expr(cute.size(factor[0]) == 2):
+        # 联合网格的前18个CTA写gate，后18个写up。将两张128×2304矩阵按行叠放。
+        stacked = cute.make_tensor(c.iterator, cute.make_layout((256, 2304), stride=(2304, 1)))  # [M,N | 256,2304 | bf16 | 上下连续]
+        block = cute.local_tile(stacked, (ROWS, ROWS), (by // 18, by % 18))  # [M,N | 128,128 | bf16 | 连续子块]
+    else:
+        block = cute.local_tile(c, (ROWS, ROWS * pair), (bx, by))  # [M,N | 128,256 | bf16 | 行主序]
     src = cute.flat_divide(acc[(None, None), 0, 0], (ROWS, 64))  # [M,N,I,J | 128,64,1,4 | fp32 | TMEM]
     dst = cute.flat_divide(block, (ROWS, 64))  # [M,N,I,J | 128,64,1,4 | bf16 | GMEM]
     atom = cute.make_copy_atom(tc.Ld32x32bOp(tc.Repetition.x64), cl.Float32)
@@ -134,7 +139,14 @@ def store(acc: cute.Tensor, c: cute.Tensor, factor: cute.Tensor, pair: cl.Conste
     out = thr.partition_D(dst)  # [V,I,J | 64,1,4 | bf16 | 线程分片]
     reg = cute.make_rmem_tensor(out[None, None, None, 0, 0].shape, cl.Float32)  # [V | 64 | fp32 | 寄存器]
     half = cute.make_rmem_tensor(reg.shape, cl.BFloat16)  # [V | 64 | bf16 | 寄存器]
-    gain = factor[0]
+    # 每个投影有2304列或18个单CTA列块。联合投影保留gate和up的独立增益。
+    scales = factor[0]
+    if cl.const_expr(cute.size(scales) == 2):
+        gain = scales[by // 18]
+    else:
+        gain = scales[0]
+    if cl.const_expr(len(factor) == 2):
+        gain = gain * factor[1][0]
     for j in cl.range_constexpr(2 * pair):
         cute.copy(copier, part[None, None, None, 0, j], reg)  # [V | 64 | fp32 | 寄存器]
         half.store((reg.load() * gain).to(cl.BFloat16))
@@ -172,7 +184,7 @@ def transfer(args: tuple, shared: tuple, ab: pl.PipelineProducer, scales: pl.Pip
 
 
 @cute.kernel
-def blackwell(mma: cute.TiledMma, args: tuple, c: cute.Tensor, factor: cute.Tensor,
+def blackwell(mma: cute.TiledMma, args: tuple, c: cute.Tensor, factor: tuple,
               blocks: cl.Constexpr, step: cl.Constexpr, pair: cl.Constexpr, group_m: cl.Constexpr) -> None:
     """背景：256×256双CTA每个SM每阶段持有32KiB的A加B。
     前因：K=512仅需2个阶段，K=9216需要反复复用共享内存。
@@ -244,7 +256,7 @@ def blackwell(mma: cute.TiledMma, args: tuple, c: cute.Tensor, factor: cute.Tens
 
 
 @cute.jit
-def gemm(a: cute.Tensor, b: cute.Tensor, sx: cute.Tensor, sw: cute.Tensor, c: cute.Tensor, gain: cute.Tensor,
+def gemm(a: cute.Tensor, b: cute.Tensor, sx: cute.Tensor, sw: cute.Tensor, c: cute.Tensor, gain: cute.Tensor | tuple,
          stream: cuda.CUstream, step: cl.Constexpr, early: cl.Constexpr, pair: cl.Constexpr,
          group_m: cl.Constexpr = 0) -> None:
     """背景：4B投影有2560个输入特征，35B专家输出投影有512个。
@@ -258,9 +270,16 @@ def gemm(a: cute.Tensor, b: cute.Tensor, sx: cute.Tensor, sw: cute.Tensor, c: cu
     assert step in (64, 96) and pair in (1, 2), "仅允许64或96深度及1或2个CTA"
     assert a.shape[1] == b.shape[1] and k > 0 and k % BLOCK_K == 0, "K必须一致且为256的倍数"
     assert a.element_type == b.element_type == cl.Uint8, "每字节必须是按K维打包的2个FP4元素"
-    assert c.element_type == cl.BFloat16 and gain.element_type == cl.Float32, "输出BF16，全局缩放FP32"
+    # 旧接口接收已合并的增益。解码可分别传入权重与激活增益，在回写时相乘。
+    factors = gain if cl.const_expr(isinstance(gain, tuple)) else (gain,)
+    assert c.element_type == cl.BFloat16 and factors[0].element_type == cl.Float32, "输出BF16，全局缩放FP32"
+    assert len(factors) in (1, 2), "仅允许预乘增益或独立的权重与激活增益"
+    if cl.const_expr(len(factors) == 2):
+        assert factors[1].element_type == cl.Float32 and cute.size(factors[1]) == 1, "激活需要一个FP32增益"
+    if cl.const_expr(cute.size(factors[0]) == 2):
+        assert pair == 1 and c.shape == (128, 4608) and k == 2560, "双增益仅用于解码联合投影"
     assert a.stride == b.stride == (k // 2, 1) and c.stride == (b.shape[0], 1), "矩阵必须为连续行主序"
-    assert sx.element_type == sw.element_type == cl.Uint8 and cute.size(gain) == 1, "缩放表按字节传入，全局缩放只有1个"
+    assert sx.element_type == sw.element_type == cl.Uint8 and cute.size(factors[0]) in (1, 2), "缩放表按字节传入，每个权重独立缩放"
     assert sx.shape == (a.shape[0] * k // SCALE,) and sw.shape == (b.shape[0] * k // SCALE,), "缩放表须按原始K交错"
     assert sx.stride == sw.stride == (1,), "连续缩放表不允许跳过字节"
     assert c.shape == (a.shape[0], b.shape[0]), "输出行列数必须与A和B相符"
@@ -289,5 +308,5 @@ def gemm(a: cute.Tensor, b: cute.Tensor, sx: cute.Tensor, sw: cute.Tensor, c: cu
     span = group_m * pair if group_m > 0 else c.shape[0] // ROWS
     assert c.shape[0] % (ROWS * span) == 0, "每个z分组必须包含相同数量的完整CTA簇"
     grid = (span, c.shape[1] // size, c.shape[0] // (ROWS * span))
-    blackwell(mma, args, c, gain, blocks, step, pair, group_m).launch(
+    blackwell(mma, args, c, factors, blocks, step, pair, group_m).launch(
         grid=grid, block=(THREADS, 1, 1), cluster=(pair, 1, 1), stream=stream)

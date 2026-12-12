@@ -27,13 +27,17 @@ class Plan:
     """每卡持有96个权重分片与按M、N、K和CTA数复用的已审计内核。"""
     step: int
     fused: bool
+    decode: str
+    join: bool
+    inline: bool
+    joint: dict[str, Packed]
     directory: Path
     lib: ct.CDLL
     tensors: dict[str, Packed]
     functions: dict[tuple, object]
 
 
-def create(step: int, fused: bool = False) -> Plan:
+def create(step: int, fused: bool = False, decode: str = "plain", join: bool = False, inline: bool = False) -> Plan:
     """背景：两条路径使用同一份1D16确定性量化库。
     前因：在CUDA图捕获内加载动态库或发起编译会破坏重放。
     过程：先绑定转换函数，创建本卡独立反汇编目录。
@@ -45,8 +49,12 @@ def create(step: int, fused: bool = False) -> Plan:
     lib.launch_pack.restype = ct.c_int
     lib.launch_forward_1d16.argtypes = [ct.c_void_p] * 4 + [ct.c_int, ct.c_int, ct.c_void_p]
     lib.launch_forward_1d16.restype = ct.c_int
+    assert decode in ("plain", "split", "grid"), "未知的解码打包模式"
+    if decode != "plain":
+        lib.launch_decode64.argtypes = [ct.c_void_p] * 7 + [ct.c_int, ct.c_void_p]
+        lib.launch_decode64.restype = ct.c_int
     directory = Path(tempfile.mkdtemp(dir=LAB / "runs", prefix=f"mlp-k{step}-"))
-    return Plan(step, fused, directory, lib, {}, {})
+    return Plan(step, fused, decode, join, inline, {}, directory, lib, {}, {})
 
 
 def pack_1d16(x: torch.Tensor, lib: ct.CDLL) -> Packed:
@@ -83,6 +91,52 @@ def pack(x: torch.Tensor, role: str, plan: Plan) -> Packed:
     return raw, table.view(torch.uint8), gain  # [S | 20480 | uint8 | 原位字节]
 
 
+def pack_decode(x: torch.Tensor, up: torch.Tensor | None, plan: Plan) -> Packed:
+    """背景：64条轨迹先消费2560列输入，再消费2304列的门控乘积。
+    前因：全张量共享一个增益，不能让各CTA独立选择。物理输出仍需128行。
+    过程：128个CTA各计算半行，合并峰值后写入真实行与补零行，交错缩放表同时更新。
+    后果：分步版以同流内核边界同步，协作版以网格屏障同步。两者共用舍入指令。
+    """
+    assert plan.decode in ("split", "grid") and not torch.is_grad_enabled(), "仅用于解码前向"
+    k = 2560 if up is None else 2304
+    assert x.shape == (64, k) and x.is_cuda and x.device.index == torch.cuda.current_device(), "仅处理本卡64行"
+    assert x.dtype == torch.bfloat16 and x.is_contiguous(), "输入须为连续BF16"
+    if up is not None:
+        assert up.shape == x.shape and up.device == x.device and up.dtype == x.dtype and up.is_contiguous(), "门控两路不匹配"
+    grid = plan.decode == "grid"
+    temp = torch.empty_like(x) if up is not None and not grid else None
+    peaks = x.new_empty(128, dtype=torch.int32)  # [P | 128 | uint32位模式 | 每半行1个局部峰值]
+    raw = x.new_empty((128, k // 2), dtype=torch.uint8)  # [M,K/2 | 128,1280 | uint8 | 低位偶数列]
+    table = raw.new_empty(128 * (k // BLOCK))  # [S | 20480 | uint8 | 128×4交错]
+    gain = x.new_empty((), dtype=torch.float32)
+    status = plan.lib.launch_decode64(x.data_ptr(), up.data_ptr() if up is not None else None,
+                                     temp.data_ptr() if temp is not None else None, peaks.data_ptr(),
+                                     raw.data_ptr(), table.data_ptr(), gain.data_ptr(), grid,
+                                     torch.cuda.current_stream().cuda_stream)
+    if status:
+        raise RuntimeError(f"{plan.decode}解码打包失败，CUDA错误码{status}")
+    return raw, table, gain
+
+
+def join_weights(plan: Plan, prefix: str) -> None:
+    """背景：gate与up各有2304行权重，恰好分别覆盖18个128列的输出块。
+    前因：一次投影不能改变两份独立权重的量化增益，刷新后也不能沿用旧地址。
+    过程：仅首次合并已经量化的字节、交错表和增益，原来的2份投影改用连续切片。
+    后果：预填充仍做两次投影，解码只做一次，两条路径都读到同一轮原位更新。
+    """
+    left, right = prefix + "mlp.gate_proj.weight", prefix + "mlp.up_proj.weight"
+    a, b = plan.tensors[left], plan.tensors[right]
+    assert a[0].shape == b[0].shape == (2304, 1280), "只允许4B的TP4列分片"
+    data = torch.cat((a[0], b[0]), dim=0)  # [N,K/2 | 4608,1280 | uint8 | 先gate后up]
+    table = torch.cat((a[1], b[1]))  # [S | 737280 | uint8 | 128行原子连续]
+    gains = torch.stack((a[2], b[2]))  # [G | 2 | fp32 | 权重独立缩放]
+    plan.joint[prefix] = data, table, gains
+    for i, name in enumerate((left, right)):
+        part = data.narrow(0, 2304 * i, 2304)
+        scales = table.narrow(0, a[1].numel() * i, a[1].numel())
+        plan.tensors[name] = part, scales, gains[i]
+
+
 @torch.no_grad()
 def repack(plan: Plan, weights: dict[str, torch.Tensor]) -> None:
     """背景：每次训练后32层MLP权重都可能变化。
@@ -99,6 +153,9 @@ def repack(plan: Plan, weights: dict[str, torch.Tensor]) -> None:
                 for dest, src in zip(plan.tensors[name], fresh, strict=True):
                     dest.copy_(src)
     assert len(plan.tensors) == 96, "每层3个权重都需重新打包"
+    if plan.join and not plan.joint:
+        for layer in range(32):
+            join_weights(plan, f"layers.{layer}.")
 
 
 def product(a: Packed, b: Packed, plan: Plan, pair: int) -> torch.Tensor:
@@ -110,21 +167,33 @@ def product(a: Packed, b: Packed, plan: Plan, pair: int) -> torch.Tensor:
     from cutlass.cute.runtime import from_dlpack
 
     m, n, k = a[0].size(0), b[0].size(0), a[0].size(1) * 2
-    assert (n, k) in ((2304, 2560), (2560, 2304)), "仅支持4B的两种TP4投影形状"
+    assert (n, k) in ((2304, 2560), (2560, 2304), (4608, 2560)), "仅支持4B的TP4投影形状"
+    assert b[2].numel() == (2 if n == 4608 else 1), "联合投影必须保留两个独立增益"
     out = torch.empty((m, n), device="cuda", dtype=torch.bfloat16)  # [M,N | 128,2304 | bf16 | 行主序]
-    gain = (a[2] * b[2]).reshape(1)  # [G | 1 | fp32 | 融合缩放乘积]
-    args = [from_dlpack(x, assumed_align=32) for x in (a[0], b[0], a[1], b[1], out, gain)]
+    args = [from_dlpack(x, assumed_align=32) for x in (a[0], b[0], a[1], b[1], out)]
+    inline = plan.inline and pair == 1
+    if inline:
+        gw = b[2].reshape(-1)  # [G | 1或2 | fp32 | 单路或联合投影]
+        gx = a[2].reshape(1)  # [G | 1 | fp32 | 激活增益]
+        args.append((from_dlpack(gw, assumed_align=4), from_dlpack(gx, assumed_align=4)))
+    else:
+        gain = (a[2] * b[2]).reshape(-1)  # [G | 1或2 | fp32 | 预先计算的增益乘积]
+        args.append(from_dlpack(gain, assumed_align=32))
     args.append(cuda.CUstream(torch.cuda.current_stream().cuda_stream))
-    key = (m, n, k, pair)
+    key = (m, n, k, pair, inline)
     if key not in plan.functions:
         from native_gemm import build_white
 
         assert not torch.cuda.is_current_stream_capturing(), "图内禁止临时编译"
         path = plan.directory / f"m{m}-n{n}-k{k}-cta{pair}"
+        if inline:
+            path = path.with_name(path.name + "-gain")
         fn, counts = build_white(path, args, m, k, plan.step, pair, 0)
         (path / "counts.json").write_text(json.dumps(counts))
         plan.functions[key] = fn
     plan.functions[key](*args)
+    if n == 4608:
+        return out.view(256, 2304)  # [2M,N | 256,2304 | bf16 | 联合网格沿行写两路]
     return out
 
 
@@ -139,10 +208,21 @@ def mlp(x: torch.Tensor, prefix: str, plan: Plan) -> torch.Tensor:
     pair = 1 if tokens == 1 else 2
     rows = batch * tokens
     flat = x.reshape(rows, width)  # [M,K | 9024,2560 | bf16 | 合并批量与时间]
-    padded = F.pad(flat, (0, 0, 0, -rows % (128 * pair)))
-    a = pack(padded, "activation", plan)
-    gate = product(a, plan.tensors[prefix + "mlp.gate_proj.weight"], plan, pair)
-    up = product(a, plan.tensors[prefix + "mlp.up_proj.weight"], plan, pair)
-    hidden = pack(F.silu(gate) * up, "activation", plan)
+    compact = tokens == 1 and plan.decode != "plain"
+    if compact:
+        a = pack_decode(flat, None, plan)
+    else:
+        padded = F.pad(flat, (0, 0, 0, -rows % (128 * pair)))
+        a = pack(padded, "activation", plan)
+    if plan.join and tokens == 1:
+        both = product(a, plan.joint[prefix], plan, pair)  # [2M,N | 256,2304 | bf16 | 两投影按行相邻]
+        gate, up = both.chunk(2, dim=0)  # [M,N | 128,2304 | bf16 | 两个连续视图]
+    else:
+        gate = product(a, plan.tensors[prefix + "mlp.gate_proj.weight"], plan, pair)
+        up = product(a, plan.tensors[prefix + "mlp.up_proj.weight"], plan, pair)
+    if compact:
+        hidden = pack_decode(gate[:rows], up[:rows], plan)
+    else:
+        hidden = pack(F.silu(gate) * up, "activation", plan)
     result = product(hidden, plan.tensors[prefix + "mlp.down_proj.weight"], plan, pair)
     return result[:rows].reshape(batch, tokens, width)  # [B,T,H | 64,141,2560 | bf16 | 裁去补行]

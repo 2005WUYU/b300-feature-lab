@@ -1,0 +1,169 @@
+{
+  "utc": "2026-12-12T15:20:31.452863+00:00",
+  "gpu": "NVIDIA B300 SXM6 AC",
+  "driver": "590.44.01",
+  "torch": "2.13.0+cu130",
+  "cuda": "13.0",
+  "cutlass": "4.6.2",
+  "step": 96,
+  "seed": 2026,
+  "model": "Qwen/Qwen3.5-4B-Base",
+  "repeat": 64,
+  "pack_sass": {
+    "k2560-phase0": {
+      "LDG.E.ENL2.256": 1,
+      "CREDUX.MAX": 1,
+      "MUFU.EX2": 0,
+      "F2FP.SATFINITE.E2M1": 0,
+      "MEMBAR.ALL.GPU": 0
+    },
+    "k2560-phase1": {
+      "LDG.E.ENL2.256": 1,
+      "CREDUX.MAX": 1,
+      "MUFU.EX2": 0,
+      "F2FP.SATFINITE.E2M1": 8,
+      "MEMBAR.ALL.GPU": 0
+    },
+    "k2560-phase2": {
+      "LDG.E.ENL2.256": 1,
+      "CREDUX.MAX": 2,
+      "MUFU.EX2": 0,
+      "F2FP.SATFINITE.E2M1": 8,
+      "MEMBAR.ALL.GPU": 1
+    },
+    "k2304-phase0": {
+      "LDG.E.ENL2.256": 2,
+      "CREDUX.MAX": 1,
+      "MUFU.EX2": 16,
+      "F2FP.SATFINITE.E2M1": 0,
+      "MEMBAR.ALL.GPU": 0
+    },
+    "k2304-phase1": {
+      "LDG.E.ENL2.256": 1,
+      "CREDUX.MAX": 1,
+      "MUFU.EX2": 0,
+      "F2FP.SATFINITE.E2M1": 8,
+      "MEMBAR.ALL.GPU": 0
+    },
+    "k2304-phase2": {
+      "LDG.E.ENL2.256": 2,
+      "CREDUX.MAX": 2,
+      "MUFU.EX2": 16,
+      "F2FP.SATFINITE.E2M1": 8,
+      "MEMBAR.ALL.GPU": 1
+    }
+  },
+  "stats": {
+    "time": {
+      "bf16": {
+        "median_us": 16.375000588595867,
+        "p90_us": 16.472000628709793,
+        "tflops": 138.31597426490316,
+        "flop_per_sm_cycle": 459.92489846544197
+      },
+      "bf16-join": {
+        "median_us": 14.973000157624483,
+        "p90_us": 15.005500055849552,
+        "tflops": 151.26722341258144,
+        "flop_per_sm_cycle": 502.9900757228315
+      },
+      "native": {
+        "median_us": 25.669249705970287,
+        "p90_us": 25.721000507473946,
+        "tflops": 88.23491866508323,
+        "flop_per_sm_cycle": 293.39659590166536
+      },
+      "plain": {
+        "median_us": 59.032998979091644,
+        "p90_us": 59.18100103735924,
+        "tflops": 38.36708619194821,
+        "flop_per_sm_cycle": 127.57729766954476
+      },
+      "split": {
+        "median_us": 25.359000079333782,
+        "p90_us": 25.388499721884727,
+        "tflops": 89.31441117214204,
+        "flop_per_sm_cycle": 296.9860980133474
+      },
+      "grid": {
+        "median_us": 26.147750206291676,
+        "p90_us": 26.18500031530857,
+        "tflops": 86.62023088529482,
+        "flop_per_sm_cycle": 288.027475544314
+      },
+      "split-inline": {
+        "median_us": 22.048000246286392,
+        "p90_us": 22.07699976861477,
+        "tflops": 102.72696547077949,
+        "flop_per_sm_cycle": 341.5851958886847
+      },
+      "split-join": {
+        "median_us": 19.22950055450201,
+        "p90_us": 19.25249956548214,
+        "tflops": 117.78382665636815,
+        "flop_per_sm_cycle": 391.65190285289475
+      },
+      "split-join-inline": {
+        "median_us": 16.93050004541874,
+        "p90_us": 16.961000859737396,
+        "tflops": 133.77774749263065,
+        "flop_per_sm_cycle": 444.83449767447416
+      },
+      "grid-join-inline": {
+        "median_us": 17.70325005054474,
+        "p90_us": 17.735999077558517,
+        "tflops": 127.93832508343897,
+        "flop_per_sm_cycle": 425.41739294078184
+      }
+    },
+    "mean_mhz": 2032.0,
+    "rounds": 40,
+    "mean_watts": 266.89092307692306
+  },
+  "counts": {
+    "bf16": 5,
+    "bf16-join": 4,
+    "native": 10,
+    "plain": 21,
+    "split": 10,
+    "grid": 8,
+    "split-inline": 7,
+    "split-join": 8,
+    "split-join-inline": 6,
+    "grid-join-inline": 4
+  },
+  "weights": {
+    "layers.0.mlp.gate_proj.weight": "d9518b8a7f8146fbe3f13484082a60d1c5f36bd40929b1345e12b8579bf48bbf",
+    "layers.0.mlp.up_proj.weight": "9cc0651fcce77cd071b847e887acd1f4ad7c6cd21c5bbecb5961a69af5313b45",
+    "layers.0.mlp.down_proj.weight": "9da8873cef36d91be1ec10009bd83e64449b8321bb159eb0ceea8f6aa8d27085"
+  },
+  "relative_to_plain": {
+    "bf16": 0.22497527301311493,
+    "bf16-join": 0.22497527301311493,
+    "native": 0.0,
+    "plain": 0.0,
+    "split": 0.0,
+    "grid": 0.0,
+    "split-inline": 0.0,
+    "split-join": 0.0,
+    "split-join-inline": 0.0,
+    "grid-join-inline": 0.0
+  },
+  "kernels": "mlp-k96-2t84o_id",
+  "command": [
+    "03_countdown_ablation/profile_decode.py",
+    "--step",
+    "96",
+    "--ncu",
+    "ncu"
+  ],
+  "sha256": {
+    "profile_decode.py": "c40bf89aa004908c586c5be410e070f41d3d2e933661996de04278fe43c784b4",
+    "b300_mlp.py": "88add9b16dedd06c671f5a1ab857b10100a40ae1d95a3b0c38558c9e91c1e79f",
+    "round_fp4.cu": "810176546f5ec588e4ea560444c7187cc8ecf3e549d01c0ddebff91141bd6089",
+    "blackwell_gemm.py": "98f7c180615ea37487dea6cb0a318768c0e5d65495cb01d1fdc15b6b207c812e",
+    "round_fp4.so": "2790ed7e7c3c3b3d268e8b679d4b45e1770be5728127c64cfe2f20cf06bcba6e"
+  },
+  "commit": "1e9645b2300bb808a6b3f1afa1ef16b3250bc6cf",
+  "dirty": true
+}
