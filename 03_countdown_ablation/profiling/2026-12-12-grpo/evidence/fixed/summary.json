@@ -1,0 +1,96 @@
+{
+  "paths": {
+    "bf16": {
+      "recompute": {
+        "mean": 0.008302643895149231,
+        "peak": 0.2280411720275879,
+        "outside": 0
+      },
+      "sample_vs_bf16": {
+        "mean": 0.0,
+        "peak": 0.0,
+        "outside": 0
+      }
+    },
+    "cute": {
+      "recompute": {
+        "mean": 0.1397799402475357,
+        "peak": 2.507150650024414,
+        "outside": 42
+      },
+      "sample_vs_bf16": {
+        "mean": 0.20076540112495422,
+        "peak": 3.7806482315063477,
+        "outside": 73
+      }
+    },
+    "native": {
+      "recompute": {
+        "mean": 0.1397799402475357,
+        "peak": 2.507150650024414,
+        "outside": 42
+      },
+      "sample_vs_bf16": {
+        "mean": 0.20076540112495422,
+        "peak": 3.7806482315063477,
+        "outside": 73
+      }
+    },
+    "reuse": {
+      "recompute": {
+        "mean": 0.1397799402475357,
+        "peak": 2.507150650024414,
+        "outside": 42
+      },
+      "sample_vs_bf16": {
+        "mean": 0.20076540112495422,
+        "peak": 3.7806482315063477,
+        "outside": 73
+      }
+    },
+    "power": {
+      "recompute": {
+        "mean": 0.1526089608669281,
+        "peak": 2.3216822147369385,
+        "outside": 46
+      },
+      "sample_vs_bf16": {
+        "mean": 0.17976675927639008,
+        "peak": 3.27719783782959,
+        "outside": 63
+      }
+    },
+    "power_native": {
+      "recompute": {
+        "mean": 0.1538795828819275,
+        "peak": 2.3718066215515137,
+        "outside": 47
+      },
+      "sample_vs_bf16": {
+        "mean": 0.17939947545528412,
+        "peak": 3.5269811153411865,
+        "outside": 61
+      }
+    }
+  },
+  "active": 1013,
+  "replay": {
+    "mean": 6.539845571751357e-07,
+    "peak": 1.9073486328125e-06,
+    "outside": 0
+  },
+  "answer_sha256": "deff22bbc7dccc08283becec10149f33820aa27a9a1a98bc9d6b094c3c3ad064",
+  "backends": {
+    "cute": {
+      "mean": 0.0,
+      "peak": 0.0,
+      "outside": 0
+    },
+    "power": {
+      "mean": 0.01997452788054943,
+      "peak": 0.7868895530700684,
+      "outside": 1
+    }
+  },
+  "same_first_bf16": true
+}

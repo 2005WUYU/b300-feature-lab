@@ -14,6 +14,7 @@ from ablation import TP
 from b300_infer import CAPACITY, Cache, Weights, dense_hidden
 from b300_train import SHARD
 from b300_mlp import Plan
+from b300_linear import Projections
 from b300_prefill import Prefill, replay
 
 
@@ -25,7 +26,7 @@ class Decoder:
     pos: torch.Tensor
     logp: torch.Tensor
     graph: torch.cuda.CUDAGraph
-    plan: Plan | None
+    plan: Plan | Projections | None
     greedy: bool
     switch: tuple | None
 
@@ -66,7 +67,7 @@ def advance(d: Decoder, w: Weights, cfg: dict, group: dist.ProcessGroup, greedy:
 
 @torch.no_grad()
 def capture(prompt: torch.Tensor, w: Weights, cfg: dict, group: dist.ProcessGroup, greedy: bool,
-            plan: Plan | None = None, switch: tuple | None = None) -> Decoder:
+            plan: Plan | Projections | None = None, switch: tuple | None = None) -> Decoder:
     """背景：8个注意力层与24个DeltaNet层都需保持状态地址不变。
     前因：捕获期首次申请模块、初始化集合通信或编译内核可能使捕获失败。
     过程：同流预热完整前向和单步，随后只捕获32层单词前向、归约、抽样及状态推进。

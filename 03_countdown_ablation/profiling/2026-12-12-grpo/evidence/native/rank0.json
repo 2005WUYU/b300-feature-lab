@@ -1,0 +1,25 @@
+{
+  "packing": {
+    "_Z10train_pairILb0ELb0ELb0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_": {
+      "rs": 0,
+      "ldg256": 1
+    },
+    "_Z10train_pairILb1ELb0ELb0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_": {
+      "rs": 0,
+      "ldg256": 1
+    },
+    "_Z10train_pairILb0ELb1ELb0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_": {
+      "rs": 16,
+      "ldg256": 1
+    },
+    "_Z10train_pairILb0ELb1ELb1EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_": {
+      "rs": 16,
+      "ldg256": 1
+    },
+    "_Z10train_gainPK14ulonglong4_32aiPfi": {
+      "rs": 0,
+      "ldg256": 1
+    }
+  },
+  "shapes": {}
+}

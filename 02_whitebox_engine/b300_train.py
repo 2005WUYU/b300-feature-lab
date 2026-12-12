@@ -18,6 +18,7 @@ import torch.nn.functional as F
 
 from ablation import AblationConfig, DENSE, TP, v0, v8, v9
 from b300_infer import Weights, dense_hidden
+from b300_linear import Projections
 from b300_tp import PER_HEAD
 from prepare_assets import LAB
 
@@ -143,7 +144,8 @@ def apply_tp(w: Weights, group: dist.ProcessGroup, optimizer: torch.optim.AdamW,
 
 def train_tp(w: Weights, cfg: dict, group: dist.ProcessGroup, optimizer: torch.optim.AdamW,
              prompt: torch.Tensor, words: torch.Tensor, logp: torch.Tensor,
-             lengths: torch.Tensor, advantage: torch.Tensor) -> dict:
+             lengths: torch.Tensor, advantage: torch.Tensor,
+             projections: Projections | None = None, tis: bool = False) -> dict:
     """背景：8题各8条回答，第141个位置的目标来自第140个位置的隐藏状态。
     前因：包含终止后的词或按本卡词表计算分母都会改变策略梯度。
     过程：固定整行输入，只选择有效目标，通过四卡词表头和32层主干反传。
@@ -155,12 +157,15 @@ def train_tp(w: Weights, cfg: dict, group: dist.ProcessGroup, optimizer: torch.o
     old = logp[valid]  # [E | 896 | fp32 | 每个词自己的采样概率对数]
     update = adv.any().item()
     with torch.set_grad_enabled(update):
-        hidden = dense_hidden(inputs, w, cfg, group)[:, -words.size(1):][valid]  # [E,H | 896,2560 | bf16 | 行连续]
+        hidden = dense_hidden(inputs, w, cfg, group, plan=projections)[:, -words.size(1):][valid]  # [E,H | 896,2560 | bf16 | 行连续]
     with torch.no_grad():
-        current, dx, dw = policy_head(hidden, w["lm_head.weight"], words[valid], old, adv, group, v0)
+        current, dx, dw = policy_head(hidden, w["lm_head.weight"], words[valid], old, adv, group, v9 if tis else v0)
         drift = (current - old).abs()  # [E | 896 | fp32 | 每个有效词]
         assert torch.isfinite(current).all().item(), "训练概率必须有限"
-        loss = -(current * adv).mean().item()
+        log_ratio = current - old
+        factor = log_ratio.clamp(math.log(LOWER), math.log(UPPER)).exp() if tis else 1.0
+        loss = -(current * adv * factor).mean().item()
+        outside = ((log_ratio < math.log(LOWER)) | (log_ratio > math.log(UPPER))).sum().item()
     if update:
         hidden.backward(dx.bfloat16())
         apply_tp(w, group, optimizer, dw)
@@ -168,7 +173,7 @@ def train_tp(w: Weights, cfg: dict, group: dist.ProcessGroup, optimizer: torch.o
         assert not dx.any().item() and not dw.any().item(), "零优势仍有梯度"
     master = optimizer.param_groups[0]["params"][0]
     steps = int(optimizer.state[master]["step"].item()) if master in optimizer.state else 0
-    return dict(loss=loss, active=len(old), updated=update, optimizer_step=steps,
+    return dict(loss=loss, outside=outside, active=len(old), updated=update, optimizer_step=steps,
                 drift_max=drift.max().item(), drift_mean=drift.mean().item())
 
 

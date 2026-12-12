@@ -16,7 +16,7 @@ constexpr int lanes = 128;
 // 前因：先算出整张FP32绝对值矩阵会多次往返显存。
 // 过程：每次加载256位，Warp内REDUX后合并4个局部峰值，每个CTA只更新1次非负增益。
 // 后果：同流下一内核看到全张量共享的FP32增益，全零时沿用最小正规数。
-__global__ void train_gain(const Vec* src, int n, float* gain) {
+__global__ void train_gain(const Vec* src, int n, float* gain, int pow2) {
     __shared__ uint32_t part[4];
     const int t = threadIdx.x;
     uint32_t peak = 0;
@@ -35,7 +35,11 @@ __global__ void train_gain(const Vec* src, int n, float* gain) {
     if (t == 0) {
         const uint32_t bits = max(max(part[0], part[1]), max(part[2], part[3]));
         const float value = __uint_as_float(bits << 16) * (1.0f / 2688.0f);
-        atomicMax(reinterpret_cast<uint32_t*>(gain), __float_as_uint(fmaxf(value, 0x1p-126f)));
+        // 非负正规FP32增益向上取整到2的幂。不同批量改变全局峰值时，
+        // 正规范围内块刻度可通过指数平移补偿。零块和次正规刻度另行核对。
+        const uint32_t u = __float_as_uint(fmaxf(value, 0x1p-126f));
+        const uint32_t up = (u + 0x007fffffu) & 0xff800000u;
+        atomicMax(reinterpret_cast<uint32_t*>(gain), pow2 ? up : u);
     }
 }
 
@@ -153,15 +157,16 @@ __global__ void train_pair(const Vec* x, const float* gain, const uint4* noise, 
 // 过程：在宿主端校验约束，依次执行清零、全局归约及特化打包。
 // 后果：支持同流CUDA图重放，调用方持有缓冲区直到发射完成。
 extern "C" int launch_train(const Vec* x, float* gain, const uint4* noise, const uint4* noise_t, uint64_t* out,
-                            uint8_t* sf, uint64_t* out_t, uint8_t* sf_t, int m, int k, int square, int philox, cudaStream_t stream) {
-    if (!x || !gain || !out || !sf || !out_t || !sf_t || m <= 0 || m % 128 || k <= 0 || k % 128 ||
+                            uint8_t* sf, uint64_t* out_t, uint8_t* sf_t, int m, int k, int square, int philox,
+                            int pow2, cudaStream_t stream) {
+    if ((pow2 && (noise || square)) || !x || !gain || !out || !sf || !out_t || !sf_t || m <= 0 || m % 128 || k <= 0 || k % 128 ||
         m > 32 * 65535 || m > INT32_MAX / k || (philox ? (!noise || noise_t) : bool(noise) != bool(noise_t)) || (square && noise) ||
         uintptr_t(x) % 32 || uintptr_t(gain) % 4 || uintptr_t(noise) % 16 || uintptr_t(noise_t) % 16 ||
         uintptr_t(out) % 8 || uintptr_t(out_t) % 8)
         return cudaErrorInvalidValue;
     const auto status = cudaMemsetAsync(gain, 0, sizeof(float), stream);
     if (status != cudaSuccess) return status;
-    train_gain<<<1024, lanes, 0, stream>>>(x, m*k/16, gain);
+    train_gain<<<1024, lanes, 0, stream>>>(x, m*k/16, gain, pow2);
     auto code = cudaGetLastError();
     if (code != cudaSuccess) return code;
     const dim3 blocks(k/64, m/32);

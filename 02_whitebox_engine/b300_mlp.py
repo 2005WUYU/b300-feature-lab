@@ -2,7 +2,7 @@
 背景：4B的TP4分片中，gate和up是2304×2560，down是2560×2304。
 前因：K=2560的最后一次96深度乘加跨界，而K=2304正好是3个768周期。
 过程：共用一次输入量化，分别编译两种形状和两种CTA分块，用原位权重更新维持采样图地址。
-后果：只比较采样侧32层MLP的真实K=64与K=96路径，训练侧始终保留BF16。
+后果：保留原采样MLP路径，允许训练与注意力投影复用独立的CuTe乘法入口。
 """
 
 import ctypes as ct
@@ -206,7 +206,9 @@ def product(a: Packed, b: Packed, plan: Plan, pair: int) -> torch.Tensor:
     from cutlass.cute.runtime import from_dlpack
 
     m, n, k = a[0].size(0), b[0].size(0), a[0].size(1) * 2
-    assert (n, k) in ((2304, 2560), (2560, 2304), (4608, 2560)), "仅支持4B的TP4投影形状"
+    dims = (256, 1024, 2048, 2304, 2560)
+    assert (n in dims and k in dims) or (m in dims and n in dims and k % 256 == 0) or (n, k) == (4608, 2560), "4B投影形状错误"
+    assert a[0].size(1) == b[0].size(1) and pair in (1, 2) and m % (128 * pair) == 0, "收缩维或输出行错误"
     assert b[2].numel() == (2 if n == 4608 else 1), "联合投影必须保留两个独立增益"
     out = torch.empty((m, n), device="cuda", dtype=torch.bfloat16)  # [M,N | 128,2304 | bf16 | 行主序]
     args = [from_dlpack(x, assumed_align=32) for x in (a[0], b[0], a[1], b[1], out)]

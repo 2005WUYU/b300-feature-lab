@@ -48,7 +48,7 @@ def build_pair(folder: Path, xor: bool = False) -> tuple[ct.CDLL, dict]:
         stats[name] = dict(rs=rs, ldg256=code.count("LDG.E.ENL2.256"))
     assert len(stats) == 5, "需包含归约和四种打包内核"
     lib = ct.CDLL(str(binary))
-    lib.launch_train.argtypes = [ct.c_void_p] * 8 + [ct.c_int] * 4 + [ct.c_void_p]
+    lib.launch_train.argtypes = [ct.c_void_p] * 8 + [ct.c_int] * 5 + [ct.c_void_p]
     lib.launch_train.restype = ct.c_int
     return lib, stats
 
@@ -69,7 +69,8 @@ def reference(x: torch.Tensor, role: str, cfg: AblationConfig, lib: ct.CDLL) -> 
     return halves[0], halves[1]
 
 
-def paired(x: torch.Tensor, role: str, cfg: AblationConfig, lib: ct.CDLL, philox: bool = False) -> Pair:
+def paired(x: torch.Tensor, role: str, cfg: AblationConfig, lib: ct.CDLL, philox: bool = False,
+           pow2: bool = False) -> Pair:
     """背景：训练需要两种不同的K连续视图和同一个张量增益。
     前因：梯度两方向复用相同随机字会引入不必要的相关性。
     过程：按角色独立选取2D权重或随机梯度，选择原始随机字表或单密钥Philox子序列。
@@ -80,6 +81,7 @@ def paired(x: torch.Tensor, role: str, cfg: AblationConfig, lib: ct.CDLL, philox
     assert x.is_cuda and x.get_device() == torch.cuda.current_device(), "输入与流须同卡"
     m, k = x.shape
     assert 0 < m * k < 2**31 and m % 128 == k % 128 == 0, "两维都必须为完整128行原子"
+    assert not pow2 or role == "activation", "只改变激活全局增益，不改权重或梯度"
     square = role == "weight" and cfg.use_weight_2d_16x16_scale
     gain = x.new_empty((), dtype=torch.float32)
     a = x.new_empty((m, k // 2), dtype=torch.uint8)
@@ -96,7 +98,7 @@ def paired(x: torch.Tensor, role: str, cfg: AblationConfig, lib: ct.CDLL, philox
         bits_t = torch.randint_like(bits, -(2**31), 2**31)
     status = lib.launch_train(x.data_ptr(), gain.data_ptr(), None if bits is None else bits.data_ptr(),
                               None if bits_t is None else bits_t.data_ptr(), a.data_ptr(), sa.data_ptr(),
-                              b.data_ptr(), sb.data_ptr(), m, k, square, counter, torch.cuda.current_stream().cuda_stream)
+                              b.data_ptr(), sb.data_ptr(), m, k, square, counter, pow2, torch.cuda.current_stream().cuda_stream)
     if status:
         raise RuntimeError(f"训练双向打包发射失败，CUDA错误码{status}")
     return (a, sa, gain), (b, sb, gain)

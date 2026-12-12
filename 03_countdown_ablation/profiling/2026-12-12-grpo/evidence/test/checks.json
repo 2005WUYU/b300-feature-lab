@@ -1,0 +1,384 @@
+{
+  "cases": {
+    "layers.0.linear_attn.in_proj_qkv.weight-rn": {
+      "y": {
+        "decoded_relative_l2": 0.0016565811820328236,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dx": {
+        "decoded_relative_l2": 0.0016601289389654994,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dw": {
+        "decoded_relative_l2": 0.0016605922719463706,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      }
+    },
+    "layers.0.linear_attn.in_proj_qkv.weight-block": {
+      "y": {
+        "decoded_relative_l2": 0.0016599517548456788,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dx": {
+        "decoded_relative_l2": 0.0016603842377662659,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dw": {
+        "decoded_relative_l2": 0.0016605922719463706,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      }
+    },
+    "layers.0.linear_attn.in_proj_qkv.weight-sr": {
+      "y": {
+        "decoded_relative_l2": 0.0016599517548456788,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dx": {
+        "decoded_relative_l2": 0.0016589340521022677,
+        "native_relative_l2": 0.0,
+        "random_changed": 651860,
+        "native_unequal": 0
+      },
+      "dw": {
+        "decoded_relative_l2": 0.001660640467889607,
+        "native_relative_l2": 0.0,
+        "random_changed": 5193492,
+        "native_unequal": 0
+      }
+    },
+    "layers.0.linear_attn.in_proj_z.weight-rn": {
+      "y": {
+        "decoded_relative_l2": 0.0016583225224167109,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dx": {
+        "decoded_relative_l2": 0.0016593035543337464,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dw": {
+        "decoded_relative_l2": 0.0016617433866485953,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      }
+    },
+    "layers.0.linear_attn.in_proj_z.weight-block": {
+      "y": {
+        "decoded_relative_l2": 0.0016591695602983236,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dx": {
+        "decoded_relative_l2": 0.0016571665182709694,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dw": {
+        "decoded_relative_l2": 0.0016617433866485953,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      }
+    },
+    "layers.0.linear_attn.in_proj_z.weight-sr": {
+      "y": {
+        "decoded_relative_l2": 0.0016591695602983236,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dx": {
+        "decoded_relative_l2": 0.0016539252828806639,
+        "native_relative_l2": 0.0,
+        "random_changed": 651839,
+        "native_unequal": 0
+      },
+      "dw": {
+        "decoded_relative_l2": 0.001663199975155294,
+        "native_relative_l2": 0.0,
+        "random_changed": 2597170,
+        "native_unequal": 0
+      }
+    },
+    "layers.0.linear_attn.out_proj.weight-rn": {
+      "y": {
+        "decoded_relative_l2": 0.0016576738562434912,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dx": {
+        "decoded_relative_l2": 0.0016545443795621395,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dw": {
+        "decoded_relative_l2": 0.0016618759837001562,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      }
+    },
+    "layers.0.linear_attn.out_proj.weight-block": {
+      "y": {
+        "decoded_relative_l2": 0.0016553151654079556,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dx": {
+        "decoded_relative_l2": 0.001658648601733148,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dw": {
+        "decoded_relative_l2": 0.0016618759837001562,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      }
+    },
+    "layers.0.linear_attn.out_proj.weight-sr": {
+      "y": {
+        "decoded_relative_l2": 0.0016553151654079556,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dx": {
+        "decoded_relative_l2": 0.0016591413877904415,
+        "native_relative_l2": 0.0,
+        "random_changed": 260779,
+        "native_unequal": 0
+      },
+      "dw": {
+        "decoded_relative_l2": 0.0016613565385341644,
+        "native_relative_l2": 0.0,
+        "random_changed": 2596818,
+        "native_unequal": 0
+      }
+    },
+    "layers.0.mlp.gate_proj.weight-rn": {
+      "y": {
+        "decoded_relative_l2": 0.0016616379143670201,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dx": {
+        "decoded_relative_l2": 0.0016576475463807583,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dw": {
+        "decoded_relative_l2": 0.0016619125381112099,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      }
+    },
+    "layers.0.mlp.gate_proj.weight-block": {
+      "y": {
+        "decoded_relative_l2": 0.0016600866802036762,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dx": {
+        "decoded_relative_l2": 0.0016583406832069159,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dw": {
+        "decoded_relative_l2": 0.0016619125381112099,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      }
+    },
+    "layers.0.mlp.gate_proj.weight-sr": {
+      "y": {
+        "decoded_relative_l2": 0.0016600866802036762,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dx": {
+        "decoded_relative_l2": 0.001658625085838139,
+        "native_relative_l2": 0.0,
+        "random_changed": 651831,
+        "native_unequal": 0
+      },
+      "dw": {
+        "decoded_relative_l2": 0.0016609831945970654,
+        "native_relative_l2": 0.0,
+        "random_changed": 5843404,
+        "native_unequal": 0
+      }
+    },
+    "layers.0.mlp.down_proj.weight-rn": {
+      "y": {
+        "decoded_relative_l2": 0.0016603271942585707,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dx": {
+        "decoded_relative_l2": 0.0016569816507399082,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dw": {
+        "decoded_relative_l2": 0.0016614897176623344,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      }
+    },
+    "layers.0.mlp.down_proj.weight-block": {
+      "y": {
+        "decoded_relative_l2": 0.0016563395038247108,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dx": {
+        "decoded_relative_l2": 0.001655428670346737,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dw": {
+        "decoded_relative_l2": 0.0016614897176623344,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      }
+    },
+    "layers.0.mlp.down_proj.weight-sr": {
+      "y": {
+        "decoded_relative_l2": 0.0016563395038247108,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dx": {
+        "decoded_relative_l2": 0.0016548428684473038,
+        "native_relative_l2": 0.0,
+        "random_changed": 586631,
+        "native_unequal": 0
+      },
+      "dw": {
+        "decoded_relative_l2": 0.0016607880825176835,
+        "native_relative_l2": 0.0,
+        "random_changed": 5843410,
+        "native_unequal": 0
+      }
+    },
+    "layers.3.self_attn.k_proj.weight-rn": {
+      "y": {
+        "decoded_relative_l2": 0.0016593021573498845,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dx": {
+        "decoded_relative_l2": 0.0016570088919252157,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dw": {
+        "decoded_relative_l2": 0.0016631821636110544,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      }
+    },
+    "layers.3.self_attn.k_proj.weight-block": {
+      "y": {
+        "decoded_relative_l2": 0.0016614715568721294,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dx": {
+        "decoded_relative_l2": 0.0016578284557908773,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dw": {
+        "decoded_relative_l2": 0.0016631821636110544,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      }
+    },
+    "layers.3.self_attn.k_proj.weight-sr": {
+      "y": {
+        "decoded_relative_l2": 0.0016614715568721294,
+        "native_relative_l2": 0.0,
+        "random_changed": 0,
+        "native_unequal": 0
+      },
+      "dx": {
+        "decoded_relative_l2": 0.0016571334563195705,
+        "native_relative_l2": 0.0,
+        "random_changed": 651688,
+        "native_unequal": 0
+      },
+      "dw": {
+        "decoded_relative_l2": 0.0016631950857117772,
+        "native_relative_l2": 0.0,
+        "random_changed": 649189,
+        "native_unequal": 0
+      }
+    }
+  },
+  "replay": true,
+  "scale": {
+    "peak": {
+      "gains": [
+        0.0018601190531626344,
+        0.01785714365541935
+      ],
+      "changed": 269097,
+      "transposed": 269671
+    },
+    "pow2": {
+      "gains": [
+        0.001953125,
+        0.03125
+      ],
+      "changed": 0,
+      "transposed": 0
+    },
+    "underflow": 16
+  }
+}

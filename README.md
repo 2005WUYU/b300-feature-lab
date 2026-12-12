@@ -202,7 +202,7 @@ run=03_countdown_ablation/run_local.sh
 
 ## 七、八卡4B常驻对照
 
-[分片与TP4归约](02_whitebox_engine/b300_tp.py)按4B的实际头数切分，训练组和采样组各4卡。[解码图](02_whitebox_engine/b300_rollout.py)保留24层卷积与递推状态、8层KV缓存。[采样侧MLP](02_whitebox_engine/b300_mlp.py)可在BF16、NVFP4的K=64与K=96之间切换。每次更新用CUDA IPC原位刷新权重，另以NCCL逐字节核对。训练始终用BF16主干和FP32主权重。
+[分片与TP4归约](02_whitebox_engine/b300_tp.py)按4B的实际头数切分，训练组和采样组各4卡。[解码图](02_whitebox_engine/b300_rollout.py)保留24层卷积与递推状态、8层KV缓存。[采样侧MLP](02_whitebox_engine/b300_mlp.py)可在BF16、NVFP4的K=64与K=96之间切换。每次更新用CUDA IPC原位刷新权重，另以NCCL逐字节核对。本节早期对照使用BF16主干和FP32主权重，完整投影的训练见第十五节。
 
 [4B对照记录与复跑命令](03_countdown_ablation/profiling/2026-12-12-4b/README.md)覆盖CUDA C++的256位读取与融合打包、CUTLASS和CuTe的双CTA与K=96、PTX的NVSwitch归约。[八卡入口](03_countdown_ablation/countdown_loop.py)默认使用BF16和NCCL。只运行短回答对照，尚未验收全链路NVFP4或300步收敛。
 
@@ -233,3 +233,11 @@ run=03_countdown_ablation/run_local.sh
 ## 十四、两套35B的四卡首层MoE
 
 [真实路由、Top8同分、NVSwitch和双流共享专家](03_countdown_ablation/profiling/2026-12-12-ep4/README.md)覆盖同批9024个词。B300上用Warp归约、有效行派发和单向量多播，再按3∶3∶1∶1分配共享专家，实测3.5两轮为417.15和416.80微秒，3.6为409.77和410.26微秒。共享分支调度相对同轮串行版本再缩短8.42%至10.01%。仅覆盖第0层的BF16专家前向。保留小消息多播退化、图地址复用失败和[无需GPU的复核脚本](03_countdown_ablation/verify_ep_evidence.py)。
+
+## 十五、4B的4+4训推闭环与300次更新
+
+[逐批回放，下载后离线打开](03_countdown_ablation/profiling/2026-12-12-grpo/report.html)　·　[复跑和失败记录](03_countdown_ablation/profiling/2026-12-12-grpo/README.md)　·　[免GPU复核](03_countdown_ablation/verify_grpo_evidence.py)
+
+32层每卡200个主投影接入NVFP4采样、训练前向和两路反传。四组各完成300次实际更新，Countdown的1024题中，BF16答对340题，原生FP4乘法339题，白盒K96为335题，复用输入打包后346题。四组共有177个同题、已预热且实际更新的批次，平均整步依次为515.73、660.67、686.27和659.11毫秒。复用让采样卡每批激活打包从6400降到4096次，整步仍慢于BF16。
+
+只测了32词元短答和单个种子，独立训练会产生不同回答。当前分数离75%目标还有明显差距。默认仍使用BF16，指数增益、采样打包复用及TIS各自独立开关。

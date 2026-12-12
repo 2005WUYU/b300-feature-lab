@@ -19,6 +19,7 @@ import torch.nn.functional as F
 from ablation import DENSE
 from b300_tp import embed, exchange
 from b300_mlp import Plan, mlp
+from b300_linear import Projections, linear, pack_input
 from prepare_assets import LAB
 
 PREFIX = "model.language_model."
@@ -93,14 +94,15 @@ def rms(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
 
 
 def delta(x: torch.Tensor, w: Weights, prefix: str, cache: Cache | None,
-          decode: bool) -> torch.Tensor:
+          decode: bool, projections: Projections | None = None) -> torch.Tensor:
     """背景：1条16个Token的输入投影后每行有8192个通道。
     前因：卷积按通道独立执行，Q与K各占2048个通道，V占4096个。
     过程：先卷积再三段切分，复制QK头匹配32个V头，按FP32衰减系数更新状态。
     后果：每头128维的输出经带SiLU门的非零中心RMSNorm后再投影。
     """
     batch, tokens, _ = x.shape
-    qkv = F.linear(x, w[prefix + "in_proj_qkv.weight"])  # [B,T,2K+V | 1,16,8192 | bf16 | 末维连续]
+    common = pack_input(x, projections) if projections and projections.reuse else None
+    qkv = linear(x, w, prefix + "in_proj_qkv.weight", projections, common)  # [B,T,2K+V | 1,16,8192 | bf16 | 末维连续]
     channels = qkv.transpose(1, 2)  # [B,C,T | 1,8192,16 | bf16 | 通道连续]
     kernel = w[prefix + "conv1d.weight"][:, 0, :]  # [C,S | 8192,4 | bf16 | 行主序]
     if decode:
@@ -136,13 +138,13 @@ def delta(x: torch.Tensor, w: Weights, prefix: str, cache: Cache | None,
                 cache[prefix][0].copy_(past)
                 cache[prefix][1].copy_(state)
     out = out.reshape(-1, LINEAR_HEAD)  # [BTN,D | 512,128 | bf16 | 行主序]
-    z = F.linear(x, w[prefix + "in_proj_z.weight"])  # [B,T,V | 1,16,4096 | bf16 | 末维连续]
+    z = linear(x, w, prefix + "in_proj_z.weight", projections, common)  # [B,T,V | 1,16,4096 | bf16 | 末维连续]
     gates = z.reshape(-1, LINEAR_HEAD)  # [BTN,D | 512,128 | bf16 | 行主序]
     norm = w[prefix + "norm.weight"]  # [D | 128 | fp32 | 连续]
     assert norm.dtype == torch.float32 and norm.numel() == LINEAR_HEAD, "门控归一化直接乘128维FP32权重，禁止加1"
     gated = rms_norm_gated(out, gates, norm, None, activation="silu", eps=EPS)  # [BTN,D | 512,128 | bf16 | 行主序]
     combined = gated.reshape(batch, tokens, 2 * width)  # [B,T,V | 1,16,4096 | bf16 | 末维连续]
-    return F.linear(combined, w[prefix + "out_proj.weight"])
+    return linear(combined, w, prefix + "out_proj.weight", projections)
 
 
 def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
@@ -158,19 +160,21 @@ def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tenso
 
 
 def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, sin: torch.Tensor,
-                   cache: Cache | None, position: torch.Tensor | None) -> torch.Tensor:
+                   cache: Cache | None, position: torch.Tensor | None,
+                   projections: Projections | None = None) -> torch.Tensor:
     """背景：Q投影每头512维，前256维是查询，后256维是输出门。
     前因：先在整行对半切分会把不同头的门与查询混合。
     过程：逐头分离并归一化Q与K，做部分旋转和因果注意力，再乘原始门的Sigmoid。
     后果：16个头合成4096维，最后投影回残差宽度。
     """
     batch, tokens, _ = x.shape
-    projected = F.linear(x, w[prefix + "q_proj.weight"])  # [B,T,2ND | 1,16,8192 | bf16 | 逐头交错]
+    common = pack_input(x, projections) if projections and projections.reuse else None
+    projected = linear(x, w, prefix + "q_proj.weight", projections, common)  # [B,T,2ND | 1,16,8192 | bf16 | 逐头交错]
     heads = projected.size(-1) // (HEAD * 2)
     per_head = projected.view(batch, tokens, heads, HEAD * 2)  # [B,T,N,2D | 1,16,16,512 | bf16 | 末维连续]
     q, gate = per_head.chunk(2, dim=-1)  # [B,T,N,D | 1,16,16,256 | bf16 | 头步长512]
-    k = F.linear(x, w[prefix + "k_proj.weight"])  # [B,T,KD | 1,16,1024 | bf16 | 末维连续]
-    v = F.linear(x, w[prefix + "v_proj.weight"])  # [B,T,KD | 1,16,1024 | bf16 | 末维连续]
+    k = linear(x, w, prefix + "k_proj.weight", projections, common)  # [B,T,KD | 1,16,1024 | bf16 | 末维连续]
+    v = linear(x, w, prefix + "v_proj.weight", projections, common)  # [B,T,KD | 1,16,1024 | bf16 | 末维连续]
     k = k.view(batch, tokens, -1, HEAD)  # [B,T,K,D | 1,16,4,256 | bf16 | 头内连续]
     v = v.view(batch, tokens, -1, HEAD)  # [B,T,K,D | 1,16,4,256 | bf16 | 头内连续]
     q = rms(q, w[prefix + "q_norm.weight"]).transpose(1, 2)  # [B,N,T,D | 1,16,16,256 | bf16 | 头内连续]
@@ -197,12 +201,12 @@ def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, 
     output = attention.transpose(1, 2)  # [B,T,N,D | 1,16,16,256 | bf16 | 头内连续]
     weighted = output * gate.sigmoid()  # [B,T,N,D | 1,16,16,256 | bf16 | 头内连续]
     joined = weighted.reshape(batch, tokens, heads * HEAD)  # [B,T,ND | 1,16,4096 | bf16 | 行主序]
-    return F.linear(joined, w[prefix + "o_proj.weight"])
+    return linear(joined, w, prefix + "o_proj.weight", projections)
 
 
 def dense_hidden(ids: torch.Tensor, w: Weights, cfg: dict, group: torch.distributed.ProcessGroup | None = None,
                  cache: Cache | None = None, position: torch.Tensor | None = None,
-                 plan: Plan | None = None, switch: tuple | None = None) -> torch.Tensor:
+                 plan: Plan | Projections | None = None, switch: tuple | None = None) -> torch.Tensor:
     """背景：4B有32层，每4层依次执行3次DeltaNet和1次FullAttention。
     前因：35B每层需要专家路由，不能进入此稠密MLP路径。
     过程：先校验结构，再按真实顺序执行两次归一化、子层与残差相加。
@@ -221,21 +225,23 @@ def dense_hidden(ids: torch.Tensor, w: Weights, cfg: dict, group: torch.distribu
     angles = torch.outer(positions, inv)  # [T,R/2 | 16,32 | fp32 | 行主序]
     phase = torch.cat((angles, angles), dim=-1)  # [T,R | 16,64 | fp32 | 末维连续]
     cos, sin = phase.cos().to(x.dtype), phase.sin().to(x.dtype)  # [T,R | 16,64 | bf16 | 广播]
+    projections = plan if isinstance(plan, Projections) else None
     for layer, kind in enumerate(cfg["layer_types"]):
         prefix = f"layers.{layer}."
         norm = rms(x, w[prefix + "input_layernorm.weight"])  # [B,T,H | 1,16,2560 | bf16 | 末维连续]
         norm = exchange(norm, group, True)
         if kind == "linear_attention":
-            projected = delta(norm, w, prefix + "linear_attn.", cache, position is not None)
+            projected = delta(norm, w, prefix + "linear_attn.", cache, position is not None, projections)
         else:
-            projected = full_attention(norm, w, prefix + "self_attn.", cos, sin, cache, position)
+            projected = full_attention(norm, w, prefix + "self_attn.", cos, sin, cache, position, projections)
         x = x + exchange(projected, group, False, switch)
         norm = rms(x, w[prefix + "post_attention_layernorm.weight"])  # [B,T,H | 1,16,2560 | bf16 | 末维连续]
         norm = exchange(norm, group, True)
-        if plan is None:
-            gate = F.silu(F.linear(norm, w[prefix + "mlp.gate_proj.weight"]))  # [B,T,I | 64,1,2304 | bf16 | TP4列分片]
-            up = F.linear(norm, w[prefix + "mlp.up_proj.weight"])  # [B,T,I | 64,1,2304 | bf16 | TP4列分片]
-            down = F.linear(gate * up, w[prefix + "mlp.down_proj.weight"])  # [B,T,H | 64,1,2560 | bf16 | 部分和]
+        if not isinstance(plan, Plan):
+            common = pack_input(norm, projections) if projections and projections.reuse else None
+            gate = F.silu(linear(norm, w, prefix + "mlp.gate_proj.weight", projections, common))  # [B,T,I | 64,1,2304 | bf16 | TP4列分片]
+            up = linear(norm, w, prefix + "mlp.up_proj.weight", projections, common)  # [B,T,I | 64,1,2304 | bf16 | TP4列分片]
+            down = linear(gate * up, w, prefix + "mlp.down_proj.weight", projections)  # [B,T,H | 64,1,2560 | bf16 | 部分和]
         else:
             down = mlp(norm, prefix, plan)
         x = x + exchange(down, group, False, switch)

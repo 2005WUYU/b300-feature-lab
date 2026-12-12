@@ -1,0 +1,187 @@
+{
+  "prefill_mode": "shared",
+  "batch_repack": false,
+  "setup_by_width_ms": {
+    "144": 4962.9765625,
+    "145": 233.7044677734375,
+    "141": 221.8321533203125,
+    "140": 232.4188995361328,
+    "139": 232.6885223388672,
+    "143": 217.95303344726562,
+    "142": 231.77105712890625,
+    "146": 228.103515625
+  },
+  "requested_updates": 300,
+  "eval_every": 100,
+  "batch_limit": 1024,
+  "utc": "2026-12-12T17:29:34.461068+00:00",
+  "seed": 2026,
+  "model": "Qwen/Qwen3.5-4B-Base",
+  "steps": 400,
+  "updates": 300,
+  "shard_bytes": 2103142528,
+  "peak_bytes": [
+    47024464384,
+    47024464384,
+    47024464384,
+    47024464384,
+    10867688448,
+    10867688448,
+    10867688448,
+    10867688448
+  ],
+  "learning_rate": 2e-07,
+  "projections": "sr",
+  "backend": "cute",
+  "tis": false,
+  "trace_batch": 0,
+  "multimem": false,
+  "mlp_step": 0,
+  "fused_pack": false,
+  "decode_pack": "plain",
+  "join_gate_up": false,
+  "inline_gain": false,
+  "evaluation": {
+    "before": {
+      "version": 0,
+      "total": 1024,
+      "correct": 190,
+      "novel": 917,
+      "novel_correct": 140
+    },
+    "update-100": {
+      "version": 100,
+      "total": 1024,
+      "correct": 283,
+      "novel": 917,
+      "novel_correct": 234
+    },
+    "update-200": {
+      "version": 200,
+      "total": 1024,
+      "correct": 310,
+      "novel": 917,
+      "novel_correct": 249
+    },
+    "after": {
+      "version": 300,
+      "total": 1024,
+      "correct": 335,
+      "novel": 917,
+      "novel_correct": 271
+    }
+  },
+  "max_drift": 31.424854278564453,
+  "completed": true,
+  "commit": "66ffc182c0788f4434c4aa62d69030c4bb9f1ffe",
+  "sources": {
+    "blackwell_gemm.py": "f5ab4fd8325cbda06f12c1f3ffa7fc46f094888928e22b61fcf75a77acd4ade4",
+    "ep_route.cu": "de69b1415bebd1c1222779afb4fdab5a5c7e52f1e12b5c0579cedae371f7eb92",
+    "moe_clc.py": "b82833b059b0ac53b32773eb9d5150405e02e6802b10081742e51cedae60fcc2",
+    "multimem.cu": "da7c5d8dc231062622cb8b2afb8c60678004d4b5e68cb3961358977403d5398e",
+    "multimem.py": "5bea99b9cc1fc0e69e98b2ea42c493af89778b9a4d7547d075eeea13617be81e",
+    "nvfp4.py": "07851afc34ba5fe519a03c4b575ab21e46c785df10425cc6cf9d5bc9834e5850",
+    "refresh_fp4.cuh": "8ce5b4e7575566710df6292348a76f3d69675b0eb69aaaacabccbbcdda93010c",
+    "round_fp4.cu": "97c6476f8df3b4e2de86cf61642d54d4192d8c32542bbda19e923c97c789ac9e",
+    "train_fp4.cu": "12d585779e40acdcfd9c4d88ec5b1789fe303cc0f2901e79d75d9c1f080d4527",
+    "b300_ep.py": "0b996a1c876df14279d0f926af6151ae54dbdb92d65b9a649617bd279d6aa866",
+    "b300_fp4_train.py": "02dab0c0f6aad879fd75a578c4996947be5f9d38d17c3129e481c73829571c39",
+    "b300_infer.py": "8fda990b0863f166ab7882e43b807156cdd414b2b81b3d5e887378909c01ce7c",
+    "b300_linear.py": "f3f63f4a97b9eef987a8e7481facb271a513360aedeb1247a40aa292fb139a98",
+    "b300_micro_rl.py": "971af69aa0dfc49390ba1656ea47c0c690bc5d17919fc8e44fe8574bbfa17b98",
+    "b300_mlp.py": "3c236eec26b8eaf6280015c953a0b560cb8ca2f7b183d07829a504e891484cca",
+    "b300_prefill.py": "f5cd9e2a8656699daabe1a0ae0072b4c1e69777fad2c613e4327048e10d0ecbe",
+    "b300_rollout.py": "51f6618f2ec4fd07aeae17eb4553ea4095d8b7b910becbc9535e7710a7b39d0c",
+    "b300_tp.py": "0571944fe1b9a15450e703573fb2e4f3a6796ba53c63ef4265de2997ee0512f0",
+    "b300_train.py": "bb4cb0715140969c21ccc60ad037fed38876dad91dacbcaafa6c87a18af758fc",
+    "ablation.py": "222ec47a7bac1fe5e4faca0d37efeb8d68e16159b7710dae0cda0a7a3590abb8",
+    "check_dense_tp.py": "ae89329d1bfd4d337f0a2357566b8122cbc7585c5f669a5fbf4c353fde67fea3",
+    "check_ep.py": "1bbe1162ce20998cda7e64c93e6c5b45b98049139ed3e914d103655e7720a9c8",
+    "check_readability_gate.py": "e0eb21ee0ea92b42f032d9312e5a3007ea1443a47757f4916561e766437a1413",
+    "compare_gemm.py": "136b4a6022cd05c52922db847a8ac7d89f8be4077a31f0c8619478c394b6f7b0",
+    "countdown_loop.py": "afced85457939d39e668e32aa24b275bd2cd6f6659c0a9e121263fcbbd8ca0bb",
+    "countdown_step.py": "1753056deb42b32b14cdf35bfd97a3f2b21c83acd745d423e0fb12bdb07734b2",
+    "cublas_reference.cu": "d376c320d3cce348be40af7e157e7026cb11ad41f96f25ad0c38bfe43abad761",
+    "grpo_log.py": "f673c1e623c4748005aebb5228e6a7f95ac6afa34ce72b7fb424660c549fe1d2",
+    "moe_reference.py": "40feedd390e652a483663f4621936b75df9209c843eabbb1e6e0e439ed883054",
+    "moe_routes.py": "cc80e624d9abe2e8f99ac7601e180c54947f1de0ccb88901af08857f55c34bd0",
+    "moe_tail.py": "a059b10de87b805dccf5d8eafbcfd8f34e9748ad3328ea8e30042c6606ae6d83",
+    "native_gemm.py": "cf01a947d57db11e752ba00b94f82f721313f57c1ce419d78108cc5d5e65e47e",
+    "prepare_assets.py": "11fbc2426f2efd6057354ac4a838cb776e9269bf91727889404e57174ccacc5f",
+    "prepare_ep_reference.py": "aa3091551afab4f88086c1105ef301a2deff19e8eafe421bef6fc3e4e2c654d5",
+    "prepare_fp4_train.py": "58d1e08353e428e5c386ef1dccfb355560c2c4c4e43fb293329cec5694ccf366",
+    "profile_decode.py": "135ef8f0a0eecabadc1160e92dc9cd4e64821ca11b87f4eec406993f59871c14",
+    "profile_ep.py": "f20b374267f789641b8e18282cb34082d9b38888da0c3ce468b6d4b6472b0350",
+    "profile_ep_balance.py": "a31d6240666cd0b295280634d6838a0b0754ce29b762f68f77957183cbdc2f0b",
+    "profile_ep_local.py": "d20165468642d7df42d4bdc08bc17e58d7bd32beddfcc6a4373949d602723263",
+    "profile_fp4_train.py": "51a3ee5c1da1ba823e6b02f82c7ff36e2d13562297818d4993c1370ff3e2e0ed",
+    "profile_gemm.py": "b570fad082576be23c812a4def1e395fe95f1761258de80d80e47b248ab7f0e2",
+    "profile_moe.py": "05aabefd0ef77f06b2f554f4a71aca296d4c1f03fb33c22cee8c988f1c495e1e",
+    "profile_moe_tail.py": "7448e595a242a9cce867e8a015ad80251bfebe6ddf80c19243939870c97ae325",
+    "profile_pack.py": "e6adac7a9836434b73703e9332c6c3d751e3262552e393f3c59a8d1f92b09057",
+    "profile_pipeline.py": "7d56b0bcaef855a57e8bdd83585efd75c9be764f4e5c4ee6f338463a60935391",
+    "profile_prefix.py": "056979dc48f229a2b5a72cb789bf14963e9aa7fcbb9f43975dad8bb9c31fab13",
+    "profile_refresh.py": "4cdd2eda8196b8c4e8f3ed16ef7a5c0d58dd0f23863dbbaaf2c0f5b348ac7e61",
+    "rewards.py": "0bb65f6f667cd5616abe707826f260aed347985195cd56b7aa2a20e281d174d8",
+    "run_local.sh": "86186a60e8f914bfee4a1be4917ad830b67424a6719b9db630608b2037c89cec",
+    "trace_ep.py": "4887a502062920ee8212bacd8136d7050866651f9ce20e217117122d098c7f39",
+    "trace_grpo.py": "7780d5d5f4393b98036401a89084d99804ce215d4d3be1017726d7e92406c034",
+    "trace_prefill.py": "3a463b176962bbdf9944fbadd96c97476686341e976bdf4563c965d4caab6bde",
+    "verify_ep.py": "4029b844e0bf305f664aca97ccb1ff78f2a3ff240a079078b564ca9cb05409d5",
+    "verify_ep_evidence.py": "588004dfda2cd2bfc2954a2c4bb53d8e309f5d4f2062d89cf6415f093ad6b7a4",
+    "verify_linear.py": "549afece30f3027fe366385cadf646436244cf1de1b02d83263b98bce6ef59e6",
+    "verify_pipeline.py": "36483aa73525a010fae7a09e3ee99bdee5b782ae2b5948cdb597be5a39696823",
+    "verify_prep.py": "03b1bf800b5c00dc10b9cd6ea20842a582bddae5d75f3d44b36972f696763a95"
+  },
+  "dirty": true,
+  "model_revision": "1001bb4d826a52d1f399e183466143f4da7b741b",
+  "task_revision": "408f70d177020686d34a56bba5952feb45aaaee4",
+  "projection_counts": [
+    {
+      "y": 80000,
+      "dx": 60000,
+      "dw": 60000
+    },
+    {
+      "y": 80000,
+      "dx": 60000,
+      "dw": 60000
+    },
+    {
+      "y": 80000,
+      "dx": 60000,
+      "dw": 60000
+    },
+    {
+      "y": 80000,
+      "dx": 60000,
+      "dw": 60000
+    },
+    {
+      "refresh": 401,
+      "verified": 2
+    },
+    {
+      "refresh": 401,
+      "verified": 2
+    },
+    {
+      "refresh": 401,
+      "verified": 2
+    },
+    {
+      "refresh": 401,
+      "verified": 2
+    }
+  ],
+  "gpu": "NVIDIA B300 SXM6 AC",
+  "torch": "2.13.0+cu130",
+  "cuda": "13.0",
+  "width": 64,
+  "generated": 32,
+  "ipc_verified": true,
+  "directory": "4b-loop-1akxxqjo",
+  "batches_sha256": "01ff029f34afbc50270252303dbf8236e46c67f3bcdf09d86c6a4b01b612dcf5",
+  "answers_sha256": "1dd72e122bf5bc8ad115d5e343afa5dd0d4fb028575b75905b38a5112f51a4ff",
+  "responses": 29696
+}

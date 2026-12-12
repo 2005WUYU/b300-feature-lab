@@ -7,13 +7,10 @@
 
 import argparse
 from collections import defaultdict
-from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
 import random
-import subprocess
 import tempfile
 import time
 
@@ -22,18 +19,20 @@ import torch
 import torch.distributed as dist
 
 from ablation import DENSE, TP
+from grpo_log import BATCH, provenance, schedule, summarize
 from b300_infer import CAPACITY, dense_hidden, load_text
 from b300_mlp import create, repack
+from b300_linear import MODES, Projections, create_projections, keys, verify_refresh
+from b300_linear import refresh as refresh_projections
 from b300_micro_rl import TIMEOUT, WORLD, close_pair, local_group, open_pair, refresh
 from b300_prefill import Prefill, prepare
 from b300_rollout import Decoder, capture, rollout
 from b300_tp import partition, switch_buffer
 from b300_train import advantages, optimizer_tp, train_tp
 from countdown_step import EXAMPLES, GROUP, LEARNING_RATE, STEPS
-from prepare_assets import DATA, LAB, ROOT, check_storage
+from prepare_assets import DATA, LAB, check_storage
 from rewards import COUNTDOWN, TEST, TRAIN, countdown
 
-BATCH = 64
 QUESTIONS = BATCH // GROUP
 
 
@@ -128,60 +127,19 @@ def prompt_batch(rank: int, item: tuple) -> tuple:
     return prompt, bool(greedy)
 
 
-def summarize(folder: Path, rows: list[dict], args: argparse.Namespace, size: int, peaks: list[int],
-              manifests: list) -> None:
-    """背景：贪心评估每题1条，训练每题8条，两者的统计口径不同。
-    前因：只算训练奖励或把第一轮编译时间混进稳态均值会误导优化方向。
-    过程：分阶段汇总，保留每条轨迹和每步时间。评估索引精确覆盖且不重复。
-    后果：一份账本可以核对采样时的版本、更新次数及训练前后独立分数。
-    """
-    train = [r for r in rows if r["phase"] == "train"]
-    results = {}
-    for phase in ("before", "after"):
-        items = [item for row in rows if row["phase"] == phase for item in row["items"]]
-        assert sorted(x["index"] for x in items) == list(range(TRAIN, TRAIN + args.evaluate)), "评估题索引不完整"
-        fresh = [x for x in items if not x["overlap"]]
-        results[phase] = dict(total=len(items), correct=sum(x["reward"] == 1 for x in items),
-                              novel=len(fresh), novel_correct=sum(x["reward"] == 1 for x in fresh))
-    steady = train[1:]
-    keys = ("prefill_ms", "decode_ms", "rollout_ms", "judge_ms", "train_ms", "refresh_ms", "verify_ms", "repack_ms", "total_ms")
-    means = {key: sum(r[key] for r in steady) / len(steady) for key in keys} if steady else {}
-    setup = {r["width"]: r["setup_ms"] for r in train if r["setup_ms"] > 0}
-    info = dict(prefill_mode=args.prefill, batch_repack=args.batch_repack, setup_by_width_ms=setup,
-                commit=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
-                dirty=bool(subprocess.check_output(["git", "status", "--porcelain"])),
-                utc=datetime.now(timezone.utc).isoformat(), seed=args.seed, model=DENSE, steps=len(train),
-                updates=train[-1]["optimizer_step"], shard_bytes=size, peak_bytes=peaks, learning_rate=args.lr,
-                multimem=args.multimem, mlp_step=args.mlp_step, fused_pack=args.fused_pack,
-                decode_pack=args.decode_pack, join_gate_up=args.join_gate_up, inline_gain=args.inline_gain,
-                mean_after_first=means, evaluation=results, max_drift=max(r["drift_max"] for r in train))
-    files = ("b300_tp.py", "b300_infer.py", "b300_micro_rl.py", "b300_mlp.py", "b300_rollout.py", "b300_train.py", "b300_prefill.py")
-    refs = [ROOT / "02_whitebox_engine" / name for name in files] + [Path(__file__)]
-    refs.extend(ROOT / "01_kernels_cute_ptx" / name for name in ("blackwell_gemm.py", "multimem.py", "nvfp4.py", "round_fp4.cu", "refresh_fp4.cuh", "multimem.cu"))
-    info["sources"] = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in refs}
-    info.update(gpu=torch.cuda.get_device_name(), torch=torch.__version__, cuda=torch.version.cuda,
-                mlp_directories=manifests, width=BATCH, generated=STEPS, ipc_verified=True)
-    notes = ["# 4B常驻采样与训练", "", f"{info['utc']}，{info['commit']}，工作区有修改={info['dirty']}。",
-             f"{info['gpu']}，CUDA{info['cuda']}，PyTorch{info['torch']}，种子{args.seed}。",
-             f"采样MLP步长{args.mlp_step}，0代表BF16。融合打包={args.fused_pack}，解码多播={args.multimem}，训练使用BF16。",
-             f"单词解码打包={args.decode_pack}，合并gate与up={args.join_gate_up}，投影内缩放={args.inline_gain}。",
-             f"采样预填充={args.prefill}，批量刷新={args.batch_repack}，分长度准备合计{sum(setup.values()):.2f}毫秒。",
-             f"每批{BATCH}条，每条生成{STEPS}个词。{len(train)}批，实际更新{info['updates']}次。",
-             f"每对卡传输{size}字节，另以NCCL逐字节验证。训练前后贪心评估各{args.evaluate}题。",
-             "首批、按长度预热及编译不计入以下均值。生成包含预填充、31次解码和广播。",
-             "原始轨迹与每批结果见batches.jsonl，题目准确率、分片及源码摘要见summary.json。", "",
-             "|阶段|均值/毫秒|", "|---|---:|"]
-    notes.extend(f"|{name}|{value:.3f}|" for name, value in means.items())
-    (folder / "record.md").write_text("\n".join(notes) + "\n")
-    (folder / "summary.json").write_text(json.dumps(info, indent=2, allow_nan=False))
-    print(json.dumps({k: v for k, v in info.items() if k != "sources"}, allow_nan=False), flush=True)
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="4B的4+4常驻Countdown训练与独立贪心评估")
     parser.add_argument("--steps", type=int, default=8)
+    parser.add_argument("--updates", type=int, default=0, help="真实更新目标，0表示按steps指定的批数停止")
+    parser.add_argument("--eval-every", type=int, default=0, help="按真实更新数做中测，0表示只做前后测")
     parser.add_argument("--evaluate", type=int, default=0, help="训练前后各评估测试切分的前N题")
     parser.add_argument("--multimem", action="store_true", help="仅在单步解码残差上使用NVSwitch多播归约")
+    parser.add_argument("--projections", choices=("off", *MODES), default="off", help="200个大投影的训推规则")
+    parser.add_argument("--backend", choices=("cute", "native"), default="cute")
+    parser.add_argument("--trace-batch", type=int, default=0, help="仅用于trace_grpo.py对指定训练批做单次采集")
+    parser.add_argument("--reuse-pack", action="store_true", help="相同采样激活的两路或三路投影共用一次打包")
+    parser.add_argument("--pow2-activation", action="store_true", help="只将激活全局增益上取整为2的幂")
+    parser.add_argument("--tis", action="store_true", help="将训练与采样概率比裁剪至0.5至2.0并停止梯度")
     parser.add_argument("--mlp-step", type=int, choices=(0, 64, 96), default=0, help="0为BF16，64和96仅替换采样MLP")
     parser.add_argument("--fused-pack", action="store_true", help="仅对NVFP4前向使用256位读取融合打包")
     parser.add_argument("--decode-pack", choices=("plain", "split", "grid"), default="plain", help="64行解码打包，分别为原路径、双核和协作单核")
@@ -198,12 +156,22 @@ if __name__ == "__main__":
     if not __debug__ or os.environ.get("TMPDIR") != str(LAB / "tmp"):
         raise RuntimeError("请通过run_local.sh启动且启用断言")
     assert 0 < args.steps <= TRAIN // QUESTIONS and 0 <= args.evaluate <= TEST, "训练或评估范围超出数据切分"
+    assert 0 <= args.updates <= args.steps and args.eval_every >= 0, "更新目标与批数不匹配"
+    assert not args.eval_every or args.evaluate and args.updates, "中测需要题数和目标更新数"
     custom = args.fused_pack or args.decode_pack != "plain" or args.join_gate_up or args.inline_gain
     assert not custom or args.mlp_step, "解码优化和融合打包需要开启采样侧NVFP4投影"
     assert not args.batch_repack or args.fused_pack, "批量权重刷新需要融合打包"
-    check_storage(LAB / "runs", 1 << 30)
+    assert 0 <= args.trace_batch <= args.steps, "采集批号不符"
+    assert not args.trace_batch or not args.evaluate and not args.updates, "时间线独立进程只运行固定训练批"
+    assert args.projections == "off" or not args.mlp_step, "完整投影与仅采样MLP不能并用"
+    assert args.projections != "off" or args.backend == "cute", "原生FP4对照需要指定大投影规则"
+    assert not (args.pow2_activation or args.reuse_pack) or args.projections != "off", "打包对照需要NVFP4大投影"
+    check_storage(LAB / "runs", 3 << 30)
     rank = int(os.environ["LOCAL_RANK"])
     assert int(os.environ["WORLD_SIZE"]) == WORLD and rank == int(os.environ["RANK"]), "4+4需要单机8进程"
+    if args.trace_batch and rank in (0, TP):
+        # 分析器已注入本进程，避免编译和反汇编子进程继承注入库。
+        os.environ.pop("LD_PRELOAD", None)
     device = torch.device("cuda", rank)
     torch.cuda.set_device(device)
     torch.cuda.set_stream(torch.cuda.Stream())
@@ -223,21 +191,35 @@ if __name__ == "__main__":
             folder = Path(tempfile.mkdtemp(prefix="4b-loop-", dir=LAB / "runs"))
             print(folder, flush=True)
             tokenizer = AutoTokenizer.from_pretrained(args.model_dir, local_files_only=True, trust_remote_code=False)
-            jobs = iter(batches(args, tokenizer))
             records, version = [], 0
-        plan = None
+            start_info = provenance(folder)
+            jobs = schedule(batches(args, tokenizer), records, args)
+        plan, trainer = None, None
+        if args.projections != "off":
+            keys(weights)
+            if not training:
+                plan = create_projections(args.projections, args.backend, False, args.pow2_activation)
+                plan.reuse = args.reuse_pack
+            elif args.projections != "sampler":
+                trainer = create_projections(args.projections, args.backend, True, args.pow2_activation)
         if not training and args.mlp_step:
             plan = create(args.mlp_step, args.fused_pack, args.decode_pack, args.join_gate_up, args.inline_gain, args.batch_repack)
-        if plan is not None:
-            print(f"rank={rank} {plan.directory}", flush=True)
+        local = trainer if training else plan
+        engine = local.engine if isinstance(local, Projections) else local
+        if engine is not None:
+            print(f"rank={rank} {engine.directory}", flush=True)
         switch = switch_buffer(group) if not training and args.multimem else None
         warmed = set()
         prefills: dict[int, Prefill] = {}
         events = [torch.cuda.Event(enable_timing=True) for _ in range(3)]
         source = open_pair(rank, device, wire.nbytes)
         refresh(rank, source, wire, True)
-        if plan is not None:
+        if isinstance(plan, Projections):
+            refresh_projections(plan, weights)
+            verify_refresh(plan, weights)
+        elif plan is not None:
             repack(plan, weights)
+        batch_id = 0
         while True:
             item = next(jobs, ("end", [])) if rank == 0 else ("end", [])
             prompt, greedy = prompt_batch(rank, item)
@@ -262,6 +244,11 @@ if __name__ == "__main__":
                 warmed.add((greedy, width))
             dist.barrier()
             torch.cuda.synchronize()
+            batch_id += int(not greedy)
+            trace = not greedy and args.trace_batch == batch_id and rank in (0, TP)
+            if trace:
+                torch.cuda.profiler.start()
+                torch.cuda.nvtx.range_push("rollout")
             start = time.perf_counter()
             if training:
                 words = prompt.new_empty((BATCH, STEPS))  # [B,S | 64,32 | int64 | 回答编号]
@@ -273,6 +260,8 @@ if __name__ == "__main__":
             dist.broadcast(logp, TP)
             torch.cuda.synchronize()
             generated = time.perf_counter()
+            if trace:
+                torch.cuda.nvtx.range_pop()
             timings = torch.zeros(3, dtype=torch.float32, device=device)
             if rank == TP:
                 timings[0] = events[0].elapsed_time(events[1])
@@ -294,17 +283,34 @@ if __name__ == "__main__":
                     dist.broadcast(adv, 0, group=group)
                     torch.cuda.synchronize()
                     scored = time.perf_counter()
-                    stats = train_tp(weights, cfg, group, optimizer, prompt, words, logp, lengths, adv)
+                    if trace:
+                        torch.cuda.nvtx.range_push("train")
+                    stats = train_tp(weights, cfg, group, optimizer, prompt, words, logp, lengths, adv, trainer, args.tis)
                     torch.cuda.synchronize()
                     trained = time.perf_counter()
+                    if trace:
+                        torch.cuda.nvtx.range_pop()
                 dist.barrier()
+                if trace:
+                    torch.cuda.synchronize()
+                    torch.cuda.nvtx.range_push("ipc")
                 copied = refresh(rank, source, wire, True)
                 verified = time.perf_counter()
-                if args.mlp_step:
-                    if plan is not None:
+                if trace:
+                    torch.cuda.synchronize()
+                    torch.cuda.nvtx.range_pop()
+                    torch.cuda.nvtx.range_push("repack")
+                if args.mlp_step or args.projections != "off":
+                    if isinstance(plan, Projections):
+                        refresh_projections(plan, weights)
+                    elif plan is not None:
                         repack(plan, weights)
                     dist.barrier()
                     torch.cuda.synchronize()
+                if trace:
+                    torch.cuda.synchronize()
+                    torch.cuda.nvtx.range_pop()
+                    torch.cuda.profiler.stop()
                 if rank == 0:
                     total = (time.perf_counter() - start) * 1000
                     assert stats["optimizer_step"] == version + int(stats["updated"]), "优化器与采样版本不连续"
@@ -317,17 +323,26 @@ if __name__ == "__main__":
                 records.append(row)
                 with (folder / "batches.jsonl").open("a") as file:
                     file.write(json.dumps(row, allow_nan=False) + "\n")
+        if isinstance(plan, Projections):
+            verify_refresh(plan, weights)
         peak = torch.tensor([torch.cuda.max_memory_allocated()], device=device)
         peaks = peak.new_empty(WORLD)
         dist.all_gather_single(peaks, peak)
         manifests = [None] * WORLD
-        dist.all_gather_object(manifests, plan.directory.name if plan is not None else None)
+        manifest = engine.directory.name if engine is not None else None
+        dist.all_gather_object(manifests, manifest)
+        checks = [None] * WORLD
+        dist.all_gather_object(checks, dict(local.counts) if isinstance(local, Projections) else {})
+        if rank == 0:
+            start_info["projection_counts"] = checks
         for pre in prefills.values():
             pre.graph.reset()
         for decoder in graphs.values():
             decoder.graph.reset()
+        if isinstance(plan, Projections):
+            plan.refresh.reset()
         close_pair(rank, source)
         if rank == 0:
-            summarize(folder, records, args, wire.nbytes, peaks.tolist(), manifests)
+            summarize(folder, records, args, wire.nbytes, peaks.tolist(), manifests, start_info)
     finally:
         dist.destroy_process_group()

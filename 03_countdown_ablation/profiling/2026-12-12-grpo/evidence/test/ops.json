@@ -1,0 +1,161 @@
+{
+  "packing": {
+    "_Z10train_pairILb0ELb0ELb0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_": {
+      "rs": 0,
+      "ldg256": 1
+    },
+    "_Z10train_pairILb1ELb0ELb0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_": {
+      "rs": 0,
+      "ldg256": 1
+    },
+    "_Z10train_pairILb0ELb1ELb0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_": {
+      "rs": 16,
+      "ldg256": 1
+    },
+    "_Z10train_pairILb0ELb1ELb1EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_": {
+      "rs": 16,
+      "ldg256": 1
+    },
+    "_Z10train_gainPK14ulonglong4_32aiPfi": {
+      "rs": 0,
+      "ldg256": 1
+    }
+  },
+  "shapes": {
+    "m1024-n2560-k512-cta2": {
+      "sha256": "bdfc1749ba97066e6a7f0af81090ad407dc565af00964b0fdd128e7658678703",
+      "ops": {
+        "UTCOMMA.2CTA.BLOCK16": 6,
+        "UTMALDG.2D.2CTA": 4,
+        "UTMALDG.3D.2CTA": 2,
+        "UTCCP.T.S.2CTA": 27
+      }
+    },
+    "m128-n2048-k2560-cta1": {
+      "sha256": "abd75a863acfdcab2d298ff7bda8d131848e54333e8fe64bf53281759022dbc9",
+      "ops": {
+        "UTCOMMA.BLOCK16": 27,
+        "UTMALDG.2D": 24,
+        "UTMALDG.3D": 4,
+        "UTCCP.T.S": 82
+      }
+    },
+    "m2048-n2560-k512-cta2": {
+      "sha256": "bdfc1749ba97066e6a7f0af81090ad407dc565af00964b0fdd128e7658678703",
+      "ops": {
+        "UTCOMMA.2CTA.BLOCK16": 6,
+        "UTMALDG.2D.2CTA": 4,
+        "UTMALDG.3D.2CTA": 2,
+        "UTCCP.T.S.2CTA": 27
+      }
+    },
+    "m2304-n2560-k512-cta2": {
+      "sha256": "bdfc1749ba97066e6a7f0af81090ad407dc565af00964b0fdd128e7658678703",
+      "ops": {
+        "UTCOMMA.2CTA.BLOCK16": 6,
+        "UTMALDG.2D.2CTA": 4,
+        "UTMALDG.3D.2CTA": 2,
+        "UTCCP.T.S.2CTA": 27
+      }
+    },
+    "m256-n2560-k512-cta2": {
+      "sha256": "bdfc1749ba97066e6a7f0af81090ad407dc565af00964b0fdd128e7658678703",
+      "ops": {
+        "UTCOMMA.2CTA.BLOCK16": 6,
+        "UTMALDG.2D.2CTA": 4,
+        "UTMALDG.3D.2CTA": 2,
+        "UTCCP.T.S.2CTA": 27
+      }
+    },
+    "m2560-n1024-k512-cta2": {
+      "sha256": "797314a8319b055e504b4fa76f68dc144c5df33c717b4a09620ae3ae3a2582a0",
+      "ops": {
+        "UTCOMMA.2CTA.BLOCK16": 6,
+        "UTMALDG.2D.2CTA": 4,
+        "UTMALDG.3D.2CTA": 2,
+        "UTCCP.T.S.2CTA": 27
+      }
+    },
+    "m2560-n2304-k512-cta2": {
+      "sha256": "6e97c045ab59edf2bfb89748f16a471fac7cb2a7d4cbd47ed680b750b30ddbf5",
+      "ops": {
+        "UTCOMMA.2CTA.BLOCK16": 6,
+        "UTMALDG.2D.2CTA": 4,
+        "UTMALDG.3D.2CTA": 2,
+        "UTCCP.T.S.2CTA": 27
+      }
+    },
+    "m512-n1024-k2560-cta2": {
+      "sha256": "d235b7aaa6af0ddb72e18dde6a0b5715eb8a9dd7047e1cc6446261ab1476d5a6",
+      "ops": {
+        "UTCOMMA.2CTA.BLOCK16": 27,
+        "UTMALDG.2D.2CTA": 20,
+        "UTMALDG.3D.2CTA": 8,
+        "UTCCP.T.S.2CTA": 123
+      }
+    },
+    "m512-n2048-k2560-cta2": {
+      "sha256": "8c858474bc022586143551dd1ca3e7278a74466a4626693f1dacb48e6731e853",
+      "ops": {
+        "UTCOMMA.2CTA.BLOCK16": 27,
+        "UTMALDG.2D.2CTA": 20,
+        "UTMALDG.3D.2CTA": 8,
+        "UTCCP.T.S.2CTA": 123
+      }
+    },
+    "m512-n2304-k2560-cta2": {
+      "sha256": "21cf39c210646de153ec1e8174b9aa10f530ca863cfb6857e4b1ae1ed04055c7",
+      "ops": {
+        "UTCOMMA.2CTA.BLOCK16": 27,
+        "UTMALDG.2D.2CTA": 20,
+        "UTMALDG.3D.2CTA": 8,
+        "UTCCP.T.S.2CTA": 123
+      }
+    },
+    "m512-n256-k2560-cta2": {
+      "sha256": "dcfe9c3a07f91fae2ca4535a83cd54a2855b084d6fd29ee87fb57150c23bc523",
+      "ops": {
+        "UTCOMMA.2CTA.BLOCK16": 27,
+        "UTMALDG.2D.2CTA": 20,
+        "UTMALDG.3D.2CTA": 8,
+        "UTCCP.T.S.2CTA": 123
+      }
+    },
+    "m512-n2560-k1024-cta2": {
+      "sha256": "8799a28bfbef9828d43f1ceadfdcd0682037ffd1050d023da7967a35cd2e6e3b",
+      "ops": {
+        "UTCOMMA.2CTA.BLOCK16": 11,
+        "UTMALDG.2D.2CTA": 8,
+        "UTMALDG.3D.2CTA": 4,
+        "UTCCP.T.S.2CTA": 51
+      }
+    },
+    "m512-n2560-k2048-cta2": {
+      "sha256": "d184a6f2aabbd30630aa12b5a7f4e49c4d74729a0c782d6c61ba183bddc5291b",
+      "ops": {
+        "UTCOMMA.2CTA.BLOCK16": 22,
+        "UTMALDG.2D.2CTA": 16,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 99
+      }
+    },
+    "m512-n2560-k2304-cta2": {
+      "sha256": "75759be338ff26352ed1a0f9380080e154c197a8a95708fc4f9a5e61ad727456",
+      "ops": {
+        "UTCOMMA.2CTA.BLOCK16": 24,
+        "UTMALDG.2D.2CTA": 18,
+        "UTMALDG.3D.2CTA": 6,
+        "UTCCP.T.S.2CTA": 108
+      }
+    },
+    "m512-n2560-k256-cta2": {
+      "sha256": "4e79a1669f6b7bad8246997eac4f8d9629985cd2e22bc29500088e1547208449",
+      "ops": {
+        "UTCOMMA.2CTA.BLOCK16": 3,
+        "UTMALDG.2D.2CTA": 2,
+        "UTMALDG.3D.2CTA": 2,
+        "UTCCP.T.S.2CTA": 15
+      }
+    }
+  }
+}

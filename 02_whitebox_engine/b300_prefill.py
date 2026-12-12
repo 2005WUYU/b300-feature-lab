@@ -12,6 +12,7 @@ import torch.distributed as dist
 
 from b300_infer import Cache, Weights, dense_hidden
 from b300_mlp import Plan
+from b300_linear import Projections
 
 
 @dataclass
@@ -42,7 +43,7 @@ def fanout(cache: Cache, target: Cache, copies: int) -> None:
 
 @torch.no_grad()
 def prepare(prompt: torch.Tensor, w: Weights, cfg: dict, group: dist.ProcessGroup, target: Cache,
-            plan: Plan | None, copies: int) -> Prefill:
+            plan: Plan | Projections | None, copies: int) -> Prefill:
     """背景：每个提示长度只需初始化一次通信、注意力内核和CuTe投影。
     前因：捕获期间创建外部缓存可能改变后续重复使用的指针。
     过程：先在同一流上预热，捕获从提示到末词和缓存写回的操作。

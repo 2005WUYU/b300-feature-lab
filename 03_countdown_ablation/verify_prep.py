@@ -120,6 +120,7 @@ if __name__ == "__main__":
             "gpu": args.gpu, "elf": args.elf}
     (folder / "inputs.json").write_text(json.dumps(info, indent=2))
     execute(folder, "readability", [PYTHON, str(SCRIPTS / "check_readability_gate.py")])
+    execute(folder, "grpo-evidence", [PYTHON, str(SCRIPTS / "verify_grpo_evidence.py")])
     for model in (DENSE, MOE, INFERENCE):
         execute(folder, Path(model).name, [PYTHON, str(SCRIPTS / "ablation.py"), "--model", model])
     cd, gsm = locate(COUNTDOWN), locate(GSM8K)
@@ -144,6 +145,7 @@ if __name__ == "__main__":
         execute(folder, "multimem", [*eight, str(KERNELS / "multimem.py")])
         execute(folder, "ep4", [*four, str(SCRIPTS / "verify_ep.py")])
         execute(folder, "nvfp4", [PYTHON, str(KERNELS / "nvfp4.py")])
+        execute(folder, "linear", [PYTHON, str(SCRIPTS / "verify_linear.py"), "--model-dir", dense_dir])
         execute(folder, "prefill", [PYTHON, str(ENGINE / "b300_infer.py"), "--model-dir", dense_dir])
         execute(folder, "train-head", [*four, str(ENGINE / "b300_train.py"), "--model-dir", dense_dir])
         execute(folder, "dense-tp4", [*four, str(SCRIPTS / "check_dense_tp.py"), "--model-dir", dense_dir])
