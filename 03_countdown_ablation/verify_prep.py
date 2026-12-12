@@ -121,6 +121,7 @@ if __name__ == "__main__":
     (folder / "inputs.json").write_text(json.dumps(info, indent=2))
     execute(folder, "readability", [PYTHON, str(SCRIPTS / "check_readability_gate.py")])
     execute(folder, "grpo-evidence", [PYTHON, str(SCRIPTS / "verify_grpo_evidence.py")])
+    execute(folder, "mesh-evidence", [PYTHON, str(SCRIPTS / "verify_mesh_evidence.py")])
     for model in (DENSE, MOE, INFERENCE):
         execute(folder, Path(model).name, [PYTHON, str(SCRIPTS / "ablation.py"), "--model", model])
     cd, gsm = locate(COUNTDOWN), locate(GSM8K)

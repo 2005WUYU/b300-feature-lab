@@ -1,5 +1,5 @@
 """【本文件在全系统中的位置与建议Review阅读顺序】【建议Review阅读顺序第2/4步】
-背景：采样组4卡各有62080个词和32层本地分片。
+背景：采样组4卡各有62080个词和模型各层本地分片。
 前因：每步重放完整提示或汇集整张248320列词表会重复读取此前全部位置。
 过程：首轮按提示填充缓存，随后用单步CUDA图，跨卡只交换每行局部获胜词与分母统计。
 后果：缓存与权重地址固定，重复采样以原位写入的最新权重重新预填充。
@@ -11,22 +11,23 @@ import torch
 import torch.distributed as dist
 
 from ablation import TP
-from b300_infer import CAPACITY, Cache, Weights, dense_hidden
+from b300_infer import CAPACITY, Cache, Weights
+from b300_mesh import Mesh
 from b300_train import SHARD
 from b300_mlp import Plan
 from b300_linear import Projections
-from b300_prefill import Prefill, replay
+from b300_prefill import Prefill, forward, replay
 
 
 @dataclass
 class Decoder:
-    """64条轨迹复用32层状态、词号和位置，图外保存每步生成结果。"""
+    """64条轨迹复用各层状态、词号和位置，图外保存每步生成结果。"""
     cache: Cache
     ids: torch.Tensor
     pos: torch.Tensor
     logp: torch.Tensor
     graph: torch.cuda.CUDAGraph
-    plan: Plan | Projections | None
+    plan: Plan | Projections | Mesh | None
     greedy: bool
     switch: tuple | None
 
@@ -58,7 +59,7 @@ def advance(d: Decoder, w: Weights, cfg: dict, group: dist.ProcessGroup, greedy:
     过程：先消费缓冲区中的词，记录新词与概率，最后在设备上将位置加1。
     后果：每次图重放推进一个位置，无需在循环中读取设备标量。
     """
-    h = dense_hidden(d.ids, w, cfg, group, d.cache, d.pos, d.plan, d.switch)  # [B,1,H | 64,1,2560 | bf16 | 单位置]
+    h = forward(d.ids, w, cfg, group, d.cache, d.pos, d.plan, d.switch)  # [B,1,H | 64,1,2560或2048 | bf16 | 单位置]
     ids, prob = draw(h[:, 0], w["lm_head.weight"], group, greedy)
     d.ids[:, 0].copy_(ids)
     d.logp.copy_(prob)
@@ -67,18 +68,18 @@ def advance(d: Decoder, w: Weights, cfg: dict, group: dist.ProcessGroup, greedy:
 
 @torch.no_grad()
 def capture(prompt: torch.Tensor, w: Weights, cfg: dict, group: dist.ProcessGroup, greedy: bool,
-            plan: Plan | Projections | None = None, switch: tuple | None = None) -> Decoder:
-    """背景：8个注意力层与24个DeltaNet层都需保持状态地址不变。
+            plan: Plan | Projections | Mesh | None = None, switch: tuple | None = None) -> Decoder:
+    """背景：完整注意力层与DeltaNet层都需保持状态地址不变。
     前因：捕获期首次申请模块、初始化集合通信或编译内核可能使捕获失败。
-    过程：同流预热完整前向和单步，随后只捕获32层单词前向、归约、抽样及状态推进。
+    过程：同流预热完整前向和单步，随后只捕获各层单词前向、归约、抽样及状态推进。
     后果：每批先在图外重填所有层的状态，再复用同一张图。
     """
     batch, length = prompt.shape
     assert 0 < length <= CAPACITY - 3 and batch > 0, "预热至少需要3个空闲位置"
     d = Decoder({}, prompt[:, -1:].clone().contiguous(), prompt.new_tensor([length]),
                 torch.empty(batch, dtype=torch.float32, device=prompt.device), torch.cuda.CUDAGraph(), plan, greedy, switch)
-    dense_hidden(prompt, w, cfg, group, d.cache, plan=d.plan)
-    assert len(d.cache) == 32, "所有32层都必须创建缓存"
+    forward(prompt, w, cfg, group, d.cache, plan=d.plan)
+    assert len(d.cache) == len(cfg["layer_types"]), "所有层都必须创建缓存"
     for _ in range(3):
         advance(d, w, cfg, group, greedy)
     torch.cuda.synchronize()
@@ -103,7 +104,7 @@ def rollout(d: Decoder, prompt: torch.Tensor, w: Weights, cfg: dict, group: dist
     logp = d.logp.new_empty((steps, batch))  # [S,B | 32,64 | fp32 | 与词号同序]
     events[0].record()
     if pre is None:
-        h = dense_hidden(prompt, w, cfg, group, d.cache, plan=d.plan)[:, -1, :]  # [B,H | 64,2560 | bf16 | 提示末词]
+        h = forward(prompt, w, cfg, group, d.cache, plan=d.plan)[:, -1, :]  # [B,H | 64,2560或2048 | bf16 | 提示末词]
     else:
         assert not greedy, "独立评估沿用全批预填充"
         h = replay(pre, prompt, d.cache)

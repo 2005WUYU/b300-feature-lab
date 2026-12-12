@@ -1,0 +1,106 @@
+[
+  {
+    "rank": 0,
+    "rows": 23,
+    "empty": 30,
+    "relative": {
+      "output": 0.0,
+      "input": 0.002894157310947776,
+      "gate.weight": 0.0,
+      "experts.gate_up_proj": 7.945287507027388e-05,
+      "experts.down_proj": 0.0,
+      "shared_expert_gate.weight": 0.0,
+      "shared_expert.gate_proj.weight": 0.0,
+      "shared_expert.up_proj.weight": 0.0,
+      "shared_expert.down_proj.weight": 0.0
+    }
+  },
+  {
+    "rank": 0,
+    "rows": 257,
+    "empty": 1,
+    "relative": {
+      "output": 0.0,
+      "input": 0.002527139848098159,
+      "gate.weight": 0.0,
+      "experts.gate_up_proj": 5.7063214626396075e-05,
+      "experts.down_proj": 0.0,
+      "shared_expert_gate.weight": 0.0,
+      "shared_expert.gate_proj.weight": 0.0,
+      "shared_expert.up_proj.weight": 0.0,
+      "shared_expert.down_proj.weight": 0.0
+    }
+  },
+  {
+    "rank": 1,
+    "rows": 23,
+    "empty": 32,
+    "relative": {
+      "output": 0.0,
+      "input": 0.0022961313370615244,
+      "gate.weight": 0.0,
+      "experts.gate_up_proj": 7.873194408603013e-05,
+      "experts.down_proj": 0.0
+    }
+  },
+  {
+    "rank": 1,
+    "rows": 257,
+    "empty": 2,
+    "relative": {
+      "output": 0.0,
+      "input": 0.002492091618478298,
+      "gate.weight": 0.0,
+      "experts.gate_up_proj": 9.476936975261196e-05,
+      "experts.down_proj": 0.0
+    }
+  },
+  {
+    "rank": 2,
+    "rows": 23,
+    "empty": 35,
+    "relative": {
+      "output": 0.0,
+      "input": 0.0015001633437350392,
+      "gate.weight": 0.0,
+      "experts.gate_up_proj": 1.9866858565364964e-05,
+      "experts.down_proj": 0.0
+    }
+  },
+  {
+    "rank": 2,
+    "rows": 257,
+    "empty": 0,
+    "relative": {
+      "output": 0.0,
+      "input": 0.0024917679838836193,
+      "gate.weight": 0.0,
+      "experts.gate_up_proj": 8.294401777675375e-05,
+      "experts.down_proj": 0.0
+    }
+  },
+  {
+    "rank": 3,
+    "rows": 23,
+    "empty": 31,
+    "relative": {
+      "output": 0.0,
+      "input": 0.002331229392439127,
+      "gate.weight": 0.0,
+      "experts.gate_up_proj": 5.929618055233732e-05,
+      "experts.down_proj": 0.0
+    }
+  },
+  {
+    "rank": 3,
+    "rows": 257,
+    "empty": 3,
+    "relative": {
+      "output": 0.0,
+      "input": 0.0022814548574388027,
+      "gate.weight": 0.0,
+      "experts.gate_up_proj": 6.877746636746451e-05,
+      "experts.down_proj": 0.0
+    }
+  }
+]

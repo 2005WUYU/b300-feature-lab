@@ -45,7 +45,7 @@ def batch_stats(row: dict, state: int, number: int, seen: set[int]) -> dict:
     digest = hashlib.sha256(json.dumps(ids).encode()).hexdigest()
     stats = dict(batch=number, questions_sha256=digest, varied=varied, distinct=distinct,
                  zero=counts[0], legal_wrong=counts[0.1], correct=counts[1])
-    stats.update({k: v for k, v in row.items() if k not in ("items", "phase")})
+    stats.update({k: v for k, v in row.items() if k not in ("items", "phase", "start_ns", "end_ns")})
     return stats
 
 
@@ -69,7 +69,7 @@ def score(phases: dict[str, list], versions: dict[str, int]) -> list[dict]:
     return table
 
 
-def audit(path: Path, data: list[dict]) -> tuple[list[dict], list[dict]]:
+def audit(path: Path, data: list[dict], limit: int = 32) -> tuple[list[dict], list[dict]]:
     """背景：原始日志按时间混合训练和评估，末尾也可能没有完成目标。
     前因：失败轮没有summary.json，重判不能依赖成功退出。
     过程：从本地固定切分构造等价集合，复用规则判分器核对文本，逐批推进版本。
@@ -86,7 +86,7 @@ def audit(path: Path, data: list[dict]) -> tuple[list[dict], list[dict]]:
             assert row["version"] == state, "采样未读取上轮版本"
             for item in row["items"]:
                 r = data[item["index"]]
-                assert 0 < item["length"] <= 32, "回答长度越界"
+                assert 0 < item["length"] <= limit, "回答长度越界"
                 assert item["reward"] == countdown(item["text"], r["nums"], r["target"]), "重判不同"
                 if phase != "train":
                     same = (r["target"], tuple(sorted(r["nums"]))) in known
@@ -125,7 +125,10 @@ if __name__ == "__main__":
     folder = Path(tempfile.mkdtemp(prefix="audit-grpo-", dir=LAB / "runs"))
     source = args.countdown_dir / next(iter(DATA[COUNTDOWN]))
     records = pq.read_table(source, columns=["nums", "target"]).slice(0, TRAIN + TEST).to_pylist()
-    steps, tests = audit(args.log, records)
+    summary = args.log.with_name("summary.json")
+    limit = json.loads(summary.read_text())["generated"] if summary.exists() else 32
+    assert limit in (32, 64, 96), "不支持的生成长度"
+    steps, tests = audit(args.log, records, limit)
     export_table(folder / "steps.csv", steps)
     export_table(folder / "eval.csv", tests)
     print(folder)

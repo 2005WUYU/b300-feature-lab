@@ -14,7 +14,8 @@
 |跨卡归约与模型更新耗时多少|内联PTX的multimem、NVSwitch、CUDA IPC和CUDA图地址复用|[四训四采的逐步记录](2026-12-12-4b/README.md)，多播路径含缓冲复制与屏障，IPC另做逐字节核对|通信与计算重叠、单链路上限|
 |TMA、UTCCP与乘加能否更好重叠|双CTA、刻度缓冲深度、独立生产Warp与TMEM布局|[14种调度及两轮训练投影](2026-12-12-pipeline/README.md)，预打包收益在加入量化后消失|真实层间间隔与不同训练批量|
 |训练的两种矩阵方向如何量化|16×16权重刻度、共享内存转置与异或列号、cvt.rs随机舍入和Philox|[下投影的Y、dX、dW与原生对照](2026-12-12-fp4-train/README.md)，区分预打包和含量化的耗时|多层误差累计、真实前后向间隔及梯度更新|
-|200个投影如何贯穿采样、反传与权重更新|sm_103a的K96、双CTA、2D块刻度、PTX随机舍入、图内激活复用和四对IPC|[300次实际更新与双角色时间线](2026-12-12-grpo/README.md)、[逐批回放](2026-12-12-grpo/report.html)、[同输入原生对照](2026-12-12-grpo/evidence/fixed/summary.json)|长推理、跨种子复现、35B整体训练和全部消融|
+|200个投影如何贯穿采样、反传与权重更新|sm_103a的K96、双CTA、2D块刻度、PTX随机舍入、图内激活复用和四对IPC|[300次实际更新与双角色时间线](2026-12-12-grpo/README.md)、[逐批回放](2026-12-12-grpo/report.html)、[同输入原生对照](2026-12-12-grpo/evidence/fixed/summary.json)|长推理、跨种子复现和全部消融|
+|35B 怎样把 40 层专家、反向和热更新接在一起|TP4、EP4、Warp Top8、单 SM 与双 SM 分组乘法、NVSwitch、CUDA IPC|[300 次更新与完整对照](2026-12-12-mesh/README.md)、[338 批回放](2026-12-12-mesh/report.html)、[双角色时间线](2026-12-12-mesh/evidence/directTrace.json)|3.6 部分位置偏差、35B 全模型 NVFP4、跨种子与长推理|
 |低精度采样怎样影响训练|NVFP4采样MLP与BF16训练重算、概率漂移和优化器更新|[4B逐批轨迹摘要](2026-12-12-decode/steps.csv)及[训练前后题目准确率](2026-12-12-decode/README.md)|训练长度、长期收敛和多种子稳定性|
 
 ## 记录一轮实验

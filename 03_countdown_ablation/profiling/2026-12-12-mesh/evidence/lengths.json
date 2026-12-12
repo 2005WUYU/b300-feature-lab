@@ -1,0 +1,30 @@
+{
+  "observed": {
+    "32": {
+      "prefix": 1024,
+      "identical": 22,
+      "correct": 1,
+      "capped": 1002
+    },
+    "64": {
+      "prefix": 1024,
+      "identical": 868,
+      "correct": 278,
+      "capped": 156
+    },
+    "96": {
+      "prefix": 1024,
+      "identical": 1024,
+      "correct": 278,
+      "capped": 18
+    }
+  },
+  "completed": {
+    "32": 1,
+    "40": 223,
+    "48": 225,
+    "56": 278,
+    "64": 278,
+    "96": 278
+  }
+}

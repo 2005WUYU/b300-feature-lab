@@ -6,6 +6,7 @@
 """
 
 import ctypes
+from dataclasses import dataclass
 from datetime import timedelta
 from importlib.metadata import version
 import json
@@ -114,22 +115,44 @@ def close_pair(rank: int, source: int) -> None:
         cuda_result(rt.cudaFree(source))
 
 
+@dataclass
+class ExportView:
+    """CUDA数组接口只负责别名，独立导出区的释放仍由close_pair负责。"""
+    __cuda_array_interface__: dict
+
+
+def exported(source: int, size: int, device: torch.device) -> torch.Tensor:
+    """背景：35B每轮每卡有约17.37GB连续分片。
+    前因：先把训练分片复制到入口固定的导出区会重复读写一整份权重。
+    过程：在训练卡上将独立分配的导出区作为一维字节数组交给Torch，核实地址一致。
+    后果：AdamW回写的正是采样端映射的分片，生命周期与持久句柄相同。
+    """
+    assert source and size > 0 and device.index == torch.cuda.current_device(), "导出区设备或长度错误"
+    view = ExportView(dict(shape=(size,), typestr="|u1", version=3, data=(source, False)))
+    wire = torch.as_tensor(view, device=device)  # [B | 17372518816 | uint8 | 同一导出区]
+    assert wire.data_ptr() == source and wire.nbytes == size and wire.dtype == torch.uint8, "禁用隐式复制"
+    return wire
+
+
 @torch.no_grad()
-def refresh(rank: int, source: int, wire: torch.Tensor, verify: bool) -> float:
+def refresh(rank: int, source: int, wire: torch.Tensor, verify: bool, direct: bool = False) -> float:
     """背景：4B每卡2103142528字节，每轮4对卡并行传输BF16与FP32分片。
     前因：训练端写入导出区和采样端跨卡拉取不能重叠，采样图绑定了固定目标地址。
-    过程：本卡打包区复制至导出区，8卡会合后由对端原位读取。另用NCCL独立核对全部字节。
-    后果：报告毫秒数包含暂存和同步，不含核对，不把整段时延归因到单条NVLink。
+    过程：直接写导出区或先做一次本卡暂存，再由对端原位读取。另用NCCL独立核对全部字节。
+    后果：报告毫秒数包含可选暂存和同步，不含核对，不把整段时延归因到单条NVLink。
     """
     assert wire.dtype == torch.uint8 and wire.is_contiguous() and wire.is_cuda, "权重必须是设备上的连续字节"
     kind = rt.cudaMemcpyKind.cudaMemcpyDeviceToDevice
     dist.barrier()
     torch.cuda.synchronize()
     start = time.perf_counter()
-    if rank < TP:
-        cuda_result(rt.cudaMemcpy(source, wire.data_ptr(), wire.nbytes, kind))
-        torch.cuda.synchronize()
-    dist.barrier()
+    if direct:
+        assert rank >= TP or source == wire.data_ptr(), "直接发布需以导出区作为训练权重"
+    else:
+        if rank < TP:
+            cuda_result(rt.cudaMemcpy(source, wire.data_ptr(), wire.nbytes, kind))
+            torch.cuda.synchronize()
+        dist.barrier()
     if rank >= TP:
         cuda_result(rt.cudaMemcpy(wire.data_ptr(), source, wire.nbytes, kind))
         torch.cuda.synchronize()
@@ -148,6 +171,26 @@ def refresh(rank: int, source: int, wire: torch.Tensor, verify: bool) -> float:
             assert torch.equal(wire, expected), f"第{rank}卡的IPC副本与独立传输不同"
         dist.barrier()
     return elapsed
+
+
+def compare_ipc(rank: int, source: int, wire: torch.Tensor) -> list[dict]:
+    """背景：不同训练批有不同计算负载和流同步代价。
+    前因：独立运行整段训练后直接相减不能把差异归因于本卡暂存。
+    过程：对同一份初始权重交替使用原导出区和第二个暂存区，各预热两次，逐轮独立校验。
+    后果：每个计时值包含四对卡并行刷新和同步，校验时间另计。
+    """
+    staging = open_pair(rank, wire.device, wire.nbytes)
+    samples = []
+    for i in range(22):
+        result = {}
+        for direct in ((False, True) if i % 2 == 0 else (True, False)):
+            ptr = source if direct else staging
+            elapsed = refresh(rank, ptr, wire, True, direct)
+            result["direct_ms" if direct else "staged_ms"] = elapsed
+        if i >= 2:
+            samples.append(result)
+    close_pair(rank, staging)
+    return samples
 
 
 def check_ipc(rank: int, device: torch.device) -> None:

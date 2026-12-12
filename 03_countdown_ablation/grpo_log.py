@@ -16,7 +16,6 @@ import subprocess
 import torch
 
 from ablation import DENSE
-from countdown_step import STEPS
 from prepare_assets import ROOT, REVISIONS
 from rewards import COUNTDOWN, TRAIN
 
@@ -50,7 +49,7 @@ def schedule(jobs: list[tuple], records: list[dict], args: argparse.Namespace) -
         yield "after", batch
 
 
-def provenance(folder: Path) -> dict:
+def provenance(folder: Path, model: str = DENSE) -> dict:
     """背景：一次长跑中其它工作可能继续修改工作区的脚本。
     前因：结束时才对源码求摘要可能把后续更改混入基线。
     过程：第0卡在启动时保存核心源码副本、内容摘要、模型修订和数据集修订。
@@ -68,7 +67,7 @@ def provenance(folder: Path) -> dict:
         hashes[src.name] = hashlib.sha256(raw).hexdigest()
     return dict(commit=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(), sources=hashes,
                 dirty=bool(subprocess.check_output(["git", "status", "--porcelain"])),
-                model_revision=REVISIONS[DENSE], task_revision=REVISIONS[COUNTDOWN])
+                model_revision=REVISIONS[model], task_revision=REVISIONS[COUNTDOWN])
 
 
 def summarize(folder: Path, rows: list[dict], args: argparse.Namespace, size: int, peaks: list[int],
@@ -96,7 +95,7 @@ def summarize(folder: Path, rows: list[dict], args: argparse.Namespace, size: in
     setup = {r["width"]: r["setup_ms"] for r in train if r["setup_ms"] > 0}
     info = dict(prefill_mode=args.prefill, batch_repack=args.batch_repack, setup_by_width_ms=setup,
                 requested_updates=args.updates, eval_every=args.eval_every, batch_limit=args.steps,
-                utc=datetime.now(timezone.utc).isoformat(), seed=args.seed, model=DENSE, steps=len(train),
+                utc=datetime.now(timezone.utc).isoformat(), seed=args.seed, model=args.model, steps=len(train),
                 updates=train[-1]["optimizer_step"], shard_bytes=size, peak_bytes=peaks, learning_rate=args.lr,
                 projections=args.projections, backend=args.backend, tis=args.tis, trace_batch=args.trace_batch,
                 pow2_activation=args.pow2_activation, reuse_pack=args.reuse_pack,
@@ -114,16 +113,16 @@ def summarize(folder: Path, rows: list[dict], args: argparse.Namespace, size: in
         else:
             assert not hits, "BF16组不应执行FP4训练或采样"
     info.update(gpu=torch.cuda.get_device_name(), torch=torch.__version__, cuda=torch.version.cuda,
-                mlp_directories=manifests, width=BATCH, generated=STEPS, ipc_verified=True)
-    notes = ["# 4B常驻采样与训练", "", f"{info['utc']}，{info['commit']}，工作区有修改={info['dirty']}。",
+                mlp_directories=manifests, width=BATCH, generated=args.response, equations=args.equations, ipc_verified=True)
+    notes = [f"# {args.model}常驻采样与训练", "", f"{info['utc']}，{info['commit']}，工作区有修改={info['dirty']}。",
              f"{info['gpu']}，CUDA{info['cuda']}，PyTorch{info['torch']}，种子{args.seed}。",
              f"大投影规则={args.projections}，后端={args.backend}，激活指数增益={args.pow2_activation}，复用打包={args.reuse_pack}，TIS={args.tis}。仅采样MLP步长={args.mlp_step}。",
              f"融合打包={args.fused_pack}，解码多播={args.multimem}。",
              f"单词解码打包={args.decode_pack}，合并gate与up={args.join_gate_up}，投影内缩放={args.inline_gain}。",
              f"采样预填充={args.prefill}，批量刷新={args.batch_repack}，分长度准备合计{sum(setup.values()):.2f}毫秒。",
-             f"每批{BATCH}条，每条生成{STEPS}个词。{len(train)}批，实际更新{info['updates']}次。",
+             f"每批{BATCH}条，每条生成{args.response}个词。{len(train)}批，实际更新{info['updates']}次。",
              f"每对卡传输{size}字节，另以NCCL逐字节验证。训练前后贪心评估各{args.evaluate}题。",
-             "以下均值排除首批与独立准备时间，仍可能包含新形状的首次编译。生成包含预填充、31次解码和广播。",
+             f"以下均值排除首批与独立准备时间，仍可能包含新形状的首次编译。生成包含预填充、{args.response-1}次解码和广播。",
              "原始轨迹与每批结果见batches.jsonl，题目准确率、分片及源码摘要见summary.json。", "",
              "|阶段|均值/毫秒|", "|---|---:|"]
     notes.extend(f"|{name}|{value:.3f}|" for name, value in means.items())

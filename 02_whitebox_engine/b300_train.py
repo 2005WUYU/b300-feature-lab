@@ -17,7 +17,9 @@ import torch.distributed as dist
 import torch.nn.functional as F
 
 from ablation import AblationConfig, DENSE, TP, v0, v8, v9
-from b300_infer import Weights, dense_hidden
+from b300_infer import Weights
+from b300_mesh import KV, Mesh
+from b300_prefill import forward
 from b300_linear import Projections
 from b300_tp import PER_HEAD
 from prepare_assets import LAB
@@ -101,37 +103,46 @@ def policy_head(hidden: torch.Tensor, head: torch.Tensor, labels: torch.Tensor, 
 
 
 def optimizer_tp(w: Weights, learning_rate: float) -> torch.optim.AdamW:
-    """背景：4B每个分片有426个独立参数，输入嵌入与输出头同址。
+    """背景：4B共享词表有426个独立参数，35B独立输出头有573个。
     前因：每轮重建优化器会丢失FP32主权重和两个动量。
     过程：只在启动时为独立参数建立可导视图与主权重，重复词表只分配一次。
     后果：主权重和优化器状态跨题常驻，原始模型文件保持只读。
     """
-    assert w["embed_tokens.weight"] is w["lm_head.weight"], "4B必须使用共享词表"
+    tied = w["embed_tokens.weight"] is w["lm_head.weight"]
     masters = []
     for name, p in w.items():
-        if name != "lm_head.weight":
+        if not tied or name != "lm_head.weight":
             p.requires_grad_(True)
             masters.append(p.detach().to(dtype=torch.float32, copy=True))
-    assert len(masters) == 426 and learning_rate > 0, "4B独立参数或学习率异常"
+    assert len(masters) == (426 if tied else 573) and learning_rate > 0, "独立参数或学习率异常"
     return torch.optim.AdamW(masters, lr=learning_rate, weight_decay=0, fused=True)
 
 
 @torch.no_grad()
-def apply_tp(w: Weights, group: dist.ProcessGroup, optimizer: torch.optim.AdamW, dw: torch.Tensor) -> None:
+def apply_tp(w: Weights, group: dist.ProcessGroup, optimizer: torch.optim.AdamW,
+             dw: torch.Tensor, pair: dist.ProcessGroup | None = None) -> None:
     """背景：每层的输入归一化看见完整梯度，但每头的归一化只看见本卡的4或8个头。
     前因：缺失后者的求和会使复制权重从第二轮开始分裂。
-    过程：只合并按头复制的参数梯度，词表分片另加输出梯度。确认所有卡梯度有限再更新。
+    过程：头归一化和路由器全组求和，两个KV头各自对子求和，共享词表另加输出梯度。
     后果：主权重更新一次，结果按BF16或FP32原位回写到对应的IPC传输分片。
     """
-    params = [(name, p) for name, p in w.items() if name != "lm_head.weight"]
+    tied = w["embed_tokens.weight"] is w["lm_head.weight"]
+    assert tied or pair is not None and pair.size() == 2, "独立双KV头需要对应的两卡组"
+    params = [(name, p) for name, p in w.items() if not tied or name != "lm_head.weight"]
     masters = optimizer.param_groups[0]["params"]
     for (name, p), m in zip(params, masters, strict=True):
+        if name == "lm_head.weight":
+            assert p.grad is None and dw.shape == m.shape, "独立输出头只使用分块计算的梯度"
+            m.grad = dw
+            continue
         assert p.grad is not None, f"{name}缺少梯度"
         m.grad = p.grad.float()
         p.grad = None
-        if name.endswith(PER_HEAD):
+        if name.endswith(PER_HEAD + (".mlp.gate.weight",)):
             dist.all_reduce(m.grad, group=group)
-        if name == "embed_tokens.weight":
+        if not tied and name.endswith(KV):
+            dist.all_reduce(m.grad, group=pair)
+        if tied and name == "embed_tokens.weight":
             m.grad.add_(dw)
     norm = torch.stack([m.grad.norm() for m in masters]).norm()
     dist.all_reduce(norm, group=group)
@@ -145,10 +156,10 @@ def apply_tp(w: Weights, group: dist.ProcessGroup, optimizer: torch.optim.AdamW,
 def train_tp(w: Weights, cfg: dict, group: dist.ProcessGroup, optimizer: torch.optim.AdamW,
              prompt: torch.Tensor, words: torch.Tensor, logp: torch.Tensor,
              lengths: torch.Tensor, advantage: torch.Tensor,
-             projections: Projections | None = None, tis: bool = False) -> dict:
+             projections: Projections | Mesh | None = None, tis: bool = False) -> dict:
     """背景：8题各8条回答，第141个位置的目标来自第140个位置的隐藏状态。
     前因：包含终止后的词或按本卡词表计算分母都会改变策略梯度。
-    过程：固定整行输入，只选择有效目标，通过四卡词表头和32层主干反传。
+    过程：固定整行输入，只选择有效目标，通过四卡词表头和全部主干反传。
     后果：全同分批次跳过AdamW，其他批次返回实际更新次数和有效词的概率差。
     """
     inputs = torch.cat((prompt, words[:, :-1]), dim=1)  # [B,T | 64,172 | int64 | 最后1列不参与输入]
@@ -157,7 +168,7 @@ def train_tp(w: Weights, cfg: dict, group: dist.ProcessGroup, optimizer: torch.o
     old = logp[valid]  # [E | 896 | fp32 | 每个词自己的采样概率对数]
     update = adv.any().item()
     with torch.set_grad_enabled(update):
-        hidden = dense_hidden(inputs, w, cfg, group, plan=projections)[:, -words.size(1):][valid]  # [E,H | 896,2560 | bf16 | 行连续]
+        hidden = forward(inputs, w, cfg, group, plan=projections)[:, -words.size(1):][valid]  # [E,H | 896,2560 | bf16 | 行连续]
     with torch.no_grad():
         current, dx, dw = policy_head(hidden, w["lm_head.weight"], words[valid], old, adv, group, v9 if tis else v0)
         drift = (current - old).abs()  # [E | 896 | fp32 | 每个有效词]
@@ -168,7 +179,8 @@ def train_tp(w: Weights, cfg: dict, group: dist.ProcessGroup, optimizer: torch.o
         outside = ((log_ratio < math.log(LOWER)) | (log_ratio > math.log(UPPER))).sum().item()
     if update:
         hidden.backward(dx.bfloat16())
-        apply_tp(w, group, optimizer, dw)
+        pair = projections.pair if isinstance(projections, Mesh) else None
+        apply_tp(w, group, optimizer, dw, pair)
     else:
         assert not dx.any().item() and not dw.any().item(), "零优势仍有梯度"
     master = optimizer.param_groups[0]["params"][0]

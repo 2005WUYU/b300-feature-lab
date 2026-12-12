@@ -1,5 +1,5 @@
 """【本文件在全系统中的位置与建议Review阅读顺序】【建议Review阅读顺序第1/1步】
-背景：4B的八卡闭环必须确认数量不同的采样投影、训练三向乘法和同步后重打包。
+背景：4B和35B八卡闭环需要检查采样投影、专家调度、训练反向和跨卡同步。
 前因：静态机器码与Python调用次数不能证明图重放实际执行了这些核。
 过程：选择重复长度的第5批，在第0和4卡分别采集一轮，核对预期发射量。
 后果：保留独立时间线、CUDA节点与计数，含采集器的墙钟不参与性能排序。
@@ -16,13 +16,15 @@ import subprocess
 import sys
 import tempfile
 
+from ablation import MOE
 from prepare_assets import LAB, ROOT, check_storage
 
 LOOP = ROOT / "03_countdown_ablation/countdown_loop.py"
 ROLES = {0: "trainer", 4: "sampler"}
+EP_KERNELS = ("select_ep8", "histogram", "place", "dispatch", "activate", "combine", "reduce_tp4")
 
 
-def launch(folder: Path, rank: int, backend: str, reuse: bool) -> None:
+def launch(folder: Path, rank: int, backend: str, reuse: bool, direct: bool) -> None:
     """背景：每个TP4组只需一个进程留时间线，另6个进程仍需参与通信。
     前因：直接把启动器放进分析器将收集所有卡，重复追踪还会放大时间线。
     过程：各进程透传相同参数，仅在指定卡启用Nsight的CUDA图节点追踪。
@@ -30,7 +32,13 @@ def launch(folder: Path, rank: int, backend: str, reuse: bool) -> None:
     """
     assert folder.resolve().parent == LAB / "runs" and int(os.environ["WORLD_SIZE"]) == 8, "需本仓库独立目录和8卡"
     cmd = [sys.executable, "-u", str(LOOP), "--steps", "6", "--trace-batch", "5", "--prefill", "shared",
-           "--projections", "sr", "--backend", backend, "--lr", "2e-7", "--seed", "2026"]
+           "--lr", "2e-7", "--seed", "2026"]
+    if backend == "mesh":
+        cmd.extend(["--model", MOE])
+        if direct:
+            cmd.append("--direct-ipc")
+    else:
+        cmd.extend(["--projections", "sr", "--backend", backend])
     if reuse:
         cmd.append("--reuse-pack")
     if rank in ROLES:
@@ -48,16 +56,35 @@ def profile_stage(db: sqlite3.Connection, stage: str) -> dict:
     spans = list(db.execute("SELECT start,end FROM NVTX_EVENTS WHERE text=?", (stage,)))
     assert len(spans) == 1, f"{stage}区间缺失或重复"
     left, right = spans[0]
-    rows = list(db.execute("""SELECT k.start,k.end,s.value,k.clusterX,k.graphNodeId FROM CUPTI_ACTIVITY_KIND_KERNEL k
-        JOIN StringIds s ON k.demangledName=s.id WHERE k.start>=? AND k.end<=? ORDER BY k.start""", (left, right)))
+    rows = list(db.execute("""SELECT k.start,k.end,s.value,k.clusterX,k.graphNodeId,t.value FROM CUPTI_ACTIVITY_KIND_KERNEL k
+        JOIN StringIds s ON k.demangledName=s.id JOIN StringIds t ON k.shortName=t.id WHERE k.start>=? AND k.end<=? ORDER BY k.start""", (left, right)))
     names = Counter()
     durations = Counter()
+    grouped = {}
     end, union, in_graph = left, 0, 0
-    for start, stop, symbol, cluster, node in rows:
+    for start, stop, symbol, cluster, node, short in rows:
         union += max(0, stop - max(start, end))
         end = max(stop, end)
         in_graph += int(bool(node))
-        if "kernel_cutlass_blackwell" in symbol:
+        if short in EP_KERNELS:
+            label = short
+        elif "prepare_grouped_gemm_data" in symbol:
+            label = "grouped_setup"
+        elif "GroupProblemShape" in symbol and "cutlass::device_kernel" in symbol:
+            two = "SM100_MMA_F16BF16_2x1SM_SS" in symbol
+            label = "grouped_2sm" if two else "grouped_1sm"
+            mma = "SM100_MMA_F16BF16_2x1SM_SS" if two else "SM100_MMA_F16BF16_SS"
+            tma = "SM100_TMA_2SM_LOAD" if two else "SM90_TMA_LOAD_MULTICAST"
+            assert mma in symbol and tma in symbol, "未知分组乘法实现"
+            key = hashlib.sha256(symbol.encode()).hexdigest()
+            row = grouped.setdefault(key, dict(mma=mma, tma=tma, cluster_x=cluster, count=0, sum_ns=0))
+            row["count"] += 1
+            row["sum_ns"] += stop - start
+        elif short in ("elementwise_kernel", "vectorized_elementwise_kernel", "unrolled_elementwise_kernel"):
+            label = "elementwise"
+        elif short in ("gatherTopK", "indexFuncLargeIndex"):
+            label = short
+        elif "kernel_cutlass_blackwell" in symbol:
             label = f"white-cta{cluster or 1}"
         elif "train_pair" in symbol:
             label = "train_pair<" + symbol.partition("train_pair<")[2].partition(">")[0] + ">"
@@ -80,7 +107,7 @@ def profile_stage(db: sqlite3.Connection, stage: str) -> dict:
     api = dict(db.execute("""SELECT s.value,count(*) FROM CUPTI_ACTIVITY_KIND_RUNTIME r
         JOIN StringIds s ON r.nameId=s.id WHERE r.start>=? AND r.end<=? GROUP BY s.value""", (left, right)))
     return dict(scope_ns=right - left, kernel_union_ns=union, kernels=len(rows), graph_nodes=in_graph,
-                counts=dict(names), sum_ns=dict(durations), copies=copies, api=api)
+                counts=dict(names), sum_ns=dict(durations), copies=copies, api=api, grouped=grouped)
 
 
 def analyze(folder: Path, backend: str) -> dict:
@@ -90,11 +117,13 @@ def analyze(folder: Path, backend: str) -> dict:
     后果：按实测的原生块刻度符号与白盒簇维度分别核对6400和600个乘法核。
     """
     logs = (folder / "profiler.log").read_text().splitlines()
-    run = next(Path(s) for s in logs if s.startswith(str(LAB / "runs/4b-loop-")))
+    prefix = "35b-loop-" if backend == "mesh" else "4b-loop-"
+    run = next(Path(s) for s in logs if s.startswith(str(LAB / "runs" / prefix)))
     batches = [json.loads(line) for line in (run / "batches.jsonl").read_text().splitlines()]
     step = batches[4]
     assert step["updated"] and step["width"] in [b["width"] for b in batches[:4]], "需要有更新且已预热的第5批"
-    reuse = json.loads((run / "summary.json").read_text())["reuse_pack"]
+    meta = json.loads((run / "summary.json").read_text())
+    reuse = meta["reuse_pack"]
     info = dict(backend=backend, reuse_pack=reuse, directory=run.name, step=5, width=step["width"], active=step["active"],
                 nsys=subprocess.check_output(["nsys", "--version"], text=True).strip(),
                 sources={p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (Path(__file__), LOOP)})
@@ -105,9 +134,22 @@ def analyze(folder: Path, backend: str) -> dict:
             info[role] = {s: profile_stage(db, s) for s in phases}
         finally:
             db.close()
+    info["mesh"] = meta.get("mesh")
     (folder / "trace.json").write_text(json.dumps(info, indent=2))
     train = info["trainer"]["train"]["counts"]
     sample = info["sampler"]["rollout"]["counts"]
+    if backend == "mesh":
+        assert meta["mesh"]["route"] == "warp" and meta["mesh"]["transport"] == "nccl", "时间线需要标准专家采样"
+        for symbol in EP_KERNELS[:6]:
+            assert sample[symbol] == 1280, f"{symbol}应覆盖32个词乘40层"
+        assert train["histogram"] == train["place"] == 40 and train.get("optimizer"), "缺少训练路由或优化器"
+        assert sample["grouped_1sm"] == 2480 and sample["grouped_2sm"] == 80, "采样分组乘法未按单步和预填充拆开"
+        assert train["grouped_2sm"] == 240 and train["grouped_setup"] == 240, "训练乘法或指针准备数错误"
+        for role in ROLES.values():
+            copies = info[role]["ipc"]["copies"]
+            expected = int(role == "sampler" or not meta["mesh"]["direct_ipc"])
+            assert sum(n for _, size, n in copies if size == meta["shard_bytes"]) == expected, "IPC整片复制次数不符"
+        return info
     assert train["train_gain"] == 600 and sample["train_gain"] == 32 * (128 if reuse else 200), "训练或生成打包数不符"
     assert info["sampler"]["repack"]["counts"]["train_gain"] == 200, "同步后未刷新200个权重"
     if backend == "cute":
@@ -125,18 +167,23 @@ def analyze(folder: Path, backend: str) -> dict:
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser()
-    cli.add_argument("--backend", choices=("cute", "native"), default="cute")
+    cli.add_argument("--backend", choices=("cute", "native", "mesh"), default="cute")
     cli.add_argument("--reuse-pack", action="store_true")
+    cli.add_argument("--direct-ipc", action="store_true")
     cli.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     args = cli.parse_args()
     if not __debug__ or os.environ.get("TMPDIR") != str(LAB / "tmp"):
         raise RuntimeError("需从run_local.sh启动且保留断言")
     check_storage(LAB / "runs", 5 << 30)
+    assert args.backend == "mesh" or not args.direct_ipc, "35B专用直接导出"
+    assert args.backend != "mesh" or not args.reuse_pack, "35B本轮使用BF16"
     if args.worker:
-        launch(args.worker, int(os.environ["LOCAL_RANK"]), args.backend, args.reuse_pack)
+        launch(args.worker, int(os.environ["LOCAL_RANK"]), args.backend, args.reuse_pack, args.direct_ipc)
     folder = Path(tempfile.mkdtemp(prefix="trace-grpo-", dir=LAB / "runs"))
     print(folder, flush=True)
     cmd = ["torchrun", "--standalone", "--nproc-per-node=8", __file__, "--worker", str(folder), "--backend", args.backend]
+    if args.direct_ipc:
+        cmd.append("--direct-ipc")
     if args.reuse_pack:
         cmd.append("--reuse-pack")
     with (folder / "profiler.log").open("x") as log:
