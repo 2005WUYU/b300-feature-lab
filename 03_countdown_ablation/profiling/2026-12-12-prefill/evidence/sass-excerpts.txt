@@ -1,0 +1,102 @@
+_ZN7refresh6updateILi144ELb0EEEvPKNS_3JobE
+/*0100*/                   LD.E.128 R4, desc[UR4][R16.64]
+/*0120*/                   LD.E.128 R8, desc[UR4][R16.64+0x10]
+/*05c0*/                   F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C R25, RZ, R2, RZ
+/*0750*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R9, R24, R9, RZ
+/*07c0*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R18, R19, R18, RZ
+/*07e0*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R16, R16, R17, RZ
+/*0830*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R14, R14, R15, RZ
+/*0840*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R6, R6, R7, RZ
+/*0880*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R8, R8, R23, RZ
+/*0890*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R20, R21, R20, RZ
+/*08a0*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R0, R0, R11, RZ
+_ZN7refresh6updateILi160ELb0EEEvPKNS_3JobE
+/*0100*/                   LD.E.128 R4, desc[UR4][R16.64]
+/*0120*/                   LD.E.128 R8, desc[UR4][R16.64+0x10]
+/*05c0*/                   F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C R25, RZ, R2, RZ
+/*0750*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R9, R24, R9, RZ
+/*07c0*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R18, R19, R18, RZ
+/*07e0*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R16, R16, R17, RZ
+/*0830*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R14, R14, R15, RZ
+/*0840*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R6, R6, R7, RZ
+/*0880*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R8, R8, R23, RZ
+/*0890*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R20, R21, R20, RZ
+/*08a0*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R0, R0, R11, RZ
+_ZN7refresh7partialILb0EEEvPKNS_3JobEPj
+/*00b0*/                   LD.E.128 R12, desc[UR4][R28.64]
+/*00c0*/                   LD.E.128 R20, desc[UR4][R28.64+0x10]
+/*00d0*/                   LD.E.128 R4, desc[UR4][R28.64+0x2000]
+/*00e0*/                   LD.E.128 R8, desc[UR4][R28.64+0x2010]
+/*0130*/                   VIMNMX3.U16x2 R16, R12, RZ, R13, !PT
+/*0140*/                   LD.E.128 R12, desc[UR4][R28.64+0x4000]
+/*0160*/                   VIMNMX3.U16x2 R16, R16, R17, R19, !PT
+/*0180*/                   VIMNMX3.U16x2 R21, R16, R17, R21, !PT
+/*0190*/                   LD.E.128 R16, desc[UR4][R28.64+0x4010]
+/*01d0*/                   VIMNMX3.U16x2 R24, R21, R22, R20, !PT
+/*01e0*/                   LD.E.128 R20, desc[UR4][R28.64+0x6000]
+/*0200*/                   VIMNMX3.U16x2 R4, R24, R25, R5, !PT
+/*0210*/                   LD.E.128 R24, desc[UR4][R28.64+0x6010]
+/*0250*/                   VIMNMX3.U16x2 R4, R4, R5, R7, !PT
+/*0290*/                   VIMNMX3.U16x2 R4, R4, R5, R9, !PT
+/*02b0*/                   VIMNMX3.U16x2 R4, R4, R7, R11, !PT
+/*0320*/                   VIMNMX3.U16x2 R4, R4, R5, R13, !PT
+/*0340*/                   VIMNMX3.U16x2 R4, R4, R7, R15, !PT
+/*0380*/                   VIMNMX3.U16x2 R4, R4, R5, R17, !PT
+/*03a0*/                   VIMNMX3.U16x2 R4, R4, R7, R19, !PT
+/*03e0*/                   VIMNMX3.U16x2 R4, R4, R5, R21, !PT
+/*0400*/                   VIMNMX3.U16x2 R4, R4, R7, R23, !PT
+/*0440*/                   VIMNMX3.U16x2 R4, R4, R5, R25, !PT
+/*0450*/                   VIMNMX3.U16x2 R4, R4, R7, R27, !PT
+/*0490*/                   CREDUX.MAX UR6, R4
+/*04f0*/                   BAR.SYNC.DEFER_BLOCKING 0x0
+/*0590*/                   CREDUX.MAX UR6, R6
+_ZN7refresh6updateILi144ELb1EEEvPKNS_3JobE
+/*0100*/                   LDG.E.ENL2.256 R8, R4, desc[UR4][R4.64]
+/*05b0*/                   F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C R25, RZ, R2, RZ
+/*0740*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R9, R24, R9, RZ
+/*07b0*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R18, R19, R18, RZ
+/*07d0*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R16, R16, R17, RZ
+/*0820*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R14, R14, R15, RZ
+/*0830*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R6, R6, R7, RZ
+/*0870*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R8, R8, R23, RZ
+/*0880*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R20, R21, R20, RZ
+/*0890*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R0, R0, R11, RZ
+_ZN7refresh6updateILi160ELb1EEEvPKNS_3JobE
+/*0100*/                   LDG.E.ENL2.256 R8, R4, desc[UR4][R4.64]
+/*05b0*/                   F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C R25, RZ, R2, RZ
+/*0740*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R9, R24, R9, RZ
+/*07b0*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R18, R19, R18, RZ
+/*07d0*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R16, R16, R17, RZ
+/*0820*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R14, R14, R15, RZ
+/*0830*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R6, R6, R7, RZ
+/*0870*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R8, R8, R23, RZ
+/*0880*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R20, R21, R20, RZ
+/*0890*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C R0, R0, R11, RZ
+_ZN7refresh7partialILb1EEEvPKNS_3JobEPj
+/*00b0*/                   LDG.E.ENL2.256 R20, R12, desc[UR4][R24.64]
+/*00c0*/                   LDG.E.ENL2.256 R8, R4, desc[UR4][R24.64+0x2000]
+/*0110*/                   VIMNMX3.U16x2 R12, R12, RZ, R13, !PT
+/*0130*/                   VIMNMX3.U16x2 R21, R12, R19, R15, !PT
+/*0140*/                   LDG.E.ENL2.256 R16, R12, desc[UR4][R24.64+0x4000]
+/*0170*/                   VIMNMX3.U16x2 R21, R21, R20, R26, !PT
+/*0190*/                   VIMNMX3.U16x2 R28, R21, R28, R22, !PT
+/*01a0*/                   LDG.E.ENL2.256 R24, R20, desc[UR4][R24.64+0x6000]
+/*01e0*/                   VIMNMX3.U16x2 R28, R28, R29, R5, !PT
+/*0210*/                   VIMNMX3.U16x2 R28, R28, R5, R7, !PT
+/*0250*/                   VIMNMX3.U16x2 R28, R28, R5, R9, !PT
+/*0260*/                   VIMNMX3.U16x2 R28, R28, R7, R11, !PT
+/*02e0*/                   VIMNMX3.U16x2 R28, R28, R5, R13, !PT
+/*0310*/                   VIMNMX3.U16x2 R28, R28, R7, R15, !PT
+/*0340*/                   VIMNMX3.U16x2 R28, R28, R5, R17, !PT
+/*0360*/                   VIMNMX3.U16x2 R28, R28, R7, R19, !PT
+/*03a0*/                   VIMNMX3.U16x2 R28, R28, R5, R21, !PT
+/*03d0*/                   VIMNMX3.U16x2 R28, R28, R7, R23, !PT
+/*0400*/                   VIMNMX3.U16x2 R28, R28, R5, R25, !PT
+/*0410*/                   VIMNMX3.U16x2 R28, R28, R7, R27, !PT
+/*0450*/                   CREDUX.MAX UR6, R4
+/*04b0*/                   BAR.SYNC.DEFER_BLOCKING 0x0
+/*0550*/                   CREDUX.MAX UR6, R6
+_ZN7refresh5gainsEPKNS_3JobEPKj
+/*0160*/                   CREDUX.MAX UR6, R0
+/*01d0*/                   BAR.SYNC.DEFER_BLOCKING 0x0
+/*0270*/                   CREDUX.MAX UR6, R2

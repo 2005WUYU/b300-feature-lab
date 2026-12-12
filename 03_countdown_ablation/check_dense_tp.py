@@ -70,7 +70,7 @@ def check_decode(weights: Weights) -> dict:
     过程：检查零值、正常值和末列峰值的全量字节，捕获两种调度，再替换第0层up并重放。
     后果：两种调度都必须逐位复现独立原路径，新旧输出必须不同，原始模型参数保持不变。
     """
-    plan = create(96, True, "split", True, True)
+    plan = create(96, True, "split", True, True, batch=True)
     baseline = create(96, True)
     cases = 0
     for k in (2560, 2304):
@@ -95,6 +95,9 @@ def check_decode(weights: Weights) -> dict:
     name = "layers.0.mlp.up_proj.weight"
     changed = dict(weights)
     changed[name] = weights[name].roll(16, dims=1) * 2
+    changed["layers.31.mlp.down_proj.weight"] = torch.zeros_like(weights["layers.31.mlp.down_proj.weight"])
+    changed["layers.31.mlp.gate_proj.weight"] = weights["layers.31.mlp.gate_proj.weight"].clone()
+    changed["layers.31.mlp.gate_proj.weight"][-1, -1] = -64
     before = mlp(x, "layers.0.", baseline)
     graphs = {}
     for plan.decode in ("split", "grid"):
@@ -107,6 +110,8 @@ def check_decode(weights: Weights) -> dict:
         if current is changed:
             repack(plan, current)
             repack(baseline, current)
+        for key, expected in baseline.tensors.items():
+            assert all(torch.equal(a, b) for a, b in zip(expected, plan.tensors[key], strict=True)), f"{key}批量刷新不符"
         ref = mlp(x, "layers.0.", baseline)
         if current is changed:
             assert not torch.equal(ref, before), "更换up分片后参考输出应变化"
@@ -115,7 +120,7 @@ def check_decode(weights: Weights) -> dict:
             graph.replay()
             got = result.view(torch.int16)  # [B,T,H | 64,1,2560 | int16 | BF16原位比特]
             assert torch.equal(got, bits), f"{mode}联合投影重放与独立参考不符"
-    return dict(pack_cases=cases, replays=2 * len(graphs))
+    return dict(pack_cases=cases, refresh_matrices=192, replays=2 * len(graphs))
 
 
 if __name__ == "__main__":

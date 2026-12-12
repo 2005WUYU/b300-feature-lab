@@ -1,0 +1,12 @@
+.lab/runs/profile-refresh-81e_fnuj
+Traceback (most recent call last):
+  File "03_countdown_ablation/profile_refresh.py", line 162, in <module>
+    assert all(torch.equal(x, y) for x, y in zip(values, ref[key], strict=True)), f"{mode}写回错误{key}"
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "03_countdown_ablation/profile_refresh.py", line 162, in <genexpr>
+    assert all(torch.equal(x, y) for x, y in zip(values, ref[key], strict=True)), f"{mode}写回错误{key}"
+               ^^^^^^^^^^^^^^^^^
+torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+For debugging consider passing CUDA_LAUNCH_BLOCKING=1

@@ -35,9 +35,12 @@ class Plan:
     lib: ct.CDLL
     tensors: dict[str, Packed]
     functions: dict[tuple, object]
+    batch: bool
+    jobs: tuple | None = None
 
 
-def create(step: int, fused: bool = False, decode: str = "plain", join: bool = False, inline: bool = False) -> Plan:
+def create(step: int, fused: bool = False, decode: str = "plain", join: bool = False, inline: bool = False,
+           batch: bool = False) -> Plan:
     """背景：两条路径使用同一份1D16确定性量化库。
     前因：在CUDA图捕获内加载动态库或发起编译会破坏重放。
     过程：先绑定转换函数，创建本卡独立反汇编目录。
@@ -53,8 +56,9 @@ def create(step: int, fused: bool = False, decode: str = "plain", join: bool = F
     if decode != "plain":
         lib.launch_decode64.argtypes = [ct.c_void_p] * 7 + [ct.c_int, ct.c_void_p]
         lib.launch_decode64.restype = ct.c_int
+    assert not batch or fused, "批量权重刷新要求启用融合打包"
     directory = Path(tempfile.mkdtemp(dir=LAB / "runs", prefix=f"mlp-k{step}-"))
-    return Plan(step, fused, decode, join, inline, {}, directory, lib, {}, {})
+    return Plan(step, fused, decode, join, inline, {}, directory, lib, {}, {}, batch)
 
 
 def pack_1d16(x: torch.Tensor, lib: ct.CDLL) -> Packed:
@@ -137,6 +141,36 @@ def join_weights(plan: Plan, prefix: str) -> None:
         plan.tensors[name] = part, scales, gains[i]
 
 
+def refresh_weights(plan: Plan, weights: dict[str, torch.Tensor], wide: bool = True) -> None:
+    """背景：IPC和采样图复用同一组输入和输出地址。
+    前因：按词典自然顺序传地址会混淆两种形状，换张量时旧指针也可能失效。
+    过程：显式排列64个门控和上投影、32个下投影，地址有变化时校验并重建表。
+    后果：缓存保留张量引用，正常轮次只更新同址内容，无主机峰值同步。
+    """
+    names = [f"layers.{i}.mlp.{role}_proj.weight" for role in ("gate", "up", "down") for i in range(32)]
+    tensors = [(weights[k], *plan.tensors[k]) for k in names]
+    ptrs = [(x.data_ptr(), raw.data_ptr(), sf.data_ptr(), gain.data_ptr()) for x, raw, sf, gain in tensors]
+    if plan.jobs is None or plan.jobs[0] != ptrs:
+        assert plan.fused, "批量权重刷新要求启用融合打包"
+        plan.lib.launch_refresh.argtypes = [ct.c_void_p, ct.c_void_p, ct.c_int, ct.c_void_p]
+        plan.lib.launch_refresh.restype = ct.c_int
+        device = torch.cuda.current_device()
+        for j, (x, raw, sf, gain) in enumerate(tensors):
+            m, k = (2304, 2560) if j < 64 else (2560, 2304)
+            assert all(t.is_contiguous() and t.get_device() == device for t in tensors[j]), "需要本卡连续分片"
+            assert x.shape == (m, k) and x.dtype == torch.bfloat16 and x.data_ptr() % 32 == 0, "BF16输入不符"
+            assert raw.shape == (m, k // 2) and raw.dtype == torch.uint8 and raw.data_ptr() % 8 == 0, "E2M1地址不符"
+            assert sf.numel() == m * k // 16 and sf.dtype == torch.uint8, "缩放表大小不符"
+            assert gain.numel() == 1 and gain.dtype == torch.float32 and gain.data_ptr() % 4 == 0, "增益不符"
+        table = torch.tensor(ptrs, dtype=torch.int64, device="cuda")  # [J,P | 96,4 | int64 | 每行4个指针]
+        peaks = table.new_empty((96, 360), dtype=torch.int32)  # [J,C | 96,360 | int32 | 每块1个峰值]
+        plan.jobs = ptrs, table, peaks, tensors
+    _, table, peaks, _ = plan.jobs
+    status = plan.lib.launch_refresh(table.data_ptr(), peaks.data_ptr(), wide, torch.cuda.current_stream().cuda_stream)
+    if status:
+        raise RuntimeError(f"批量刷新失败，CUDA错误码{status}")
+
+
 @torch.no_grad()
 def repack(plan: Plan, weights: dict[str, torch.Tensor]) -> None:
     """背景：每次训练后32层MLP权重都可能变化。
@@ -144,6 +178,9 @@ def repack(plan: Plan, weights: dict[str, torch.Tensor]) -> None:
     过程：首轮分配，以后依次原位替换数据、缩放表和全局增益。
     后果：后续重放读取同一版本的3个组成部分。
     """
+    if plan.batch and plan.tensors:
+        refresh_weights(plan, weights)
+        return
     for name, weight in weights.items():
         if ".mlp." in name:
             fresh = pack(weight, "weight", plan)
@@ -156,6 +193,8 @@ def repack(plan: Plan, weights: dict[str, torch.Tensor]) -> None:
     if plan.join and not plan.joint:
         for layer in range(32):
             join_weights(plan, f"layers.{layer}.")
+    if plan.batch:
+        refresh_weights(plan, weights)
 
 
 def product(a: Packed, b: Packed, plan: Plan, pair: int) -> torch.Tensor:

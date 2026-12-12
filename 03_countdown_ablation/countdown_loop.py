@@ -25,6 +25,7 @@ from ablation import DENSE, TP
 from b300_infer import CAPACITY, dense_hidden, load_text
 from b300_mlp import create, repack
 from b300_micro_rl import TIMEOUT, WORLD, close_pair, local_group, open_pair, refresh
+from b300_prefill import Prefill, prepare
 from b300_rollout import Decoder, capture, rollout
 from b300_tp import partition, switch_buffer
 from b300_train import advantages, optimizer_tp, train_tp
@@ -145,16 +146,18 @@ def summarize(folder: Path, rows: list[dict], args: argparse.Namespace, size: in
     steady = train[1:]
     keys = ("prefill_ms", "decode_ms", "rollout_ms", "judge_ms", "train_ms", "refresh_ms", "verify_ms", "repack_ms", "total_ms")
     means = {key: sum(r[key] for r in steady) / len(steady) for key in keys} if steady else {}
-    info = dict(commit=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+    setup = {r["width"]: r["setup_ms"] for r in train if r["setup_ms"] > 0}
+    info = dict(prefill_mode=args.prefill, batch_repack=args.batch_repack, setup_by_width_ms=setup,
+                commit=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                 dirty=bool(subprocess.check_output(["git", "status", "--porcelain"])),
                 utc=datetime.now(timezone.utc).isoformat(), seed=args.seed, model=DENSE, steps=len(train),
                 updates=train[-1]["optimizer_step"], shard_bytes=size, peak_bytes=peaks, learning_rate=args.lr,
                 multimem=args.multimem, mlp_step=args.mlp_step, fused_pack=args.fused_pack,
                 decode_pack=args.decode_pack, join_gate_up=args.join_gate_up, inline_gain=args.inline_gain,
                 mean_after_first=means, evaluation=results, max_drift=max(r["drift_max"] for r in train))
-    files = ("b300_tp.py", "b300_infer.py", "b300_micro_rl.py", "b300_mlp.py", "b300_rollout.py", "b300_train.py")
+    files = ("b300_tp.py", "b300_infer.py", "b300_micro_rl.py", "b300_mlp.py", "b300_rollout.py", "b300_train.py", "b300_prefill.py")
     refs = [ROOT / "02_whitebox_engine" / name for name in files] + [Path(__file__)]
-    refs.extend(ROOT / "01_kernels_cute_ptx" / name for name in ("blackwell_gemm.py", "multimem.py", "nvfp4.py", "round_fp4.cu", "multimem.cu"))
+    refs.extend(ROOT / "01_kernels_cute_ptx" / name for name in ("blackwell_gemm.py", "multimem.py", "nvfp4.py", "round_fp4.cu", "refresh_fp4.cuh", "multimem.cu"))
     info["sources"] = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in refs}
     info.update(gpu=torch.cuda.get_device_name(), torch=torch.__version__, cuda=torch.version.cuda,
                 mlp_directories=manifests, width=BATCH, generated=STEPS, ipc_verified=True)
@@ -162,6 +165,7 @@ def summarize(folder: Path, rows: list[dict], args: argparse.Namespace, size: in
              f"{info['gpu']}，CUDA{info['cuda']}，PyTorch{info['torch']}，种子{args.seed}。",
              f"采样MLP步长{args.mlp_step}，0代表BF16。融合打包={args.fused_pack}，解码多播={args.multimem}，训练使用BF16。",
              f"单词解码打包={args.decode_pack}，合并gate与up={args.join_gate_up}，投影内缩放={args.inline_gain}。",
+             f"采样预填充={args.prefill}，批量刷新={args.batch_repack}，分长度准备合计{sum(setup.values()):.2f}毫秒。",
              f"每批{BATCH}条，每条生成{STEPS}个词。{len(train)}批，实际更新{info['updates']}次。",
              f"每对卡传输{size}字节，另以NCCL逐字节验证。训练前后贪心评估各{args.evaluate}题。",
              "首批、按长度预热及编译不计入以下均值。生成包含预填充、31次解码和广播。",
@@ -183,6 +187,9 @@ if __name__ == "__main__":
     parser.add_argument("--decode-pack", choices=("plain", "split", "grid"), default="plain", help="64行解码打包，分别为原路径、双核和协作单核")
     parser.add_argument("--join-gate-up", action="store_true", help="解码合并gate和up投影，分块写回")
     parser.add_argument("--inline-gain", action="store_true", help="解码在投影写回时合并全局增益")
+    parser.add_argument("--prefill", choices=("eager", "graph", "shared"), default="eager",
+                        help="训练采样提示使用逐层发射、全批图或每题一行图。缩批会改变浮点结果")
+    parser.add_argument("--batch-repack", action="store_true", help="IPC后批量原位刷新96个采样权重")
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--lr", type=float, default=LEARNING_RATE)
     parser.add_argument("--model-dir", type=Path, default=LAB / "models" / Path(DENSE).name)
@@ -193,6 +200,7 @@ if __name__ == "__main__":
     assert 0 < args.steps <= TRAIN // QUESTIONS and 0 <= args.evaluate <= TEST, "训练或评估范围超出数据切分"
     custom = args.fused_pack or args.decode_pack != "plain" or args.join_gate_up or args.inline_gain
     assert not custom or args.mlp_step, "解码优化和融合打包需要开启采样侧NVFP4投影"
+    assert not args.batch_repack or args.fused_pack, "批量权重刷新需要融合打包"
     check_storage(LAB / "runs", 1 << 30)
     rank = int(os.environ["LOCAL_RANK"])
     assert int(os.environ["WORLD_SIZE"]) == WORLD and rank == int(os.environ["RANK"]), "4+4需要单机8进程"
@@ -219,11 +227,12 @@ if __name__ == "__main__":
             records, version = [], 0
         plan = None
         if not training and args.mlp_step:
-            plan = create(args.mlp_step, args.fused_pack, args.decode_pack, args.join_gate_up, args.inline_gain)
+            plan = create(args.mlp_step, args.fused_pack, args.decode_pack, args.join_gate_up, args.inline_gain, args.batch_repack)
         if plan is not None:
             print(f"rank={rank} {plan.directory}", flush=True)
         switch = switch_buffer(group) if not training and args.multimem else None
         warmed = set()
+        prefills: dict[int, Prefill] = {}
         events = [torch.cuda.Event(enable_timing=True) for _ in range(3)]
         source = open_pair(rank, device, wire.nbytes)
         refresh(rank, source, wire, True)
@@ -236,10 +245,21 @@ if __name__ == "__main__":
                 break
             if not training and greedy not in graphs:
                 graphs[greedy] = capture(prompt, weights, cfg, group, greedy, plan, switch)
-            if not training and prompt.size(1) not in warmed:
-                with torch.no_grad():
-                    dense_hidden(prompt, weights, cfg, group, graphs[greedy].cache, plan=plan)
-                warmed.add(prompt.size(1))
+            width = prompt.size(1)
+            setup_ms = 0.0
+            if not training and (greedy, width) not in warmed:
+                torch.cuda.synchronize()
+                start = time.perf_counter()
+                target = graphs[greedy].cache
+                if not greedy and args.prefill != "eager":
+                    copies = GROUP if args.prefill == "shared" else 1
+                    prefills[width] = prepare(prompt, weights, cfg, group, target, plan, copies)
+                else:
+                    with torch.no_grad():
+                        dense_hidden(prompt, weights, cfg, group, target, plan=plan)
+                torch.cuda.synchronize()
+                setup_ms = (time.perf_counter() - start) * 1000
+                warmed.add((greedy, width))
             dist.barrier()
             torch.cuda.synchronize()
             start = time.perf_counter()
@@ -247,20 +267,22 @@ if __name__ == "__main__":
                 words = prompt.new_empty((BATCH, STEPS))  # [B,S | 64,32 | int64 | 回答编号]
                 logp = torch.empty_like(words, dtype=torch.float32)  # [B,S | 64,32 | fp32 | 对数概率]
             else:
-                words, logp = rollout(graphs[greedy], prompt, weights, cfg, group, STEPS, greedy, events)
+                pre = None if greedy else prefills.get(width)
+                words, logp = rollout(graphs[greedy], prompt, weights, cfg, group, STEPS, greedy, events, pre)
             dist.broadcast(words, TP)
             dist.broadcast(logp, TP)
             torch.cuda.synchronize()
             generated = time.perf_counter()
-            timings = torch.zeros(2, dtype=torch.float32, device=device)
+            timings = torch.zeros(3, dtype=torch.float32, device=device)
             if rank == TP:
                 timings[0] = events[0].elapsed_time(events[1])
                 timings[1] = events[1].elapsed_time(events[2])
+                timings[2] = setup_ms
             dist.broadcast(timings, TP)
             if rank == 0:
                 items, lengths, adv = judge(tokenizer, words, item[1], greedy, cfg["eos_token_id"])
-                prefill_ms, decode_ms = timings.tolist()
-                row = dict(phase=item[0], items=items, version=version, prefill_ms=prefill_ms,
+                prefill_ms, decode_ms, setup_ms = timings.tolist()
+                row = dict(phase=item[0], items=items, version=version, setup_ms=setup_ms, prefill_ms=prefill_ms,
                            decode_ms=decode_ms, rollout_ms=(generated - start) * 1000,
                            width=prompt.size(1), reward=sum(x["reward"] for x in items) / len(items))
             if not greedy:
@@ -300,6 +322,8 @@ if __name__ == "__main__":
         dist.all_gather_single(peaks, peak)
         manifests = [None] * WORLD
         dist.all_gather_object(manifests, plan.directory.name if plan is not None else None)
+        for pre in prefills.values():
+            pre.graph.reset()
         for decoder in graphs.values():
             decoder.graph.reset()
         close_pair(rank, source)

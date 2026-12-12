@@ -1,0 +1,131 @@
+.version 9.0
+.target sm_103a
+.visible .entry _Z9pack_e2m1ILb1EEvPK6float4PKjPti(
+.visible .entry _Z9pack_e2m1ILb0EEvPK6float4PKjPti(
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f2, %f1;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f4, %f3;
+.visible .entry _Z12forward_1d16ILi160EEvPK14ulonglong4_32aPKfPmPh(
+ld.global.v4.u64 	{%rd8, %rd9, %rd10, %rd11}, [%rd7];
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f5, %f4;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f7, %f6;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f9, %f8;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f11, %f10;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f13, %f12;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f15, %f14;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f17, %f16;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f19, %f18;
+.visible .entry _Z12forward_1d16ILi144EEvPK14ulonglong4_32aPKfPmPh(
+ld.global.v4.u64 	{%rd8, %rd9, %rd10, %rd11}, [%rd7];
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f5, %f4;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f7, %f6;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f9, %f8;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f11, %f10;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f13, %f12;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f15, %f14;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f17, %f16;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f19, %f18;
+.visible .entry _ZN6decode6encodeILi144ELi2EEEvPK14ulonglong4_32aS3_PS1_PjPmPhPf(
+ld.global.v4.u64 	{%rd24, %rd25, %rd26, %rd27}, [%rd23];
+ld.global.v4.u64 	{%rd29, %rd30, %rd31, %rd32}, [%rd28];
+redux.sync.max.u32 %r4, %r135, %r136;
+redux.sync.max.u32 %r173, %r171, %r172;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f298, %f297;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f300, %f299;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f302, %f301;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f304, %f303;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f306, %f305;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f308, %f307;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f310, %f309;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f312, %f311;
+.visible .entry _ZN6decode6encodeILi144ELi0EEEvPK14ulonglong4_32aS3_PS1_PjPmPhPf(
+ld.global.v4.u64 	{%rd19, %rd20, %rd21, %rd22}, [%rd18];
+ld.global.v4.u64 	{%rd24, %rd25, %rd26, %rd27}, [%rd23];
+redux.sync.max.u32 %r3, %r133, %r134;
+.visible .entry _ZN6decode6encodeILi144ELi1EEEvPK14ulonglong4_32aS3_PS1_PjPmPhPf(
+ld.global.v4.u64 	{%rd62, %rd61, %rd60, %rd59}, [%rd17];
+redux.sync.max.u32 %r14, %r12, %r13;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f8, %f7;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f10, %f9;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f12, %f11;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f14, %f13;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f16, %f15;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f18, %f17;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f20, %f19;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f22, %f21;
+.visible .entry _ZN6decode6encodeILi160ELi2EEEvPK14ulonglong4_32aS3_PS1_PjPmPhPf(
+ld.global.v4.u64 	{%rd70, %rd69, %rd68, %rd67}, [%rd21];
+redux.sync.max.u32 %r4, %r35, %r36;
+redux.sync.max.u32 %r73, %r71, %r72;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f56, %f55;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f58, %f57;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f60, %f59;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f62, %f61;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f64, %f63;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f66, %f65;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f68, %f67;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f70, %f69;
+.visible .entry _ZN6decode6encodeILi160ELi0EEEvPK14ulonglong4_32aS3_PS1_PjPmPhPf(
+ld.global.v4.u64 	{%rd25, %rd24, %rd23, %rd22}, [%rd14];
+redux.sync.max.u32 %r3, %r33, %r34;
+.visible .entry _ZN6decode6encodeILi160ELi1EEEvPK14ulonglong4_32aS3_PS1_PjPmPhPf(
+ld.global.v4.u64 	{%rd62, %rd61, %rd60, %rd59}, [%rd17];
+redux.sync.max.u32 %r14, %r12, %r13;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f8, %f7;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f10, %f9;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f12, %f11;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f14, %f13;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f16, %f15;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f18, %f17;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f20, %f19;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f22, %f21;
+.visible .entry _ZN7refresh5gainsEPKNS_3JobEPKj(
+redux.sync.max.u32 %r10, %r33, %r18;
+redux.sync.max.u32 %r13, %r34, %r27;
+.visible .entry _ZN7refresh7partialILb1EEEvPKNS_3JobEPj(
+ld.global.v4.u64 {%rd2,%rd3,%rd4,%rd5}, [%rd6];
+ld.global.v4.u64 {%rd7,%rd8,%rd9,%rd10}, [%rd11];
+ld.global.v4.u64 {%rd12,%rd13,%rd14,%rd15}, [%rd16];
+ld.global.v4.u64 {%rd17,%rd18,%rd19,%rd20}, [%rd21];
+redux.sync.max.u32 %r4, %r140, %r141;
+redux.sync.max.u32 %r7, %r152, %r150;
+.visible .entry _ZN7refresh6updateILi160ELb1EEEvPKNS_3JobE(
+ld.global.v4.u64 {%rd1,%rd2,%rd3,%rd4}, [%rd5];
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f5, %f4;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f7, %f6;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f9, %f8;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f11, %f10;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f13, %f12;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f15, %f14;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f17, %f16;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f19, %f18;
+.visible .entry _ZN7refresh6updateILi144ELb1EEEvPKNS_3JobE(
+ld.global.v4.u64 {%rd1,%rd2,%rd3,%rd4}, [%rd5];
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f5, %f4;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f7, %f6;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f9, %f8;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f11, %f10;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f13, %f12;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f15, %f14;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f17, %f16;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f19, %f18;
+.visible .entry _ZN7refresh7partialILb0EEEvPKNS_3JobEPj(
+redux.sync.max.u32 %r4, %r140, %r141;
+redux.sync.max.u32 %r7, %r152, %r150;
+.visible .entry _ZN7refresh6updateILi160ELb0EEEvPKNS_3JobE(
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f5, %f4;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f7, %f6;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f9, %f8;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f11, %f10;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f13, %f12;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f15, %f14;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f17, %f16;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f19, %f18;
+.visible .entry _ZN7refresh6updateILi144ELb0EEEvPKNS_3JobE(
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f5, %f4;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f7, %f6;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f9, %f8;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f11, %f10;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f13, %f12;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f15, %f14;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f17, %f16;
+cvt.rn.satfinite.e2m1x2.f32 __$temp1, %f19, %f18;

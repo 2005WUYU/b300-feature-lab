@@ -1,0 +1,50 @@
+{
+  "m9216-n2304-k2560-cta2": {
+    "UTCOMMA.2CTA.BLOCK16": 27,
+    "UTMALDG.2D.2CTA": 20,
+    "UTMALDG.3D.2CTA": 8,
+    "UTCCP.T.S.2CTA": 123
+  },
+  "m9216-n2560-k2304-cta2": {
+    "UTCOMMA.2CTA.BLOCK16": 24,
+    "UTMALDG.2D.2CTA": 18,
+    "UTMALDG.3D.2CTA": 6,
+    "UTCCP.T.S.2CTA": 108
+  },
+  "m128-n4608-k2560-cta1-gain": {
+    "UTCOMMA.BLOCK16": 27,
+    "UTMALDG.2D": 24,
+    "UTMALDG.3D": 4,
+    "UTCCP.T.S": 82
+  },
+  "m128-n2560-k2304-cta1-gain": {
+    "UTCOMMA.BLOCK16": 24,
+    "UTMALDG.2D": 21,
+    "UTMALDG.3D": 3,
+    "UTCCP.T.S": 72
+  },
+  "m9472-n2304-k2560-cta2": {
+    "UTCOMMA.2CTA.BLOCK16": 27,
+    "UTMALDG.2D.2CTA": 20,
+    "UTMALDG.3D.2CTA": 8,
+    "UTCCP.T.S.2CTA": 123
+  },
+  "m9472-n2560-k2304-cta2": {
+    "UTCOMMA.2CTA.BLOCK16": 24,
+    "UTMALDG.2D.2CTA": 18,
+    "UTMALDG.3D.2CTA": 6,
+    "UTCCP.T.S.2CTA": 108
+  },
+  "m8960-n2304-k2560-cta2": {
+    "UTCOMMA.2CTA.BLOCK16": 27,
+    "UTMALDG.2D.2CTA": 20,
+    "UTMALDG.3D.2CTA": 8,
+    "UTCCP.T.S.2CTA": 123
+  },
+  "m8960-n2560-k2304-cta2": {
+    "UTCOMMA.2CTA.BLOCK16": 24,
+    "UTMALDG.2D.2CTA": 18,
+    "UTMALDG.3D.2CTA": 6,
+    "UTCCP.T.S.2CTA": 108
+  }
+}

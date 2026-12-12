@@ -1,0 +1,32 @@
+[rank0]: Traceback (most recent call last):
+[rank0]:   File "03_countdown_ablation/trace_prefill.py", line 144, in <module>
+[rank0]:     worker(args, int(os.environ["LOCAL_RANK"]))
+[rank0]:   File "03_countdown_ablation/trace_prefill.py", line 67, in worker
+[rank0]:     a, b = [prepare(ids, w, cfg, group, target, plan, n) for n in (1, GROUP)]
+[rank0]:             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "torch/utils/_contextlib.py", line 124, in decorate_context
+[rank0]:     return func(*args, **kwargs)
+[rank0]:            ^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "02_whitebox_engine/b300_prefill.py", line 54, in prepare
+[rank0]:     dense_hidden(ids, w, cfg, group, cache, plan=plan)
+[rank0]:   File "02_whitebox_engine/b300_infer.py", line 240, in dense_hidden
+[rank0]:     down = mlp(norm, prefix, plan)
+[rank0]:            ^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "02_whitebox_engine/b300_mlp.py", line 260, in mlp
+[rank0]:     gate = product(a, plan.tensors[prefix + "mlp.gate_proj.weight"], plan, pair)
+[rank0]:            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "02_whitebox_engine/b300_mlp.py", line 230, in product
+[rank0]:     fn, counts = build_white(path, args, m, k, plan.step, pair, 0)
+[rank0]:                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "03_countdown_ablation/native_gemm.py", line 172, in build_white
+[rank0]:     return function, audit(directory, arch, m, k, pair, step, True)
+[rank0]:                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "03_countdown_ablation/compare_gemm.py", line 111, in audit
+[rank0]:     asm = subprocess.check_output(["cuobjdump", "--dump-sass", str(binary)], text=True)
+[rank0]:           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "subprocess.py", line 466, in check_output
+[rank0]:     return run(*popenargs, stdout=PIPE, timeout=timeout, check=True,
+[rank0]:            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "subprocess.py", line 571, in run
+[rank0]:     raise CalledProcessError(retcode, process.args,
+[rank0]: subprocess.CalledProcessError: Command '['cuobjdump', '--dump-sass', '.lab/runs/mlp-k96-kimlp6h1/m1280-n2304-k2560-cta2/cutlass_gemm_Tensorgmemo1280128012801_Tensorgmemo2304128012801_Tensorgmemo2048001_Tensorgmemo3686401_Tensorgmemo1280230423041_Tensorgmem_o_11_CUstream_96_True_2_0.sm_103a.cubin']' died with <Signals.SIGSEGV: 11>.

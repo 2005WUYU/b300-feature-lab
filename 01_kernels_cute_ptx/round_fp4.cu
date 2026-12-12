@@ -82,11 +82,10 @@ __device__ __forceinline__ void emit_1d16(const float* x, float peak, float gain
 // 过程：每个线程一次读取256位，寄存器内求峰值、舍入缩放、反量化和打包，直接写交错地址。
 // 后果：沿用同一张量增益和逐块舍入顺序，前向1D16无需全尺寸FP32临时矩阵。
 template<int columns>
-__global__ void forward_1d16(const ulonglong4_32a* input, const float* gain, uint64_t* output, uint8_t* scales) {
-    const int index = blockDim.x * blockIdx.x + threadIdx.x;
+__device__ __forceinline__ void convert_1d16(ulonglong4_32a block, const float* gain, uint64_t* output,
+                                             uint8_t* scales, int index) {
     const int row = index / columns;
     const int col = index % columns;
-    const ulonglong4_32a block = input[index];
     const uint64_t chunks[] = {block.x, block.y, block.z, block.w};
     float x[16];
     float peak = 0.0f;
@@ -100,6 +99,16 @@ __global__ void forward_1d16(const ulonglong4_32a* input, const float* gain, uin
     const int base = (row / 128) * (128 * columns) + (col / 4) * 512;
     const int idx = base + (row % 32) * 16 + (row / 32 % 4) * 4 + col % 4;
     emit_1d16(x, peak, *gain, output + index, scales + idx);
+}
+
+// 背景：激活和逐矩阵参考使用单个连续输入。
+// 前因：批量权重版也要复用同一转换。
+// 过程：线程取得线性块号，调用共用的16元素实现。
+// 后果：两套调度只差指针来源和并行范围。
+template<int columns>
+__global__ void forward_1d16(const ulonglong4_32a* input, const float* gain, uint64_t* output, uint8_t* scales) {
+    const int i = blockDim.x * blockIdx.x + threadIdx.x;
+    convert_1d16<columns>(input[i], gain, output, scales, i);
 }
 
 // 背景：2560和2304两种K对应160或144个缩放列，每128行都有整数个线程块。
@@ -248,3 +257,5 @@ extern "C" int launch_decode64(const decode::Vec* x, const decode::Vec* up, deco
     if (up) return decode::launch<144>(x, up, tmp, peaks, bytes, scales, gain, cooperative, stream);
     return decode::launch<160>(x, up, tmp, peaks, bytes, scales, gain, cooperative, stream);
 }
+
+#include "refresh_fp4.cuh"

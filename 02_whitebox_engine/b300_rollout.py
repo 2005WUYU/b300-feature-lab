@@ -14,6 +14,7 @@ from ablation import TP
 from b300_infer import CAPACITY, Cache, Weights, dense_hidden
 from b300_train import SHARD
 from b300_mlp import Plan
+from b300_prefill import Prefill, replay
 
 
 @dataclass
@@ -87,7 +88,8 @@ def capture(prompt: torch.Tensor, w: Weights, cfg: dict, group: dist.ProcessGrou
 
 @torch.no_grad()
 def rollout(d: Decoder, prompt: torch.Tensor, w: Weights, cfg: dict, group: dist.ProcessGroup,
-            steps: int, greedy: bool, events: list[torch.cuda.Event]) -> tuple[torch.Tensor, torch.Tensor]:
+            steps: int, greedy: bool, events: list[torch.cuda.Event],
+            pre: Prefill | None = None) -> tuple[torch.Tensor, torch.Tensor]:
     """背景：64条轨迹各输出32个Token，首词来自提示最后一个隐藏状态。
     前因：同一提示的8条轨迹共享首词分布，但必须独立抽样。
     过程：重写缓存和位置，把首词写入固定输入，后续31步逐次重放并复制结果。
@@ -99,7 +101,11 @@ def rollout(d: Decoder, prompt: torch.Tensor, w: Weights, cfg: dict, group: dist
     labels = prompt.new_empty((steps, batch))  # [S,B | 32,64 | int64 | 按步写入]
     logp = d.logp.new_empty((steps, batch))  # [S,B | 32,64 | fp32 | 与词号同序]
     events[0].record()
-    h = dense_hidden(prompt, w, cfg, group, d.cache, plan=d.plan)[:, -1, :]  # [B,H | 64,2560 | bf16 | 提示末词]
+    if pre is None:
+        h = dense_hidden(prompt, w, cfg, group, d.cache, plan=d.plan)[:, -1, :]  # [B,H | 64,2560 | bf16 | 提示末词]
+    else:
+        assert not greedy, "独立评估沿用全批预填充"
+        h = replay(pre, prompt, d.cache)
     labels[0], logp[0] = draw(h, w["lm_head.weight"], group, greedy)
     d.ids[:, 0].copy_(labels[0])
     d.pos.fill_(length)

@@ -1,0 +1,14 @@
+hidden False torch.Size([64, 144]) 0.024891428649425507 cache {'(torch.Size([8, 2048, 3]), torch.bfloat16, (6144, 3, 1))': 0.02143005095422268, '(torch.Size([8, 8, 128, 128]), torch.float32, (131072, 16384, 128, 1))': 0.022368455305695534, '(torch.Size([8, 1, 256, 256]), torch.bfloat16, (65536, 65536, 256, 1))': 0.01562761701643467}
+eager ms False 0 55.66655099391937
+graph ms False 0 50.747398752719164 match True
+eager ms False 1 53.78370685502887
+graph ms False 1 12.87025585770607 match True
+eager ms False 2 0.8666887879371643
+graph ms False 2 0.7128152064979076 match True
+hidden True torch.Size([64, 144]) 0.24456028640270233 cache {'(torch.Size([8, 2048, 3]), torch.bfloat16, (6144, 3, 1))': 0.23513160645961761, '(torch.Size([8, 8, 128, 128]), torch.float32, (131072, 16384, 128, 1))': 0.24194660782814026, '(torch.Size([8, 1, 256, 256]), torch.bfloat16, (65536, 65536, 256, 1))': 0.21655675768852234}
+eager ms True 0 75.19178465008736
+graph ms True 0 51.57291004434228 match True
+eager ms True 1 76.21826604008675
+graph ms True 1 14.16927482932806 match True
+eager ms True 2 0.867124181240797
+graph ms True 2 0.7124789990484715 match True
