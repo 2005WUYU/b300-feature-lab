@@ -79,3 +79,12 @@ run=03_countdown_ablation/run_local.sh
 可用`--model-dir`指定只读盘点返回的模型目录，用多个`--prompt`逐条核对。代码直接读取文本权重并复用4B词表，按24层DeltaNet和8层门控注意力展开。卷积、分块状态递推和门控归一化使用本机causal-conv1d与FLA，注意力使用PyTorch SDPA。
 
 检查点中24层的`A_log`和`linear_attn.norm.weight`共48个张量保存为FP32。脚本先保留Transformers统一BF16加载的结果，再从独立文件句柄为参考模型恢复原始FP32张量。输出同时列出统一降精度时的差值和原始精度下的实现误差，后者须小于1e-3。每条输入仅在最后位置计算完整词表。当前对账范围为4B单卡、无填充、无缓存的Prefill，尚未验证多卡Decode、35B专家路径或300步收敛。
+
+### prep-06　NVFP4打包与缩放验收
+
+```bash
+03_countdown_ablation/run_local.sh nvcc -O3 -std=c++17 -gencode arch=compute_103a,code=sm_103a --shared -Xcompiler=-fPIC 01_kernels_cute_ptx/round_fp4.cu -o .lab/cache/round_fp4.so
+03_countdown_ablation/run_local.sh python3 01_kernels_cute_ptx/nvfp4.py
+```
+
+前向使用确定性最近舍入，反向梯度按v7的字段选择硬件随机舍入。脚本核对16×16权重双向结果、37行尾部补零和128×4物理字节地址。对9216、2560、2048、1024、512五种K，用`scaled_mm`接收实际打包数据与两级缩放，并与相同量化值显式解码后的FP32乘积比较。此误差不包含量化前后的损失。JSON中`planned`仅列K=64与96的理论指令数和缩放列数。该脚本尚不证明自研CuTeDSL的K=96、next_src或MMA5提前退出。
