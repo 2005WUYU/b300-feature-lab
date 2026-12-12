@@ -1,0 +1,175 @@
+{
+  "time": {
+    "lt130101_default": {
+      "median_us": 24.405499920248985,
+      "p90_us": 24.443000555038452,
+      "tflops": 5320.753611453791,
+      "flop_per_sm_cycle": 17692.439918911576
+    },
+    "lt131100_default": {
+      "median_us": 22.687499411404133,
+      "p90_us": 22.73849956691265,
+      "tflops": 5723.665243368627,
+      "flop_per_sm_cycle": 19032.191833929515
+    },
+    "k64_cta1": {
+      "median_us": 52.250999957323074,
+      "p90_us": 52.31349915266037,
+      "tflops": 2485.2280711577173,
+      "flop_per_sm_cycle": 8263.81966627779
+    },
+    "k96_cta1": {
+      "median_us": 51.90400034189224,
+      "p90_us": 51.947999745607376,
+      "tflops": 2501.8428441861774,
+      "flop_per_sm_cycle": 8319.06670364099
+    },
+    "k64_cta2": {
+      "median_us": 41.5165014564991,
+      "p90_us": 41.55049845576286,
+      "tflops": 3127.808155416527,
+      "flop_per_sm_cycle": 10400.511263754677
+    },
+    "k96_cta2": {
+      "median_us": 37.572501227259636,
+      "p90_us": 37.64000162482262,
+      "tflops": 3456.1354075034806,
+      "flop_per_sm_cycle": 11492.257021119787
+    }
+  },
+  "mean_mhz": 2032.0,
+  "rounds": 40,
+  "mean_watts": 542.275,
+  "checks": {
+    "lt130101_default": {
+      "relative_l2": 0.0016599291702732444,
+      "edge_max": 0.0017220707377418876
+    },
+    "lt131100_default": {
+      "relative_l2": 0.0016599291702732444,
+      "edge_max": 0.0017220707377418876
+    },
+    "k64_cta1": {
+      "relative_l2": 0.0016599291702732444,
+      "edge_max": 0.0017220707377418876
+    },
+    "k96_cta1": {
+      "relative_l2": 0.0016599291702732444,
+      "edge_max": 0.0017220707377418876
+    },
+    "k64_cta2": {
+      "relative_l2": 0.0016599291702732444,
+      "edge_max": 0.0017220707377418876
+    },
+    "k96_cta2": {
+      "relative_l2": 0.0016599291702732444,
+      "edge_max": 0.0017220707377418876
+    }
+  },
+  "searches": {
+    "lt130101": {
+      "recommended": 3,
+      "unique": 214,
+      "selected": {
+        "index": 0,
+        "config": {
+          "id": 66,
+          "tile": 23,
+          "split_k": 1,
+          "reduction": 0,
+          "swizzle": 0,
+          "custom": 3,
+          "stages": 37,
+          "inner": 0,
+          "cluster": 6,
+          "workspace": 0
+        },
+        "screen_us": 25.232000276446342,
+        "finalist_us": 25.187999941408634
+      },
+      "first": {
+        "index": 0,
+        "config": {
+          "id": 66,
+          "tile": 23,
+          "split_k": 1,
+          "reduction": 0,
+          "swizzle": 0,
+          "custom": 3,
+          "stages": 37,
+          "inner": 0,
+          "cluster": 6,
+          "workspace": 0
+        },
+        "screen_us": 25.232000276446342,
+        "finalist_us": 25.187999941408634
+      },
+      "rejected": 0
+    },
+    "lt131100": {
+      "recommended": 8,
+      "unique": 434,
+      "selected": {
+        "index": 0,
+        "config": {
+          "id": 66,
+          "tile": 23,
+          "split_k": 1,
+          "reduction": 0,
+          "swizzle": 0,
+          "custom": 1,
+          "stages": 37,
+          "inner": 0,
+          "cluster": 6,
+          "workspace": 0
+        },
+        "screen_us": 23.280000314116478,
+        "finalist_us": 24.500000290572643
+      },
+      "first": {
+        "index": 0,
+        "config": {
+          "id": 66,
+          "tile": 23,
+          "split_k": 1,
+          "reduction": 0,
+          "swizzle": 0,
+          "custom": 1,
+          "stages": 37,
+          "inner": 0,
+          "cluster": 6,
+          "workspace": 0
+        },
+        "screen_us": 23.280000314116478,
+        "finalist_us": 24.500000290572643
+      },
+      "rejected": 0
+    }
+  },
+  "sass": {
+    "k64_cta1": {
+      "UTCOMMA.4X": 40,
+      "UTMALDG.2D": 20,
+      "UTMALDG.3D": 8,
+      "UTCCP.T.S": 80
+    },
+    "k96_cta1": {
+      "UTCOMMA.BLOCK16": 27,
+      "UTMALDG.2D": 20,
+      "UTMALDG.3D": 8,
+      "UTCCP.T.S": 82
+    },
+    "k64_cta2": {
+      "UTCOMMA.2CTA.4X": 40,
+      "UTMALDG.2D.2CTA": 20,
+      "UTMALDG.3D.2CTA": 8,
+      "UTCCP.T.S.2CTA": 120
+    },
+    "k96_cta2": {
+      "UTCOMMA.2CTA.BLOCK16": 27,
+      "UTMALDG.2D.2CTA": 20,
+      "UTMALDG.3D.2CTA": 8,
+      "UTCCP.T.S.2CTA": 123
+    }
+  }
+}

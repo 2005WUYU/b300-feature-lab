@@ -1,0 +1,26 @@
+ptxas info    : 218048 bytes gmem
+ptxas info    : Compiling entry function '_Z10train_pairILb0ELb0ELb0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_' for 'sm_103a'
+ptxas info    : Function properties for _Z10train_pairILb0ELb0ELb0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 55 registers, used 1 barriers, 8320 bytes smem
+ptxas info    : Compile time = 22.078 ms
+ptxas info    : Compiling entry function '_Z10train_pairILb1ELb0ELb0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_' for 'sm_103a'
+ptxas info    : Function properties for _Z10train_pairILb1ELb0ELb0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 56 registers, used 1 barriers, 8832 bytes smem
+ptxas info    : Compile time = 17.790 ms
+ptxas info    : Compiling entry function '_Z10train_pairILb0ELb1ELb0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_' for 'sm_103a'
+ptxas info    : Function properties for _Z10train_pairILb0ELb1ELb0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 63 registers, used 1 barriers, 8320 bytes smem
+ptxas info    : Compile time = 15.785 ms
+ptxas info    : Compiling entry function '_Z10train_pairILb0ELb1ELb1EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_' for 'sm_103a'
+ptxas info    : Function properties for _Z10train_pairILb0ELb1ELb1EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 63 registers, used 1 barriers, 8320 bytes smem
+ptxas info    : Compile time = 18.991 ms
+ptxas info    : Compiling entry function '_Z10train_gainPK14ulonglong4_32aiPf' for 'sm_103a'
+ptxas info    : Function properties for _Z10train_gainPK14ulonglong4_32aiPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 1 barriers, 16 bytes smem
+ptxas info    : Compile time = 2.993 ms

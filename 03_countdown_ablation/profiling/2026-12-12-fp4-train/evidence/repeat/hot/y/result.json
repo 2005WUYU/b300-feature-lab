@@ -1,0 +1,184 @@
+{
+  "time": {
+    "lt130101_default": {
+      "median_us": 24.60250072181225,
+      "p90_us": 24.903999641537666,
+      "tflops": 5278.1484820716505,
+      "flop_per_sm_cycle": 17745.390811474357
+    },
+    "lt131100_default": {
+      "median_us": 21.832999773323536,
+      "p90_us": 22.3580002784729,
+      "tflops": 5947.677973168992,
+      "flop_per_sm_cycle": 19996.381385098124
+    },
+    "lt131100_tuned": {
+      "median_us": 21.529999561607838,
+      "p90_us": 22.122500464320183,
+      "tflops": 6031.38200111986,
+      "flop_per_sm_cycle": 20277.79838076016
+    },
+    "k64_cta1": {
+      "median_us": 55.18374964594841,
+      "p90_us": 56.82649835944176,
+      "tflops": 2353.1502058692386,
+      "flop_per_sm_cycle": 7911.404952530118
+    },
+    "k96_cta1": {
+      "median_us": 54.368749260902405,
+      "p90_us": 55.97599968314171,
+      "tflops": 2388.424482911209,
+      "flop_per_sm_cycle": 8029.998780238485
+    },
+    "k64_cta2": {
+      "median_us": 41.16650111973286,
+      "p90_us": 42.27399826049805,
+      "tflops": 3154.4009888602036,
+      "flop_per_sm_cycle": 10605.248888613138
+    },
+    "k96_cta2": {
+      "median_us": 37.73549944162369,
+      "p90_us": 38.79150003194809,
+      "tflops": 3441.2066558410056,
+      "flop_per_sm_cycle": 11569.503430676023
+    }
+  },
+  "mean_mhz": 2009.7142857142858,
+  "rounds": 40,
+  "mean_watts": 620.0737142857143,
+  "checks": {
+    "lt130101_default": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408
+    },
+    "lt131100_default": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408
+    },
+    "lt131100_tuned": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408
+    },
+    "k64_cta1": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408
+    },
+    "k96_cta1": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408
+    },
+    "k64_cta2": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408
+    },
+    "k96_cta2": {
+      "relative_l2": 0.0016907526878640056,
+      "edge_max": 0.0022886591032147408
+    }
+  },
+  "searches": {
+    "lt130101": {
+      "recommended": 3,
+      "unique": 214,
+      "selected": {
+        "index": 0,
+        "config": {
+          "id": 66,
+          "tile": 23,
+          "split_k": 1,
+          "reduction": 0,
+          "swizzle": 0,
+          "custom": 1,
+          "stages": 37,
+          "inner": 0,
+          "cluster": 3,
+          "workspace": 0
+        },
+        "screen_us": 25.092000141739845,
+        "finalist_us": 25.76800063252449
+      },
+      "first": {
+        "index": 0,
+        "config": {
+          "id": 66,
+          "tile": 23,
+          "split_k": 1,
+          "reduction": 0,
+          "swizzle": 0,
+          "custom": 1,
+          "stages": 37,
+          "inner": 0,
+          "cluster": 3,
+          "workspace": 0
+        },
+        "screen_us": 25.092000141739845,
+        "finalist_us": 25.76800063252449
+      },
+      "rejected": 0
+    },
+    "lt131100": {
+      "recommended": 8,
+      "unique": 434,
+      "selected": {
+        "index": 224,
+        "config": {
+          "id": 66,
+          "tile": 23,
+          "split_k": 1,
+          "reduction": 0,
+          "swizzle": 0,
+          "custom": 3,
+          "stages": 37,
+          "inner": 0,
+          "cluster": 9,
+          "workspace": 0
+        },
+        "screen_us": 22.016000002622604,
+        "finalist_us": 23.18600006401539
+      },
+      "first": {
+        "index": 0,
+        "config": {
+          "id": 66,
+          "tile": 23,
+          "split_k": 1,
+          "reduction": 0,
+          "swizzle": 0,
+          "custom": 1,
+          "stages": 37,
+          "inner": 0,
+          "cluster": 10,
+          "workspace": 0
+        },
+        "screen_us": 22.415999323129654
+      },
+      "rejected": 0
+    }
+  },
+  "sass": {
+    "k64_cta1": {
+      "UTCOMMA.4X": 36,
+      "UTMALDG.2D": 18,
+      "UTMALDG.3D": 6,
+      "UTCCP.T.S": 72
+    },
+    "k96_cta1": {
+      "UTCOMMA.BLOCK16": 24,
+      "UTMALDG.2D": 18,
+      "UTMALDG.3D": 6,
+      "UTCCP.T.S": 72
+    },
+    "k64_cta2": {
+      "UTCOMMA.2CTA.4X": 36,
+      "UTMALDG.2D.2CTA": 18,
+      "UTMALDG.3D.2CTA": 6,
+      "UTCCP.T.S.2CTA": 108
+    },
+    "k96_cta2": {
+      "UTCOMMA.2CTA.BLOCK16": 24,
+      "UTMALDG.2D.2CTA": 18,
+      "UTMALDG.3D.2CTA": 6,
+      "UTCCP.T.S.2CTA": 108
+    }
+  }
+}

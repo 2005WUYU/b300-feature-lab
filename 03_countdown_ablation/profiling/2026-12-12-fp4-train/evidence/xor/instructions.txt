@@ -1,0 +1,35 @@
+train_fp4.sass _Z10train_pairILb0ELb0ELb0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_
+    1x /*00e0*/                   LDG.E.ENL2.256 R20, R16, desc[UR4][R16.64]
+train_fp4.sass _Z10train_pairILb1ELb0ELb0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_
+    1x /*00e0*/                   LDG.E.ENL2.256 R12, R8, desc[UR4][R8.64]
+train_fp4.sass _Z10train_pairILb0ELb1ELb0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_
+    1x /*00e0*/                   LDG.E.ENL2.256 R4, R8, desc[UR4][R4.64]
+   16x /*0bc0*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C.RS R5, R14, R3, R5
+train_fp4.sass _Z10train_pairILb0ELb1ELb1EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_
+    1x /*00e0*/                   LDG.E.ENL2.256 R20, R24, desc[UR10][R20.64]
+   16x /*1110*/                   F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C.RS R29, R29, R51, R28
+train_fp4.sass _Z10train_gainPK14ulonglong4_32aiPf
+    1x /*0100*/                   LDG.E.ENL2.256 R8, R4, desc[UR6][R4.64]
+    1x /*0350*/                   CREDUX.MAX UR5, R15
+    1x /*0480*/                   REDG.E.MAX.STRONG.GPU desc[UR6][R2.64], R5
+y/kernel.sass kernel_cutlass_blackwell_TiledMMA_ThrLayoutVMNK21111000_PermutationMNK____MMAAtom_ThrID21_ShapeMNK25625696_TVLayoutA2128961281256_TVLayoutB2128961281256_TVLayoutC21282561281256_cutlasscut_0
+    2x /*8320*/                   REDUX UR6, R0
+   24x /*3520*/                   UTCOMMA.2CTA.BLOCK16 gdesc[UR12], gdesc[UR14], tmem[UR20], tmem[UR10], idesc[UR11], tmem[UR18], !UPT
+   18x /*1190*/                   UTMALDG.2D.2CTA [UR4], [UR8], desc[URZ]
+    6x /*0f30*/                   UTMALDG.3D.2CTA [UR24], [UR4], desc[URZ]
+  108x /*3000*/                   UTCCP.T.S.2CTA.4x32dp128bit tmem[UR20+0x100], gdesc[UR24]
+   13x /*3cc0*/                   UTCBAR.2CTA.MULTICAST [UR7], URZ, UR6
+dx/kernel.sass kernel_cutlass_blackwell_TiledMMA_ThrLayoutVMNK21111000_PermutationMNK____MMAAtom_ThrID21_ShapeMNK25625696_TVLayoutA2128961281256_TVLayoutB2128961281256_TVLayoutC21282561281256_cutlasscut_0
+    2x /*90a0*/                   REDUX UR6, R0
+   27x /*39b0*/                   UTCOMMA.2CTA.BLOCK16 gdesc[UR42], gdesc[UR44], tmem[UR12], tmem[UR38], idesc[UR39], tmem[UR8], !UPT
+   20x /*1190*/                   UTMALDG.2D.2CTA [UR4], [UR8], desc[URZ]
+    8x /*0f30*/                   UTMALDG.3D.2CTA [UR16], [UR4], desc[URZ]
+  123x /*3900*/                   UTCCP.T.S.2CTA.4x32dp128bit tmem[UR12+0x100], gdesc[UR14]
+   15x /*4120*/                   UTCBAR.2CTA.MULTICAST [UR5], URZ, UR4
+dw/kernel.sass kernel_cutlass_blackwell_TiledMMA_ThrLayoutVMNK21111000_PermutationMNK____MMAAtom_ThrID21_ShapeMNK25625696_TVLayoutA2128961281256_TVLayoutB2128961281256_TVLayoutC21282561281256_cutlasscut_0
+    2x /*1b4c0*/                   REDUX UR6, R0
+  115x /*a400*/                   UTCOMMA.2CTA.BLOCK16 gdesc[UR38], gdesc[UR40], tmem[UR5], tmem[UR8], idesc[UR9], tmem[UR10], !UPT
+   86x /*1160*/                   UTMALDG.2D.2CTA [UR28], [UR6], desc[URZ]
+   30x /*0f00*/                   UTMALDG.3D.2CTA [UR32], [UR6], desc[URZ]
+  519x /*a320*/                   UTCCP.T.S.2CTA.4x32dp128bit tmem[UR5+0x100], gdesc[UR14]
+   59x /*aa70*/                   UTCBAR.2CTA.MULTICAST [UR56], URZ, UR53

@@ -1,0 +1,636 @@
+{
+  "bf16": {
+    "y": 0.0016472070710733533,
+    "dx": 0.0016600642120465636,
+    "dw": 0.001658321009017527
+  },
+  "sass": {
+    "y": {
+      "UTCOMMA.2CTA.BLOCK16": 24,
+      "UTMALDG.2D.2CTA": 18,
+      "UTMALDG.3D.2CTA": 6,
+      "UTCCP.T.S.2CTA": 108
+    },
+    "dx": {
+      "UTCOMMA.2CTA.BLOCK16": 27,
+      "UTMALDG.2D.2CTA": 20,
+      "UTMALDG.3D.2CTA": 8,
+      "UTCCP.T.S.2CTA": 123
+    },
+    "dw": {
+      "UTCOMMA.2CTA.BLOCK16": 115,
+      "UTMALDG.2D.2CTA": 86,
+      "UTMALDG.3D.2CTA": 30,
+      "UTCCP.T.S.2CTA": 519
+    }
+  },
+  "v5": {
+    "checks": {
+      "x": {
+        "transpose_unequal": 18216293,
+        "original": 0.08594304323196411,
+        "transposed": 0.08730524778366089
+      },
+      "w": {
+        "transpose_unequal": 4502348,
+        "original": 0.09488911926746368,
+        "transposed": 0.09486763924360275
+      },
+      "dy": {
+        "transpose_unequal": 20564226,
+        "original": 0.09494677931070328,
+        "transposed": 0.0904674232006073
+      }
+    },
+    "weight_only_dx_drift": 0.11734823882579803,
+    "results": {
+      "y": {
+        "white_decode": 0.0016746300971135497,
+        "native_decode": 7.81965866281098e-07,
+        "white_native": 0.0016746282344684005,
+        "white_original": 0.1134130135178566,
+        "native_original": 0.11339481174945831,
+        "native_bf16_decode": 0.0016746300971135497,
+        "native_bf16_original": 0.1134130135178566,
+        "bf16_output_differences": 0
+      },
+      "dx": {
+        "white_decode": 0.0016594580374658108,
+        "native_decode": 8.707617666914302e-07,
+        "white_native": 0.0016594559419900179,
+        "white_original": 0.12112318724393845,
+        "native_original": 0.1211085096001625,
+        "native_bf16_decode": 0.0016594580374658108,
+        "native_bf16_original": 0.12112318724393845,
+        "bf16_output_differences": 0
+      },
+      "dw": {
+        "white_decode": 0.0016577687347307801,
+        "native_decode": 1.534982402517926e-06,
+        "white_native": 0.001657769549638033,
+        "white_original": 0.10066945850849152,
+        "native_original": 0.10065692663192749,
+        "native_bf16_decode": 0.0016577687347307801,
+        "native_bf16_original": 0.10066945850849152,
+        "bf16_output_differences": 59
+      }
+    }
+  },
+  "v6": {
+    "checks": {
+      "x": {
+        "transpose_unequal": 18216293,
+        "original": 0.08594304323196411,
+        "transposed": 0.08730524778366089
+      },
+      "w": {
+        "transpose_unequal": 0,
+        "original": 0.11571869254112244,
+        "transposed": 0.11571869254112244
+      },
+      "dy": {
+        "transpose_unequal": 20564226,
+        "original": 0.09494677931070328,
+        "transposed": 0.0904674232006073
+      }
+    },
+    "weight_only_dx_drift": 0.0,
+    "results": {
+      "y": {
+        "white_decode": 0.0016907526878640056,
+        "native_decode": 7.772757157908927e-07,
+        "white_native": 0.001690746983513236,
+        "white_original": 0.12990979850292206,
+        "native_original": 0.12989899516105652,
+        "native_bf16_decode": 0.0016907526878640056,
+        "native_bf16_original": 0.12990979850292206,
+        "bf16_output_differences": 0
+      },
+      "dx": {
+        "white_decode": 0.0016569715226069093,
+        "native_decode": 8.583324984101637e-07,
+        "white_native": 0.0016569708241149783,
+        "white_original": 0.13590766489505768,
+        "native_original": 0.13589882850646973,
+        "native_bf16_decode": 0.0016569715226069093,
+        "native_bf16_original": 0.13590766489505768,
+        "bf16_output_differences": 0
+      },
+      "dw": {
+        "white_decode": 0.0016577687347307801,
+        "native_decode": 1.534982402517926e-06,
+        "white_native": 0.001657769549638033,
+        "white_original": 0.10066945850849152,
+        "native_original": 0.10065692663192749,
+        "native_bf16_decode": 0.0016577687347307801,
+        "native_bf16_original": 0.10066945850849152,
+        "bf16_output_differences": 59
+      }
+    }
+  },
+  "v7": {
+    "checks": {
+      "x": {
+        "transpose_unequal": 18216293,
+        "original": 0.08594304323196411,
+        "transposed": 0.08730524778366089
+      },
+      "w": {
+        "transpose_unequal": 0,
+        "original": 0.11571869254112244,
+        "transposed": 0.11571869254112244
+      },
+      "dy": {
+        "transpose_unequal": 21684708,
+        "original": 0.13715559244155884,
+        "transposed": 0.13245445489883423
+      }
+    },
+    "weight_only_dx_drift": 0.0,
+    "results": {
+      "y": {
+        "white_decode": 0.0016907526878640056,
+        "native_decode": 7.772757157908927e-07,
+        "white_native": 0.001690746983513236,
+        "white_original": 0.12990979850292206,
+        "native_original": 0.12989899516105652,
+        "native_bf16_decode": 0.0016907526878640056,
+        "native_bf16_original": 0.12990979850292206,
+        "bf16_output_differences": 0
+      },
+      "dx": {
+        "white_decode": 0.0016599291702732444,
+        "native_decode": 8.587070396970375e-07,
+        "white_native": 0.0016599280061200261,
+        "white_original": 0.16262170672416687,
+        "native_original": 0.1626141369342804,
+        "native_bf16_decode": 0.0016599291702732444,
+        "native_bf16_original": 0.16262170672416687,
+        "bf16_output_differences": 0
+      },
+      "dw": {
+        "white_decode": 0.0016594449989497662,
+        "native_decode": 1.5211161326078582e-06,
+        "white_native": 0.0016594469780102372,
+        "white_original": 0.12230760604143143,
+        "native_original": 0.1222989410161972,
+        "native_bf16_decode": 0.0016594454646110535,
+        "native_bf16_original": 0.12230755388736725,
+        "bf16_output_differences": 61
+      }
+    }
+  },
+  "v7_philox": {
+    "checks": {
+      "x": {
+        "transpose_unequal": 18216293,
+        "original": 0.08594304323196411,
+        "transposed": 0.08730524778366089
+      },
+      "w": {
+        "transpose_unequal": 0,
+        "original": 0.11571869254112244,
+        "transposed": 0.11571869254112244
+      },
+      "dy": {
+        "transpose_unequal": 21687791,
+        "original": 0.1372937709093094,
+        "transposed": 0.1325945109128952
+      }
+    },
+    "weight_only_dx_drift": 0.0,
+    "results": {
+      "y": {
+        "white_decode": 0.0016907526878640056,
+        "native_decode": 7.772757157908927e-07,
+        "white_native": 0.001690746983513236,
+        "white_original": 0.12990979850292206,
+        "native_original": 0.12989899516105652,
+        "native_bf16_decode": 0.0016907526878640056,
+        "native_bf16_original": 0.12990979850292206,
+        "bf16_output_differences": 0
+      },
+      "dx": {
+        "white_decode": 0.0016603916883468628,
+        "native_decode": 8.57230133988196e-07,
+        "white_native": 0.0016603920375928283,
+        "white_original": 0.16272976994514465,
+        "native_original": 0.16272273659706116,
+        "native_bf16_decode": 0.0016603916883468628,
+        "native_bf16_original": 0.16272976994514465,
+        "bf16_output_differences": 0
+      },
+      "dw": {
+        "white_decode": 0.0016569915460422635,
+        "native_decode": 1.5205603176582372e-06,
+        "white_native": 0.0016569907311350107,
+        "white_original": 0.12268916517496109,
+        "native_original": 0.1226794570684433,
+        "native_bf16_decode": 0.0016569915460422635,
+        "native_bf16_original": 0.1226891502737999,
+        "bf16_output_differences": 50
+      }
+    }
+  },
+  "stochastic": {
+    "total": 28180480,
+    "nonzero": 28154680,
+    "rn_lost": 4433919,
+    "rn": 0.09494677931070328,
+    "rs": [
+      {
+        "single": 0.13715559244155884,
+        "cumulative": 0.13715559244155884,
+        "lost": 4432931
+      },
+      {
+        "single": 0.13703453540802002,
+        "cumulative": 0.09724553674459457,
+        "lost": 4432447
+      },
+      {
+        "single": 0.13730333745479584,
+        "cumulative": 0.0796411857008934,
+        "lost": 4431542
+      },
+      {
+        "single": 0.1371871680021286,
+        "cumulative": 0.06910397857427597,
+        "lost": 4430676
+      },
+      {
+        "single": 0.1370624601840973,
+        "cumulative": 0.0619952455163002,
+        "lost": 4431137
+      },
+      {
+        "single": 0.1372022032737732,
+        "cumulative": 0.05677002668380737,
+        "lost": 4431088
+      },
+      {
+        "single": 0.13734684884548187,
+        "cumulative": 0.05269987881183624,
+        "lost": 4430247
+      },
+      {
+        "single": 0.13741765916347504,
+        "cumulative": 0.049409061670303345,
+        "lost": 4431770
+      },
+      {
+        "single": 0.1373949944972992,
+        "cumulative": 0.046722088009119034,
+        "lost": 4431891
+      },
+      {
+        "single": 0.13716213405132294,
+        "cumulative": 0.04441308230161667,
+        "lost": 4431736
+      },
+      {
+        "single": 0.1370895355939865,
+        "cumulative": 0.04243721812963486,
+        "lost": 4431185
+      },
+      {
+        "single": 0.1372494399547577,
+        "cumulative": 0.04075588658452034,
+        "lost": 4430949
+      },
+      {
+        "single": 0.13728685677051544,
+        "cumulative": 0.03925836831331253,
+        "lost": 4433209
+      },
+      {
+        "single": 0.13714288175106049,
+        "cumulative": 0.03794185817241669,
+        "lost": 4431227
+      },
+      {
+        "single": 0.13740506768226624,
+        "cumulative": 0.036762550473213196,
+        "lost": 4430522
+      },
+      {
+        "single": 0.1370956152677536,
+        "cumulative": 0.03569570928812027,
+        "lost": 4431313
+      },
+      {
+        "single": 0.1372320055961609,
+        "cumulative": 0.03472137451171875,
+        "lost": 4432418
+      },
+      {
+        "single": 0.13718517124652863,
+        "cumulative": 0.033835720270872116,
+        "lost": 4433218
+      },
+      {
+        "single": 0.13728603720664978,
+        "cumulative": 0.033022258430719376,
+        "lost": 4431661
+      },
+      {
+        "single": 0.13712243735790253,
+        "cumulative": 0.03226826339960098,
+        "lost": 4431728
+      },
+      {
+        "single": 0.13746033608913422,
+        "cumulative": 0.03158482164144516,
+        "lost": 4432345
+      },
+      {
+        "single": 0.1373412162065506,
+        "cumulative": 0.030934957787394524,
+        "lost": 4431255
+      },
+      {
+        "single": 0.13734214007854462,
+        "cumulative": 0.03032292053103447,
+        "lost": 4432848
+      },
+      {
+        "single": 0.13717132806777954,
+        "cumulative": 0.0297527015209198,
+        "lost": 4431050
+      },
+      {
+        "single": 0.13729597628116608,
+        "cumulative": 0.029219554737210274,
+        "lost": 4431244
+      },
+      {
+        "single": 0.13729436695575714,
+        "cumulative": 0.028722558170557022,
+        "lost": 4430813
+      },
+      {
+        "single": 0.1373540312051773,
+        "cumulative": 0.028255917131900787,
+        "lost": 4431334
+      },
+      {
+        "single": 0.1370653510093689,
+        "cumulative": 0.02780476026237011,
+        "lost": 4429945
+      },
+      {
+        "single": 0.1371644288301468,
+        "cumulative": 0.027382109314203262,
+        "lost": 4433120
+      },
+      {
+        "single": 0.13728949427604675,
+        "cumulative": 0.026994213461875916,
+        "lost": 4431387
+      },
+      {
+        "single": 0.13734348118305206,
+        "cumulative": 0.026620758697390556,
+        "lost": 4431547
+      },
+      {
+        "single": 0.1372028887271881,
+        "cumulative": 0.026264412328600883,
+        "lost": 4430489
+      }
+    ]
+  },
+  "philox": {
+    "total": 28180480,
+    "nonzero": 28154680,
+    "rn_lost": 4433919,
+    "rn": 0.09494677931070328,
+    "rs": [
+      {
+        "single": 0.1372937709093094,
+        "cumulative": 0.1372937709093094,
+        "lost": 4431130
+      },
+      {
+        "single": 0.13733422756195068,
+        "cumulative": 0.0973249077796936,
+        "lost": 4430165
+      },
+      {
+        "single": 0.13726545870304108,
+        "cumulative": 0.07965611666440964,
+        "lost": 4431321
+      },
+      {
+        "single": 0.13720040023326874,
+        "cumulative": 0.06917314231395721,
+        "lost": 4431118
+      },
+      {
+        "single": 0.1372862309217453,
+        "cumulative": 0.06206798180937767,
+        "lost": 4430531
+      },
+      {
+        "single": 0.13719138503074646,
+        "cumulative": 0.05683226138353348,
+        "lost": 4432401
+      },
+      {
+        "single": 0.13719235360622406,
+        "cumulative": 0.05276372656226158,
+        "lost": 4430825
+      },
+      {
+        "single": 0.13716119527816772,
+        "cumulative": 0.049442458897829056,
+        "lost": 4431003
+      },
+      {
+        "single": 0.1372399926185608,
+        "cumulative": 0.04673830419778824,
+        "lost": 4431185
+      },
+      {
+        "single": 0.1373061239719391,
+        "cumulative": 0.04445222020149231,
+        "lost": 4431612
+      },
+      {
+        "single": 0.13735078275203705,
+        "cumulative": 0.04248276725411415,
+        "lost": 4431383
+      },
+      {
+        "single": 0.13711871206760406,
+        "cumulative": 0.040768858045339584,
+        "lost": 4431115
+      },
+      {
+        "single": 0.1373712420463562,
+        "cumulative": 0.0392821840941906,
+        "lost": 4432205
+      },
+      {
+        "single": 0.13719074428081512,
+        "cumulative": 0.03792956471443176,
+        "lost": 4431207
+      },
+      {
+        "single": 0.1371944397687912,
+        "cumulative": 0.036756545305252075,
+        "lost": 4430434
+      },
+      {
+        "single": 0.1371643841266632,
+        "cumulative": 0.03567764163017273,
+        "lost": 4431292
+      },
+      {
+        "single": 0.1372198611497879,
+        "cumulative": 0.0347130224108696,
+        "lost": 4431995
+      },
+      {
+        "single": 0.13723759353160858,
+        "cumulative": 0.03382426127791405,
+        "lost": 4432280
+      },
+      {
+        "single": 0.13726241886615753,
+        "cumulative": 0.03299999237060547,
+        "lost": 4430840
+      },
+      {
+        "single": 0.13724444806575775,
+        "cumulative": 0.03223627805709839,
+        "lost": 4432124
+      },
+      {
+        "single": 0.13728566467761993,
+        "cumulative": 0.03155451640486717,
+        "lost": 4431302
+      },
+      {
+        "single": 0.13731785118579865,
+        "cumulative": 0.030897827818989754,
+        "lost": 4432254
+      },
+      {
+        "single": 0.13728991150856018,
+        "cumulative": 0.03029833361506462,
+        "lost": 4432139
+      },
+      {
+        "single": 0.1370391845703125,
+        "cumulative": 0.029734423384070396,
+        "lost": 4433559
+      },
+      {
+        "single": 0.13705268502235413,
+        "cumulative": 0.029206300154328346,
+        "lost": 4430603
+      },
+      {
+        "single": 0.13734708726406097,
+        "cumulative": 0.028712978586554527,
+        "lost": 4431202
+      },
+      {
+        "single": 0.13723072409629822,
+        "cumulative": 0.028248747810721397,
+        "lost": 4430590
+      },
+      {
+        "single": 0.13715890049934387,
+        "cumulative": 0.02781117893755436,
+        "lost": 4430167
+      },
+      {
+        "single": 0.13720659911632538,
+        "cumulative": 0.0273828636854887,
+        "lost": 4430975
+      },
+      {
+        "single": 0.13723821938037872,
+        "cumulative": 0.026980100199580193,
+        "lost": 4431524
+      },
+      {
+        "single": 0.137175515294075,
+        "cumulative": 0.02660137414932251,
+        "lost": 4431643
+      },
+      {
+        "single": 0.1373140960931778,
+        "cumulative": 0.02624613419175148,
+        "lost": 4429545
+      }
+    ]
+  },
+  "packing_sass": {
+    "_Z10train_pairILb0ELb0ELb0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_": {
+      "rs": 0,
+      "ldg256": 1
+    },
+    "_Z10train_pairILb1ELb0ELb0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_": {
+      "rs": 0,
+      "ldg256": 1
+    },
+    "_Z10train_pairILb0ELb1ELb0EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_": {
+      "rs": 16,
+      "ldg256": 1
+    },
+    "_Z10train_pairILb0ELb1ELb1EEvPK14ulonglong4_32aPKfPK5uint4S7_PmPhS8_S9_": {
+      "rs": 16,
+      "ldg256": 1
+    },
+    "_Z10train_gainPK14ulonglong4_32aiPf": {
+      "rs": 0,
+      "ldg256": 1
+    }
+  },
+  "shared_xor": true,
+  "input": {
+    "model": "Qwen/Qwen3.5-4B-Base",
+    "seed": 2026,
+    "prompt_indices": [
+      62453,
+      300190,
+      307505,
+      150596,
+      51407,
+      257051,
+      208256,
+      197312
+    ],
+    "layer": 0,
+    "tp4_slice": 0,
+    "prompts": [
+      64,
+      141
+    ],
+    "responses": [
+      64,
+      32
+    ],
+    "targets": 998,
+    "nonzero_advantages": 64,
+    "loss": -0.15821702778339386,
+    "shapes": {
+      "x": [
+        11008,
+        2304
+      ],
+      "w": [
+        2560,
+        2304
+      ],
+      "dy": [
+        11008,
+        2560
+      ]
+    },
+    "sha256": "66f60ed029160a1a532b7e4dc7fb3c31d744af8d21c4e5e9b3a4e41ee33ef770"
+  }
+}

@@ -1,0 +1,94 @@
+{
+  "device": 7,
+  "input_sha256": "66f60ed029160a1a532b7e4dc7fb3c31d744af8d21c4e5e9b3a4e41ee33ef770",
+  "timing": "PyTorch CUDA events",
+  "ncu": "2025.4.0.0 build 36690805",
+  "ncu_flags": "--cache-control none --clock-control none --nvtx --profile-from-start off --target-processes application-only --devices 0",
+  "shared_xor": "col ^ ((col >> 5) << 3)",
+  "warmup_full": 20,
+  "rounds_full": 80,
+  "graph_repeats_full": 1,
+  "warmup_hot": 12,
+  "rounds_hot": 40,
+  "graph_repeats_hot": 64,
+  "runs": [
+    {
+      "scope": "input",
+      "result": "batch.json",
+      "file_time_utc": "2026-12-12T16:01:25.237474+00:00",
+      "args": "prepare_fp4_train.py --name capture2",
+      "sha256": "0ffe7df478354545360a743c36cb2d72187392f6833d2bdca4033108ef0fb27b",
+      "ld_preload_lt_13_11": false
+    },
+    {
+      "scope": "hot",
+      "result": "hot-eslp_4jx/hot-dw/result.json",
+      "file_time_utc": "2026-12-12T16:08:08.862813+00:00",
+      "args": "--task hot",
+      "sha256": "8163b08a62d110e4b6ec5b9fb15d258ae39650903d423a4c94135b59145e8a67",
+      "ld_preload_lt_13_11": true
+    },
+    {
+      "scope": "full",
+      "result": "measure-a3i76j9h/full.json",
+      "file_time_utc": "2026-12-12T16:09:39.393377+00:00",
+      "args": "--task measure",
+      "sha256": "063118c435c9c42c599bf15eb1e1688b0730614b4ec469114d3953b3505fab0d",
+      "ld_preload_lt_13_11": false
+    },
+    {
+      "scope": "full-xor",
+      "result": "measure-gytp8cu1/full.json",
+      "file_time_utc": "2026-12-12T16:10:08.273195+00:00",
+      "args": "--task measure --xor",
+      "sha256": "dd62504d5cc0b75887768572cae409f0c2808633b9e1527f59c395d53d30dbb3",
+      "ld_preload_lt_13_11": false
+    },
+    {
+      "scope": "hot-repeat",
+      "result": "hot-wo1yeqk4/hot-dw/result.json",
+      "file_time_utc": "2026-12-12T16:11:58.683321+00:00",
+      "args": "--task hot --xor",
+      "sha256": "9011178183f51cd6435418d2b2fe847931fed3152e37b71f7e9b0681f00aa286",
+      "ld_preload_lt_13_11": true
+    },
+    {
+      "scope": "full-xor-repeat",
+      "result": "measure-oll1j_sv/full.json",
+      "file_time_utc": "2026-12-12T16:11:23.278319+00:00",
+      "args": "--task measure --xor",
+      "sha256": "ca42bb40f4117d1d42cbfe99ab3467240cad02ca32d7d4402fde839f4e230e45",
+      "ld_preload_lt_13_11": false
+    },
+    {
+      "scope": "profile",
+      "result": "counters1/raw.csv",
+      "file_time_utc": "2026-12-12T16:09:12.577617+00:00",
+      "args": "--task ncu --hot hot-eslp_4jx",
+      "sha256": "e54f60c54752715af1545cc23032430e4db0a38f6ceea260de115cd07c2b8498",
+      "ld_preload_lt_13_11": true,
+      "passes_per_kernel": 13,
+      "kernels": 17,
+      "white_binary_check": true
+    },
+    {
+      "scope": "profile-xor",
+      "result": "counters2/raw.csv",
+      "file_time_utc": "2026-12-12T16:10:49.030349+00:00",
+      "args": "--task ncu --hot hot-eslp_4jx --xor",
+      "sha256": "700eb3475d64ab0e870a418d619c869383e7585ede581f2e0a1fdff8ba62b0dd",
+      "ld_preload_lt_13_11": true,
+      "passes_per_kernel": 13,
+      "kernels": 17,
+      "white_binary_check": true
+    },
+    {
+      "scope": "verify",
+      "result": "verify-_18gbawg/numerics.json",
+      "file_time_utc": "2026-12-12T16:20:07.728684+00:00",
+      "args": "--task verify --xor",
+      "sha256": "a5ca12ed4837ce9ae6e2468844a5fe13ed254ad4e73eae936558bef4b10f9400",
+      "ld_preload_lt_13_11": false
+    }
+  ]
+}

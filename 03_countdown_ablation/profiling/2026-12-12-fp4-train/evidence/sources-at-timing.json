@@ -1,0 +1,6 @@
+{
+  "01_kernels_cute_ptx/train_fp4.cu": "12d585779e40acdcfd9c4d88ec5b1789fe303cc0f2901e79d75d9c1f080d4527",
+  "02_whitebox_engine/b300_fp4_train.py": "02dab0c0f6aad879fd75a578c4996947be5f9d38d17c3129e481c73829571c39",
+  "03_countdown_ablation/prepare_fp4_train.py": "026d184bc45d87a01bf84cf7dd90279d5d165f7654485936eb13f232d7b82916",
+  "03_countdown_ablation/profile_fp4_train.py": "fdc618a9e8f0963f5b3b2db8118558434d048c785396c67d5e52d7f84a498a01"
+}
