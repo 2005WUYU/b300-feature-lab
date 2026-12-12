@@ -5,6 +5,7 @@
 后果：每个角色只保留一个连续权重区，可用同一地址执行预填充、捕获解码和热更新。
 """
 
+import ctypes as ct
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -17,6 +18,8 @@ import torch.nn.functional as F
 from ablation import TP
 from b300_ep import Exchange, LOCAL, Shard, WIDTH, allocate, bind, count_layout, local, reduce, select, shared
 from b300_infer import CAPACITY, EPS, HEAD, PREFIX, ROTARY, THETA, VOCAB, Cache, Weights, delta, full_attention, rms
+from b300_fusion import Fusion, skip_norm
+from b300_norm_grad import TrainNorm
 from b300_tp import PER_HEAD, REPLICATED, embed, exchange
 from b300_tp import select as split_attention
 
@@ -37,6 +40,8 @@ class Mesh:
     training: bool = False
     states: list | None = None
     pair: dist.ProcessGroup | None = None
+    fusion: Fusion | None = None
+    learn_norm: ct.CDLL | None = None
 
 
 def load_parts(folder: Path, rank: int) -> tuple[dict, Weights]:
@@ -178,6 +183,21 @@ def experts(x: torch.Tensor, mesh: Mesh, layer: int, switch: Exchange | None) ->
     return out.reshape(batch, length, width)  # [B,T,H | 64,141,2048 | bf16 | 连续]
 
 
+def skip(x: torch.Tensor, y: torch.Tensor | None, w: torch.Tensor, mesh: Mesh) -> tuple:
+    """背景：专家层的输出与下一层的归一化只有一次残差相加的间隔。
+    前因：把两步拆开放在循环末与循环首，无法合并相加和求均方。
+    过程：首层只归一化，后续复用剩余79处普通归一化和1处末层归一化。
+    后果：返回可独立用于残差和投影的张量，训练可另开有序反向。
+    """
+    if mesh.learn_norm is not None:
+        return TrainNorm.apply(x, y, w, mesh.learn_norm)
+    plan = mesh.fusion
+    if plan is not None and plan.norm != "off":
+        return skip_norm(x, y, w, plan)
+    residual = x if y is None else x + y
+    return residual, rms(residual, w)
+
+
 def mesh_hidden(ids: torch.Tensor, w: Weights, cfg: dict, mesh: Mesh,
                 cache: Cache | None = None, position: torch.Tensor | None = None) -> torch.Tensor:
     """背景：40层由30个线性注意力和10个完整注意力组成，每层都有独立MoE。
@@ -206,25 +226,29 @@ def mesh_hidden(ids: torch.Tensor, w: Weights, cfg: dict, mesh: Mesh,
     angles = torch.outer(positions, 1.0 / (THETA ** (freq / ROTARY)))
     phase = torch.cat((angles, angles), dim=-1)  # [T,R | 141,64 | fp32 | 两半旋转]
     cos, sin = phase.cos().to(x.dtype), phase.sin().to(x.dtype)
+    assert mesh.learn_norm is None or mesh.training, "反传融合只用于训练"
+    fusion = mesh.fusion
+    assert fusion is None or not mesh.training and not torch.is_grad_enabled(), "融合仅供无梯度前向"
+    x, norm = skip(x, None, w["layers.0.input_layernorm.weight"], mesh)
     for i, kind in enumerate(cfg["layer_types"]):
         prefix = f"layers.{i}."
-        norm = exchange(rms(x, w[prefix + "input_layernorm.weight"]), group, True)
+        norm = exchange(norm, group, True)
         if kind == "linear_attention":
-            y = delta(norm, w, prefix + "linear_attn.", cache, position is not None)
+            y = delta(norm, w, prefix + "linear_attn.", cache, position is not None, fusion=fusion)
         else:
-            y = full_attention(norm, w, prefix + "self_attn.", cos, sin, cache, position)
+            y = full_attention(norm, w, prefix + "self_attn.", cos, sin, cache, position, fusion=fusion)
         if switch is None:
             y = exchange(y, group, False)
         else:
             switch.row.copy_(y.flatten(0, 1))  # [T,H | 9024,2048 | bf16 | 词优先]
             reduce(switch, "mc")
             y = switch.row.reshape_as(x)  # [B,T,H | 64,141,2048 | bf16 | 连续]
-        x = x + y
-        norm = rms(x, w[prefix + "post_attention_layernorm.weight"])
-        x = x + experts(norm, mesh, i, switch)
+        x, norm = skip(x, y, w[prefix + "post_attention_layernorm.weight"], mesh)
+        key = f"layers.{i + 1}.input_layernorm.weight" if i < 39 else "norm.weight"
+        x, norm = skip(x, experts(norm, mesh, i, switch), w[key], mesh)
         if mesh.states is not None and i < 39:
             mesh.states.append(x[:, -1].clone())
-    output = rms(x, w["norm.weight"])
+    output = norm
     if mesh.states is not None:
         mesh.states.append(output[:, -1].clone())
     return output

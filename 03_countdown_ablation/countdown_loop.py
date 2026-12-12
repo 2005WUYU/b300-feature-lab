@@ -18,6 +18,8 @@ import torch.distributed as dist
 from ablation import DENSE, MOE, TP
 from grpo_log import BATCH, provenance, schedule, summarize
 from b300_infer import load_text
+from b300_fusion import MODES as FUSIONS, create as create_fusion
+from b300_norm_grad import bind_train_norm
 from b300_mesh import Mesh, SHARD_BYTES, check_replicas, load_mesh
 from b300_mlp import create, repack
 from b300_linear import MODES, Projections, create_projections, keys, verify_refresh
@@ -60,6 +62,8 @@ if __name__ == "__main__":
     parser.add_argument("--model", choices=(DENSE, MOE), default=DENSE)
     parser.add_argument("--direct-ipc", action="store_true", help="35B训练分片直接驻留在独立导出区")
     parser.add_argument("--compare-ipc", action="store_true", help="训练前对同一分片交替计时两种IPC路径")
+    parser.add_argument("--train-norm", action="store_true", help="35B训练的残差归一化前反向融合")
+    parser.add_argument("--fusion", choices=FUSIONS, default="off", help="35B采样侧的残差、头部和线性门控融合")
     parser.add_argument("--route", choices=("warp", "hist"), default="warp", help="35B采样的Top8实现")
     parser.add_argument("--transport", choices=("nccl", "mc", "hybrid"), default="nccl", help="35B采样两处残差归约")
     parser.add_argument("--model-dir", type=Path)
@@ -83,6 +87,8 @@ if __name__ == "__main__":
     assert not sparse or args.projections == "off" and not args.mlp_step and not args.multimem, "35B使用独立的专家与归约选项"
     assert sparse or not args.direct_ipc, "直接导出仅为35B配置"
     assert not args.compare_ipc or args.direct_ipc, "交替计时需要启用直接导出"
+    assert sparse or not args.train_norm, "训练归一化只支持35B"
+    assert sparse or args.fusion == "off", "逐元素融合只支持35B采样"
     assert sparse or args.route == "warp" and args.transport == "nccl", "仅35B支持专家采样选项"
     check_storage(LAB / "runs", 3 << 30)
     rank = int(os.environ["LOCAL_RANK"])
@@ -110,9 +116,12 @@ if __name__ == "__main__":
             cfg, weights, wire, mesh = load_mesh(args.model_dir, group, backing)
             if training:
                 mesh.training, mesh.pair = True, pairs[rank // 2]
+                if args.train_norm:
+                    mesh.learn_norm = bind_train_norm()
                 trainer = mesh
             else:
                 mesh.route, mesh.method = args.route, args.transport
+                mesh.fusion = create_fusion(args.fusion)
                 plan = mesh
         else:
             cfg, full = load_text(args.model_dir, device)
@@ -271,7 +280,7 @@ if __name__ == "__main__":
             replicas = check_replicas(weights, trainer)
             if rank == 0:
                 start_info["mesh"] = dict(route=args.route, transport=args.transport, end_replicas=replicas,
-                                          direct_ipc=args.direct_ipc)
+                                          direct_ipc=args.direct_ipc, fusion=args.fusion, train_norm=args.train_norm)
         peak = torch.tensor([torch.cuda.max_memory_allocated()], device=device)
         peaks = peak.new_empty(WORLD)
         dist.all_gather_single(peaks, peak)

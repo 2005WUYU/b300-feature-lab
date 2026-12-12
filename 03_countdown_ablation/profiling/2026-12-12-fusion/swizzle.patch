@@ -1,0 +1,82 @@
+--- a/01_kernels_cute_ptx/fusion_norm.cuh
++++ b/01_kernels_cute_ptx/fusion_norm.cuh
+@@ -118,13 +118,14 @@
+ // 【执行线程范围】四个Warp分别累加原生四个分量的16次读数。
+ // 【片上物理坐标】每个Warp的第t线程轮流读取相邻四元组中属于本Warp的同一列。
+ // 【硬件同步不变量】发布128个部分和后，各Warp独立执行同一棵归约树，避免额外广播。
++template<int Mode>
+ __device__ __forceinline__ float striped(const Wide* inter, float* sums) {
+     const int t = threadIdx.x, lane = t % 32, slot = t / 32;
+     const B* source = reinterpret_cast<const B*>(inter);
+     float subtotal = 0;
+     #pragma unroll
+     for (int j = 0; j < 16; ++j) {
+-        float v = float(source[j * 128 + 4 * lane + slot]);
++        float v = float(source[j * 128 + 4 * lane + (slot ^ (Mode == 5 ? (lane >> 4) * 2 : 0))]);
+         subtotal = __fadd_rn(subtotal, __fmul_rn(v, v));
+     }
+     sums[t] = subtotal;
+@@ -140,7 +141,7 @@
+ __global__ void tile_norm(const Wide* x, const Wide* y, const Wide* w, Wide* residual,
+                           Wide* output, float* saved = nullptr) {
+     __shared__ Wide inter[Mode > 0 ? 128 : 1];
+-    __shared__ float sums[Mode == 3 ? 128 : 1];
++    __shared__ float sums[Mode == 3 || Mode == 5 ? 128 : 1];
+     __shared__ float partial[4];
+     __shared__ float inv;
+     int lane = threadIdx.x, index = blockIdx.x * 128 + lane;
+@@ -154,10 +155,20 @@
+     }
+     float s[4] = {};
+     float own = 0.0f;
+-    if constexpr (Mode == 3) {
+-        inter[lane] = reg;
++    if constexpr (Mode == 3 || Mode == 5) {
++        Wide layout = reg;
++        if constexpr (Mode == 5) {
++            // 【执行线程范围】每八个线程中的后四个交换相邻32位字，保持256位共享写入。
++            // 【片上物理坐标】每段128列的后64列把第0与2列、第1与3列交换，读地址也做对应异或。
++            // 【硬件同步不变量】仍由第一次CTA屏障发布整行，不改变任意线程的加法顺序。
++            unsigned* dst = reinterpret_cast<unsigned*>(&layout);
++            const unsigned* src = reinterpret_cast<const unsigned*>(&reg);
++            #pragma unroll
++            for (int j = 0; j < 8; ++j) dst[j] = (lane & 4) ? src[j^1] : src[j];
++        }
++        inter[lane] = layout;
+         __syncthreads();
+-        own = striped(inter, sums);
++        own = striped<Mode>(inter, sums);
+     } else if constexpr (Mode > 0) {
+         put<Mode>(inter, lane, reg);
+         __syncthreads();
+@@ -179,7 +190,7 @@
+             inv = rsqrtf(total * (1.0f / width) + 1.0e-6f);
+         }
+     }
+-    if constexpr (Mode != 3) {
++    if constexpr (Mode != 3 && Mode != 5) {
+         __syncthreads();
+         own = inv;
+     }
+--- a/01_kernels_cute_ptx/fusion.cu
++++ b/01_kernels_cute_ptx/fusion.cu
+@@ -22,6 +22,8 @@
+         tile_norm<3><<<rows,128,0,stream>>>((const Wide*)x, (const Wide*)y, (const Wide*)w, (Wide*)skip, (Wide*)out);
+     else if (mode == 5)
+         tile_norm<4><<<rows,128,0,stream>>>((const Wide*)x, (const Wide*)y, (const Wide*)w, (Wide*)skip, (Wide*)out);
++    else if (mode == 6)
++        tile_norm<5><<<rows,128,0,stream>>>((const Wide*)x, (const Wide*)y, (const Wide*)w, (Wide*)skip, (Wide*)out);
+     else return cudaErrorInvalidValue;
+     return cudaGetLastError();
+ }
+--- a/02_whitebox_engine/b300_fusion.py
++++ b/02_whitebox_engine/b300_fusion.py
+@@ -16,7 +16,7 @@
+
+ LIB = Path(os.environ.get("B300_KERNEL_DIR", LAB / "cache")) / "fusion.so"
+ MODES = ("off", "warp", "tile", "stripe", "narrow", "ptx", "phase", "gates", "auto", "both", "all", "tile_all")
+-NORM = ("warp", "tile", "relaxed", "narrow", "stripe", "ptx")
++NORM = ("warp", "tile", "relaxed", "narrow", "stripe", "ptx", "swizzle")
+
+
+ @dataclass

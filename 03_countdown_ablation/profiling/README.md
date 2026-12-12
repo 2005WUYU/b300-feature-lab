@@ -4,6 +4,7 @@
 
 |问题|硬件与编程接口|现有证据|暂未覆盖|
 |---|---|---|---|
+|把逐元素核融合到什么程度才值得|sm_103a 的 256 位访存、Warp 归约、共享内存冲突、CuTe 与 CUDA 原生对照、CUTLASS 分组乘法|[微测至八卡 300 次更新](2026-12-12-fusion/README.md) · [回放](2026-12-12-fusion/report.html)|多种子、长回答、3.6 训练|
 |一次矩阵乘能否少发几条指令|B300的sm_103a与K=96，CuTe的SM103MmaMXF4NVF4Op，PTX的tcgen05.mma，SASS的UTCOMMA|[K尾块与原生库调优](2026-12-12-nvfp4/README.md)和[分组专家下投影](2026-12-12-moe/README.md)对照K=64与96|其它模型和其它GPU的相对收益|
 |怎样把块刻度、权重与激活送入Tensor Core|Blackwell的TMA、双CTA、UTCCP与TMEM，CUTLASS流水线和CuTe布局|[行分组与缓存](2026-12-12-nvfp4/README.md)以及[关掉TMA描述符预取的对照](2026-12-12-moe/evidence/prefetch-off/record.md)|各个开销对全部模型的独立贡献|
 |减少发射是否改善4B解码|CUDA C++向量读取、Warp归约与网格屏障，CuTe的TMEM回写|[从布局失败到单层和八卡复测](2026-12-12-decode/README.md)含BF16及原生NVFP4，四核版在单层慢于六核版|免补行的白盒投影、完整原生引擎上限|

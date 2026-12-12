@@ -121,6 +121,7 @@ if __name__ == "__main__":
     (folder / "inputs.json").write_text(json.dumps(info, indent=2))
     execute(folder, "readability", [PYTHON, str(SCRIPTS / "check_readability_gate.py")])
     execute(folder, "grpo-evidence", [PYTHON, str(SCRIPTS / "verify_grpo_evidence.py")])
+    execute(folder, "fusion-evidence", [PYTHON, str(SCRIPTS / "verify_fusion_evidence.py")])
     execute(folder, "mesh-evidence", [PYTHON, str(SCRIPTS / "verify_mesh_evidence.py")])
     for model in (DENSE, MOE, INFERENCE):
         execute(folder, Path(model).name, [PYTHON, str(SCRIPTS / "ablation.py"), "--model", model])
@@ -135,13 +136,14 @@ if __name__ == "__main__":
     if args.gpu:
         dense_dir = assets["dense"]
         os.environ["B300_KERNEL_DIR"] = str(folder)
-        for kernel in ("multimem", "round_fp4", "ep_route"):
+        for kernel in ("multimem", "round_fp4", "ep_route", "fusion", "fusion_grad"):
             execute(folder, f"build-{kernel}", [
                 "nvcc", "-O3", "-std=c++17", "-gencode", "arch=compute_103a,code=sm_103a", "--shared",
                 "-Xcompiler=-fPIC", str(KERNELS / f"{kernel}.cu"), "-o", str(folder / f"{kernel}.so"),
             ])
         eight = ["torchrun", "--standalone", "--nproc-per-node", "8"]
         four = ["torchrun", "--standalone", "--nproc-per-node", "4"]
+        execute(folder, "norm-grad", [PYTHON, str(SCRIPTS / "check_norm_grad.py")])
         execute(folder, "connect", [*eight, str(ENGINE / "b300_micro_rl.py")])
         execute(folder, "multimem", [*eight, str(KERNELS / "multimem.py")])
         execute(folder, "ep4", [*four, str(SCRIPTS / "verify_ep.py")])

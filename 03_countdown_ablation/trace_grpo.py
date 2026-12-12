@@ -24,7 +24,7 @@ ROLES = {0: "trainer", 4: "sampler"}
 EP_KERNELS = ("select_ep8", "histogram", "place", "dispatch", "activate", "combine", "reduce_tp4")
 
 
-def launch(folder: Path, rank: int, backend: str, reuse: bool, direct: bool) -> None:
+def launch(folder: Path, rank: int, backend: str, reuse: bool, direct: bool, fusion: str, train_norm: bool) -> None:
     """背景：每个TP4组只需一个进程留时间线，另6个进程仍需参与通信。
     前因：直接把启动器放进分析器将收集所有卡，重复追踪还会放大时间线。
     过程：各进程透传相同参数，仅在指定卡启用Nsight的CUDA图节点追踪。
@@ -34,7 +34,9 @@ def launch(folder: Path, rank: int, backend: str, reuse: bool, direct: bool) -> 
     cmd = [sys.executable, "-u", str(LOOP), "--steps", "6", "--trace-batch", "5", "--prefill", "shared",
            "--lr", "2e-7", "--seed", "2026"]
     if backend == "mesh":
-        cmd.extend(["--model", MOE])
+        cmd.extend(["--model", MOE, "--fusion", fusion])
+        if train_norm:
+            cmd.append("--train-norm")
         if direct:
             cmd.append("--direct-ipc")
     else:
@@ -66,7 +68,7 @@ def profile_stage(db: sqlite3.Connection, stage: str) -> dict:
         union += max(0, stop - max(start, end))
         end = max(stop, end)
         in_graph += int(bool(node))
-        if short in EP_KERNELS:
+        if short in EP_KERNELS + ("warp_norm", "tile_norm", "head_phase", "delta_gates", "rms_grad"):
             label = short
         elif "prepare_grouped_gemm_data" in symbol:
             label = "grouped_setup"
@@ -142,6 +144,12 @@ def analyze(folder: Path, backend: str) -> dict:
         assert meta["mesh"]["route"] == "warp" and meta["mesh"]["transport"] == "nccl", "时间线需要标准专家采样"
         for symbol in EP_KERNELS[:6]:
             assert sample[symbol] == 1280, f"{symbol}应覆盖32个词乘40层"
+        fused = meta["mesh"].get("fusion", "off") == "all"
+        for symbol, count in (("tile_norm", 2592), ("head_phase", 320), ("delta_gates", 960)):
+            assert sample.get(symbol, 0) == count * int(fused), f"{symbol}融合次数错误"
+        learned = int(meta["mesh"].get("train_norm", False))
+        assert train.get("tile_norm", 0) == train.get("rms_grad", 0) == 81*learned, "训练残差归一化次数错误"
+        assert "head_phase" not in train and "delta_gates" not in train and "rms_grad" not in sample, "核角色错位"
         assert train["histogram"] == train["place"] == 40 and train.get("optimizer"), "缺少训练路由或优化器"
         assert sample["grouped_1sm"] == 2480 and sample["grouped_2sm"] == 80, "采样分组乘法未按单步和预填充拆开"
         assert train["grouped_2sm"] == 240 and train["grouped_setup"] == 240, "训练乘法或指针准备数错误"
@@ -170,18 +178,24 @@ if __name__ == "__main__":
     cli.add_argument("--backend", choices=("cute", "native", "mesh"), default="cute")
     cli.add_argument("--reuse-pack", action="store_true")
     cli.add_argument("--direct-ipc", action="store_true")
+    cli.add_argument("--train-norm", action="store_true")
+    cli.add_argument("--fusion", choices=("off", "all"), default="off")
     cli.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     args = cli.parse_args()
     if not __debug__ or os.environ.get("TMPDIR") != str(LAB / "tmp"):
         raise RuntimeError("需从run_local.sh启动且保留断言")
     check_storage(LAB / "runs", 5 << 30)
     assert args.backend == "mesh" or not args.direct_ipc, "35B专用直接导出"
+    assert args.backend == "mesh" or args.fusion == "off" and not args.train_norm, "融合仅用于35B"
     assert args.backend != "mesh" or not args.reuse_pack, "35B本轮使用BF16"
     if args.worker:
-        launch(args.worker, int(os.environ["LOCAL_RANK"]), args.backend, args.reuse_pack, args.direct_ipc)
+        launch(args.worker, int(os.environ["LOCAL_RANK"]), args.backend, args.reuse_pack, args.direct_ipc, args.fusion, args.train_norm)
     folder = Path(tempfile.mkdtemp(prefix="trace-grpo-", dir=LAB / "runs"))
     print(folder, flush=True)
     cmd = ["torchrun", "--standalone", "--nproc-per-node=8", __file__, "--worker", str(folder), "--backend", args.backend]
+    cmd.extend(["--fusion", args.fusion])
+    if args.train_norm:
+        cmd.append("--train-norm")
     if args.direct_ipc:
         cmd.append("--direct-ipc")
     if args.reuse_pack:

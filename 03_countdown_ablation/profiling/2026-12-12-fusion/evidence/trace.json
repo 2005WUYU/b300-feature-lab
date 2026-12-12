@@ -1,0 +1,407 @@
+{
+  "backend": "mesh",
+  "reuse_pack": false,
+  "step": 5,
+  "width": 145,
+  "active": 1133,
+  "nsys": "NVIDIA Nsight Systems version 2026.4.1.191-264138605071v0",
+  "sources": {
+    "trace_grpo.py": "f19944abcae6ec8f13650410ba3a420fbbe5cbee3c1e1ce813ea19871ff7eb32",
+    "countdown_loop.py": "0817896d0e3ab075aaae1c75f79aa4025f738ea047ebdba2251dd367cd92a7db"
+  },
+  "trainer": {
+    "rollout": {
+      "scope_ns": 398445553,
+      "kernel_union_ns": 398091564,
+      "kernels": 2,
+      "graph_nodes": 0,
+      "counts": {
+        "nccl": 2
+      },
+      "sum_ns": {
+        "nccl": 398091564
+      },
+      "copies": [],
+      "api": {
+        "cuLaunchKernelEx": 2,
+        "cudaDeviceSynchronize_v3020": 1,
+        "cudaEventCreateWithFlags_v3020": 2,
+        "cudaEventDestroy_v3020": 2,
+        "cudaEventQuery_v3020": 8,
+        "cudaEventRecordWithFlags_v11010": 2,
+        "cudaEventRecord_v3020": 6,
+        "cudaGetFuncBySymbol_v11000": 2,
+        "cudaStreamGetCaptureInfo_v12030": 4,
+        "cudaStreamIsCapturing_v10000": 4,
+        "cudaStreamWaitEvent_v3020": 4,
+        "cudaThreadExchangeStreamCaptureMode_v10010": 16
+      },
+      "grouped": {}
+    },
+    "train": {
+      "scope_ns": 393239260,
+      "kernel_union_ns": 305908404,
+      "kernels": 8613,
+      "graph_nodes": 0,
+      "counts": {
+        "other": 3216,
+        "elementwise": 4180,
+        "nccl": 275,
+        "tile_norm": 81,
+        "gatherTopK": 40,
+        "histogram": 40,
+        "place": 40,
+        "grouped_setup": 240,
+        "grouped_2sm": 240,
+        "indexFuncLargeIndex": 120,
+        "rms_grad": 81,
+        "optimizer": 60
+      },
+      "sum_ns": {
+        "other": 76967241,
+        "elementwise": 81060150,
+        "nccl": 50475634,
+        "tile_norm": 2220503,
+        "gatherTopK": 6314384,
+        "histogram": 83105,
+        "place": 82304,
+        "grouped_setup": 474794,
+        "grouped_2sm": 20543275,
+        "indexFuncLargeIndex": 26132911,
+        "rms_grad": 4188279,
+        "optimizer": 38243182
+      },
+      "copies": [
+        [
+          2,
+          1,
+          6
+        ],
+        [
+          2,
+          4,
+          50
+        ],
+        [
+          2,
+          8,
+          1
+        ],
+        [
+          8,
+          32,
+          30
+        ],
+        [
+          8,
+          512,
+          30
+        ],
+        [
+          8,
+          4532,
+          1
+        ],
+        [
+          8,
+          16384,
+          30
+        ],
+        [
+          8,
+          11534336,
+          10
+        ],
+        [
+          8,
+          46137344,
+          171
+        ]
+      ],
+      "api": {
+        "cuKernelGetAttribute": 1606,
+        "cuKernelGetName": 6624,
+        "cuLaunchKernelEx": 1618,
+        "cuTensorMapEncodeTiled": 1200,
+        "cudaDeviceSynchronize_v3020": 1,
+        "cudaEventCreateWithFlags_v3020": 275,
+        "cudaEventDestroy_v3020": 275,
+        "cudaEventQuery_v3020": 840,
+        "cudaEventRecordWithFlags_v11010": 275,
+        "cudaEventRecord_v3020": 825,
+        "cudaGetDriverEntryPointByVersion_v12050": 1200,
+        "cudaGetFuncBySymbol_v11000": 275,
+        "cudaLaunchKernelExC_v11060": 371,
+        "cudaLaunchKernel_v7000": 6624,
+        "cudaMemcpyAsync_v3020": 329,
+        "cudaMemsetAsync_v3020": 387,
+        "cudaStreamGetCaptureInfo_v12030": 550,
+        "cudaStreamIsCapturing_v10000": 551,
+        "cudaStreamSynchronize_v3020": 57,
+        "cudaStreamWaitEvent_v3020": 550,
+        "cudaThreadExchangeStreamCaptureMode_v10010": 560
+      },
+      "grouped": {
+        "7a94eb208175eab79a1c8aa5009e4b7c55eb375948434a6fb897430509dd672a": {
+          "mma": "SM100_MMA_F16BF16_2x1SM_SS",
+          "tma": "SM100_TMA_2SM_LOAD",
+          "cluster_x": 2,
+          "count": 80,
+          "sum_ns": 6180117
+        },
+        "8e424f63c5dd5bf99c670cceccf64aad852ca1cb22a45f1d11cd28c841627812": {
+          "mma": "SM100_MMA_F16BF16_2x1SM_SS",
+          "tma": "SM100_TMA_2SM_LOAD",
+          "cluster_x": 2,
+          "count": 80,
+          "sum_ns": 8372716
+        },
+        "977810ce919de69a535eabb2b4a0ea0cfb962ac50dad29f86574755ba4d064bf": {
+          "mma": "SM100_MMA_F16BF16_2x1SM_SS",
+          "tma": "SM100_TMA_2SM_LOAD",
+          "cluster_x": 2,
+          "count": 80,
+          "sum_ns": 5990442
+        }
+      }
+    },
+    "ipc": {
+      "scope_ns": 74763896,
+      "kernel_union_ns": 74404703,
+      "kernels": 7,
+      "graph_nodes": 0,
+      "counts": {
+        "elementwise": 3,
+        "nccl": 4
+      },
+      "sum_ns": {
+        "elementwise": 2112,
+        "nccl": 74402591
+      },
+      "copies": [],
+      "api": {
+        "cuKernelGetName": 3,
+        "cuLaunchKernelEx": 4,
+        "cudaDeviceSynchronize_v3020": 3,
+        "cudaEventCreateWithFlags_v3020": 3,
+        "cudaEventDestroy_v3020": 3,
+        "cudaEventRecordWithFlags_v11010": 5,
+        "cudaEventRecord_v3020": 11,
+        "cudaGetFuncBySymbol_v11000": 4,
+        "cudaLaunchKernel_v7000": 3,
+        "cudaStreamGetCaptureInfo_v12030": 7,
+        "cudaStreamIsCapturing_v10000": 12,
+        "cudaStreamSynchronize_v3020": 3,
+        "cudaStreamWaitEvent_v3020": 10
+      },
+      "grouped": {}
+    },
+    "repack": {
+      "scope_ns": 13007,
+      "kernel_union_ns": 0,
+      "kernels": 0,
+      "graph_nodes": 0,
+      "counts": {},
+      "sum_ns": {},
+      "copies": [],
+      "api": {
+        "cudaDeviceSynchronize_v3020": 1
+      },
+      "grouped": {}
+    }
+  },
+  "sampler": {
+    "rollout": {
+      "scope_ns": 365623944,
+      "kernel_union_ns": 325741689,
+      "kernels": 56913,
+      "graph_nodes": 56810,
+      "counts": {
+        "elementwise": 13473,
+        "other": 24142,
+        "nccl": 2626,
+        "tile_norm": 2592,
+        "delta_gates": 960,
+        "select_ep8": 1280,
+        "histogram": 1280,
+        "place": 1280,
+        "dispatch": 1280,
+        "grouped_setup": 2560,
+        "grouped_2sm": 80,
+        "activate": 1280,
+        "combine": 1280,
+        "head_phase": 320,
+        "grouped_1sm": 2480
+      },
+      "sum_ns": {
+        "elementwise": 62986910,
+        "other": 97984642,
+        "nccl": 78024020,
+        "tile_norm": 5505547,
+        "delta_gates": 2117892,
+        "select_ep8": 2613927,
+        "histogram": 1823047,
+        "place": 1858535,
+        "dispatch": 2327368,
+        "grouped_setup": 3931728,
+        "grouped_2sm": 2865128,
+        "activate": 3606672,
+        "combine": 4600747,
+        "head_phase": 587073,
+        "grouped_1sm": 61331802
+      },
+      "copies": [
+        [
+          2,
+          1,
+          1
+        ],
+        [
+          8,
+          256,
+          63
+        ],
+        [
+          8,
+          512,
+          64
+        ],
+        [
+          8,
+          98304,
+          30
+        ],
+        [
+          8,
+          4194304,
+          30
+        ],
+        [
+          8,
+          4751360,
+          30
+        ],
+        [
+          8,
+          33554432,
+          930
+        ]
+      ],
+      "api": {
+        "cuKernelGetAttribute": 2,
+        "cuKernelGetName": 99,
+        "cuLaunchKernelEx": 4,
+        "cudaDeviceSynchronize_v3020": 1,
+        "cudaEventCreateWithFlags_v3020": 3,
+        "cudaEventDestroy_v3020": 3,
+        "cudaEventQuery_v3020": 6,
+        "cudaEventRecordWithFlags_v11010": 6,
+        "cudaEventRecord_v3020": 10,
+        "cudaGetFuncBySymbol_v11000": 3,
+        "cudaGraphLaunch_v10000": 32,
+        "cudaLaunchKernel_v7000": 99,
+        "cudaMemcpyAsync_v3020": 66,
+        "cudaStreamGetCaptureInfo_v12030": 8,
+        "cudaStreamIsCapturing_v10000": 9,
+        "cudaStreamSynchronize_v3020": 1,
+        "cudaStreamWaitEvent_v3020": 7,
+        "cudaThreadExchangeStreamCaptureMode_v10010": 6
+      },
+      "grouped": {
+        "7a94eb208175eab79a1c8aa5009e4b7c55eb375948434a6fb897430509dd672a": {
+          "mma": "SM100_MMA_F16BF16_2x1SM_SS",
+          "tma": "SM100_TMA_2SM_LOAD",
+          "cluster_x": 2,
+          "count": 80,
+          "sum_ns": 2865128
+        },
+        "c51021ae9c2598b565343d1b00d05ffd763863be7ee2a059478f1b5454e71fad": {
+          "mma": "SM100_MMA_F16BF16_SS",
+          "tma": "SM90_TMA_LOAD_MULTICAST",
+          "cluster_x": 2,
+          "count": 2480,
+          "sum_ns": 61331802
+        }
+      }
+    },
+    "ipc": {
+      "scope_ns": 74740656,
+      "kernel_union_ns": 42421562,
+      "kernels": 39,
+      "graph_nodes": 0,
+      "counts": {
+        "elementwise": 19,
+        "nccl": 4,
+        "other": 16
+      },
+      "sum_ns": {
+        "elementwise": 9504451,
+        "nccl": 25313659,
+        "other": 7603452
+      },
+      "copies": [
+        [
+          2,
+          1,
+          1
+        ],
+        [
+          10,
+          17372518816,
+          1
+        ]
+      ],
+      "api": {
+        "cuKernelGetName": 35,
+        "cuLaunchKernelEx": 4,
+        "cudaDeviceSynchronize_v3020": 4,
+        "cudaEventCreateWithFlags_v3020": 3,
+        "cudaEventDestroy_v3020": 3,
+        "cudaEventQuery_v3020": 7,
+        "cudaEventRecordWithFlags_v11010": 5,
+        "cudaEventRecord_v3020": 12,
+        "cudaGetFuncBySymbol_v11000": 4,
+        "cudaLaunchKernel_v7000": 35,
+        "cudaMemcpyAsync_v3020": 1,
+        "cudaMemcpy_v3020": 1,
+        "cudaMemsetAsync_v3020": 16,
+        "cudaStreamGetCaptureInfo_v12030": 7,
+        "cudaStreamIsCapturing_v10000": 12,
+        "cudaStreamSynchronize_v3020": 4,
+        "cudaStreamWaitEvent_v3020": 10,
+        "cudaThreadExchangeStreamCaptureMode_v10010": 6
+      },
+      "grouped": {}
+    },
+    "repack": {
+      "scope_ns": 16919,
+      "kernel_union_ns": 0,
+      "kernels": 0,
+      "graph_nodes": 0,
+      "counts": {},
+      "sum_ns": {},
+      "copies": [],
+      "api": {
+        "cudaDeviceSynchronize_v3020": 1
+      },
+      "grouped": {}
+    }
+  },
+  "mesh": {
+    "route": "warp",
+    "transport": "nccl",
+    "end_replicas": {
+      "tp4": {
+        "tensors": 171,
+        "bytes": 42300416
+      },
+      "kv2": {
+        "tensors": 20,
+        "bytes": 20971520
+      }
+    },
+    "direct_ipc": true,
+    "fusion": "all",
+    "train_norm": true
+  }
+}

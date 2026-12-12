@@ -1,0 +1,5 @@
+phase,version,subset,total,correct,gained,lost
+before,0,all,1024,217,0,0
+before,0,novel,917,174,0,0
+after,32,all,1024,257,68,28
+after,32,novel,917,208,59,25

@@ -1,0 +1,119 @@
+{
+  "prefill_mode": "shared",
+  "batch_repack": false,
+  "setup_by_width_ms": {
+    "144": 223.0483856201172,
+    "145": 290.64007568359375,
+    "141": 265.237548828125,
+    "140": 268.30242919921875,
+    "139": 278.0036926269531,
+    "143": 256.0860595703125,
+    "142": 286.30072021484375,
+    "146": 290.67779541015625
+  },
+  "requested_updates": 300,
+  "eval_every": 100,
+  "batch_limit": 1024,
+  "utc": "2026-12-12T19:16:22.637432+00:00",
+  "seed": 2026,
+  "model": "Qwen/Qwen3.5-35B-A3B-Base",
+  "steps": 345,
+  "updates": 300,
+  "shard_bytes": 17372518816,
+  "peak_bytes": [
+    144793511936,
+    144388755456,
+    145548809216,
+    144607331840,
+    55771988992,
+    55771988992,
+    55771988992,
+    55771988992
+  ],
+  "learning_rate": 2e-07,
+  "projections": "off",
+  "backend": "cute",
+  "tis": false,
+  "trace_batch": 0,
+  "pow2_activation": false,
+  "reuse_pack": false,
+  "multimem": false,
+  "mlp_step": 0,
+  "fused_pack": false,
+  "decode_pack": "plain",
+  "join_gate_up": false,
+  "inline_gain": false,
+  "mean_after_first": {
+    "prefill_ms": 16.487053635508516,
+    "decode_ms": 343.48693812170694,
+    "rollout_ms": 360.0864922844393,
+    "judge_ms": 5.50244236635694,
+    "train_ms": 305.49051795766667,
+    "refresh_ms": 31.856156465987308,
+    "verify_ms": 42.85970647808511,
+    "repack_ms": 0.0012532840374597284,
+    "total_ms": 745.7965688365729
+  },
+  "evaluation": {
+    "before": {
+      "version": 0,
+      "total": 1024,
+      "correct": 217,
+      "novel": 917,
+      "novel_correct": 174
+    },
+    "update-100": {
+      "version": 100,
+      "total": 1024,
+      "correct": 355,
+      "novel": 917,
+      "novel_correct": 289
+    },
+    "update-200": {
+      "version": 200,
+      "total": 1024,
+      "correct": 373,
+      "novel": 917,
+      "novel_correct": 305
+    },
+    "after": {
+      "version": 300,
+      "total": 1024,
+      "correct": 380,
+      "novel": 917,
+      "novel_correct": 317
+    }
+  },
+  "max_drift": 9.010335922241211,
+  "completed": true,
+  "commit": "68ebbeed841dd065e1060e83312195709cb21356",
+  "dirty": true,
+  "model_revision": "0f0813072d2358973511097385626f21fcb6d422",
+  "task_revision": "408f70d177020686d34a56bba5952feb45aaaee4",
+  "mesh": {
+    "route": "warp",
+    "transport": "nccl",
+    "end_replicas": {
+      "tp4": {
+        "tensors": 171,
+        "bytes": 42300416
+      },
+      "kv2": {
+        "tensors": 20,
+        "bytes": 20971520
+      }
+    },
+    "direct_ipc": true,
+    "fusion": "all",
+    "train_norm": true
+  },
+  "gpu": "NVIDIA B300 SXM6 AC",
+  "torch": "2.13.0+cu130",
+  "cuda": "13.0",
+  "width": 64,
+  "generated": 32,
+  "equations": false,
+  "ipc_verified": true,
+  "sources_sha256": "db871743be4d3ca78d6449b49c18e57d1d53b8734ab0795d0c4c65441fc9bb0b",
+  "batches_sha256": "0026f868fc0f4f168708fc2420580609f894fca2a2bd81be8e90baad079fb447"
+}

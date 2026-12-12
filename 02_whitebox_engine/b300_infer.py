@@ -18,6 +18,7 @@ import torch.nn.functional as F
 
 from ablation import DENSE
 from b300_tp import embed, exchange
+from b300_fusion import Fusion, gates as delta_gates, phase as head_phase
 from b300_mlp import Plan, mlp
 from b300_linear import Projections, linear, pack_input
 from prepare_assets import LAB
@@ -94,7 +95,7 @@ def rms(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
 
 
 def delta(x: torch.Tensor, w: Weights, prefix: str, cache: Cache | None,
-          decode: bool, projections: Projections | None = None) -> torch.Tensor:
+          decode: bool, projections: Projections | None = None, fusion: Fusion | None = None) -> torch.Tensor:
     """背景：1条16个Token的输入投影后每行有8192个通道。
     前因：卷积按通道独立执行，Q与K各占2048个通道，V占4096个。
     过程：先卷积再三段切分，复制QK头匹配32个V头，按FP32衰减系数更新状态。
@@ -117,11 +118,16 @@ def delta(x: torch.Tensor, w: Weights, prefix: str, cache: Cache | None,
     q = q.reshape(batch, tokens, half, LINEAR_HEAD)  # [B,T,N,D | 1,16,16,128 | bf16 | 头维连续]
     k = k.reshape(batch, tokens, half, LINEAR_HEAD)  # [B,T,N,D | 1,16,16,128 | bf16 | 头维连续]
     v = v.reshape(batch, tokens, heads, LINEAR_HEAD)  # [B,T,N,D | 1,16,32,128 | bf16 | 头维连续]
-    q = q.repeat_interleave(2, dim=2)  # [B,T,N,D | 1,16,32,128 | bf16 | 相邻头复制]
-    k = k.repeat_interleave(2, dim=2)  # [B,T,N,D | 1,16,32,128 | bf16 | 相邻头复制]
-    a = F.linear(x, w[prefix + "in_proj_a.weight"])  # [B,T,N | 1,16,32 | bf16 | 头连续]
-    beta = F.linear(x, w[prefix + "in_proj_b.weight"]).sigmoid()  # [B,T,N | 1,16,32 | bf16 | 头连续]
-    g = -w[prefix + "A_log"].exp() * F.softplus(a.float() + w[prefix + "dt_bias"])  # [B,T,N | 1,16,32 | fp32 | 头连续]
+    if fusion is not None and fusion.gates:
+        a = F.linear(x, w[prefix + "in_proj_a.weight"])
+        b = F.linear(x, w[prefix + "in_proj_b.weight"])
+        q, k, g, beta = delta_gates(token_rows, a, b, w[prefix + "dt_bias"], w[prefix + "A_log"], fusion)
+    else:
+        q = q.repeat_interleave(2, dim=2)  # [B,T,N,D | 1,16,32,128 | bf16 | 相邻头复制]
+        k = k.repeat_interleave(2, dim=2)  # [B,T,N,D | 1,16,32,128 | bf16 | 相邻头复制]
+        a = F.linear(x, w[prefix + "in_proj_a.weight"])  # [B,T,N | 1,16,32 | bf16 | 头连续]
+        beta = F.linear(x, w[prefix + "in_proj_b.weight"]).sigmoid()  # [B,T,N | 1,16,32 | bf16 | 头连续]
+        g = -w[prefix + "A_log"].exp() * F.softplus(a.float() + w[prefix + "dt_bias"])  # [B,T,N | 1,16,32 | fp32 | 头连续]
     if decode:
         out, state = fused_recurrent_gated_delta_rule(q, k, v, g=g, beta=beta, initial_state=cache[prefix][1],
                                                        output_final_state=True, use_qk_l2norm_in_kernel=True)
@@ -161,7 +167,7 @@ def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tenso
 
 def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, sin: torch.Tensor,
                    cache: Cache | None, position: torch.Tensor | None,
-                   projections: Projections | None = None) -> torch.Tensor:
+                   projections: Projections | None = None, fusion: Fusion | None = None) -> torch.Tensor:
     """背景：Q投影每头512维，前256维是查询，后256维是输出门。
     前因：先在整行对半切分会把不同头的门与查询混合。
     过程：逐头分离并归一化Q与K，做部分旋转和因果注意力，再乘原始门的Sigmoid。
@@ -177,11 +183,14 @@ def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, 
     v = linear(x, w, prefix + "v_proj.weight", projections, common)  # [B,T,KD | 1,16,1024 | bf16 | 末维连续]
     k = k.view(batch, tokens, -1, HEAD)  # [B,T,K,D | 1,16,4,256 | bf16 | 头内连续]
     v = v.view(batch, tokens, -1, HEAD)  # [B,T,K,D | 1,16,4,256 | bf16 | 头内连续]
-    q = rms(q, w[prefix + "q_norm.weight"]).transpose(1, 2)  # [B,N,T,D | 1,16,16,256 | bf16 | 头内连续]
-    k = rms(k, w[prefix + "k_norm.weight"]).transpose(1, 2)  # [B,K,T,D | 1,4,16,256 | bf16 | 头内连续]
+    if fusion is not None and fusion.phase:
+        q, k = head_phase(projected, k, w[prefix + "q_norm.weight"], w[prefix + "k_norm.weight"], cos, sin, fusion)
+    else:
+        q = rms(q, w[prefix + "q_norm.weight"]).transpose(1, 2)  # [B,N,T,D | 1,16,16,256 | bf16 | 头内连续]
+        k = rms(k, w[prefix + "k_norm.weight"]).transpose(1, 2)  # [B,K,T,D | 1,4,16,256 | bf16 | 头内连续]
+        q = rotate(q, cos, sin)  # [B,N,T,D | 1,16,16,256 | bf16 | 头内连续]
+        k = rotate(k, cos, sin)  # [B,K,T,D | 1,4,16,256 | bf16 | 头内连续]
     v = v.transpose(1, 2)  # [B,K,T,D | 1,4,16,256 | bf16 | 头内连续]
-    q = rotate(q, cos, sin)  # [B,N,T,D | 1,16,16,256 | bf16 | 头内连续]
-    k = rotate(k, cos, sin)  # [B,K,T,D | 1,4,16,256 | bf16 | 头内连续]
     mask = None
     if cache is not None:
         if prefix not in cache:
