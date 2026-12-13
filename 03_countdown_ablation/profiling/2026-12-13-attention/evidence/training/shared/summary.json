@@ -1,0 +1,120 @@
+{
+  "prefill_mode": "shared",
+  "batch_repack": false,
+  "setup_by_width_ms": {
+    "144": 211.96435546875,
+    "145": 307.8489990234375,
+    "141": 369.25665283203125,
+    "140": 313.9527282714844
+  },
+  "requested_updates": 0,
+  "eval_every": 0,
+  "batch_limit": 32,
+  "utc": "2026-12-13T00:03:50.355073+00:00",
+  "seed": 2026,
+  "model": "Qwen/Qwen3.5-35B-A3B-Base",
+  "steps": 32,
+  "updates": 32,
+  "shard_bytes": 17372518816,
+  "peak_bytes": [
+    144478309376,
+    144390133248,
+    145179061248,
+    144269034496,
+    55194838016,
+    55194838016,
+    55194838016,
+    55194838016
+  ],
+  "learning_rate": 2e-07,
+  "projections": "off",
+  "backend": "cute",
+  "tis": false,
+  "trace_batch": 0,
+  "pow2_activation": false,
+  "reuse_pack": false,
+  "multimem": false,
+  "mlp_step": 0,
+  "fused_pack": false,
+  "decode_pack": "plain",
+  "join_gate_up": false,
+  "inline_gain": false,
+  "mean_after_first": {
+    "prefill_ms": 15.620794850011025,
+    "decode_ms": 284.482902280746,
+    "rollout_ms": 300.20753113973524,
+    "judge_ms": 5.960751580254685,
+    "train_ms": 339.1795914109436,
+    "refresh_ms": 31.879728644966118,
+    "verify_ms": 43.67453786694715,
+    "repack_ms": 0.0011351770691333278,
+    "total_ms": 720.903275819916
+  },
+  "evaluation": {
+    "before": {
+      "version": 0,
+      "total": 1024,
+      "correct": 218,
+      "novel": 917,
+      "novel_correct": 174
+    },
+    "after": {
+      "version": 32,
+      "total": 1024,
+      "correct": 263,
+      "novel": 917,
+      "novel_correct": 213
+    }
+  },
+  "max_drift": 1.0842280387878418,
+  "completed": true,
+  "commit": "889aa85e3623bfd4420d63944930a24399a8f9f1",
+  "sources": {
+    "attention.cu": "c2be98bb710798e7e3cc5c91bdde8791eec24ae197e52f8f896f404385fe04f5",
+    "b300_attention.py": "7a2bc9212aad29d30ad18d259a13f3dc6291b3c8e1874a2d7e0a0f0a4ce1fff1",
+    "b300_infer.py": "8789af51b570c127bbef714078bc765add2729907147dea26a628013432947fd",
+    "b300_mesh.py": "40e9f574c0f03ef8b20309ae73a1b00c5fa07de5aea23734dedf88aacbd5eb52",
+    "countdown_loop.py": "7fb4922c647b419efa5c417b8066e150af558b45fa1f47b0e49051301eeef4aa"
+  },
+  "dirty": true,
+  "model_revision": "0f0813072d2358973511097385626f21fcb6d422",
+  "task_revision": "408f70d177020686d34a56bba5952feb45aaaee4",
+  "prefill_attention": "shared",
+  "mesh": {
+    "route": "warp",
+    "transport": "nccl",
+    "end_replicas": {
+      "tp4": {
+        "tensors": 171,
+        "bytes": 42300416
+      },
+      "kv2": {
+        "tensors": 20,
+        "bytes": 20971520
+      }
+    },
+    "direct_ipc": true,
+    "fusion": "all",
+    "train_norm": true,
+    "parallel_shared": true,
+    "decode_reduce": "multicast"
+  },
+  "projection_counts": [
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {},
+    {}
+  ],
+  "gpu": "NVIDIA B300 SXM6 AC",
+  "torch": "2.13.0+cu130",
+  "cuda": "13.0",
+  "width": 64,
+  "generated": 32,
+  "equations": false,
+  "ipc_verified": true,
+  "batches_sha256": "e19be68be5ea74a807314b9532fd1d54739902083c6cb68975b5fec43a871225"
+}

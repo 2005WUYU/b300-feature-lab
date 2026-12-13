@@ -1,0 +1,610 @@
+{
+  "sdpa": [
+    {
+      "layer": 3,
+      "offset_ns": 3511907,
+      "kernel": "void pytorch_flash::flash_fwd_kernel<Flash_fwd_kernel_traits<(int)256, (int)64, (int)64, (in",
+      "grid": [
+        3,
+        64,
+        4
+      ],
+      "duration_ns": 30304,
+      "sigmoid_ns": 25888,
+      "mul_ns": 25248,
+      "mul": "elementwise_kernel",
+      "copy_ns": 20384
+    },
+    {
+      "layer": 7,
+      "offset_ns": 7391762,
+      "kernel": "void pytorch_flash::flash_fwd_kernel<Flash_fwd_kernel_traits<(int)256, (int)64, (int)64, (in",
+      "grid": [
+        3,
+        64,
+        4
+      ],
+      "duration_ns": 30400,
+      "sigmoid_ns": 25824,
+      "mul_ns": 25312,
+      "mul": "elementwise_kernel",
+      "copy_ns": 20352
+    },
+    {
+      "layer": 11,
+      "offset_ns": 11300065,
+      "kernel": "void pytorch_flash::flash_fwd_kernel<Flash_fwd_kernel_traits<(int)256, (int)64, (int)64, (in",
+      "grid": [
+        3,
+        64,
+        4
+      ],
+      "duration_ns": 28928,
+      "sigmoid_ns": 25985,
+      "mul_ns": 25376,
+      "mul": "elementwise_kernel",
+      "copy_ns": 20288
+    },
+    {
+      "layer": 15,
+      "offset_ns": 15218161,
+      "kernel": "void pytorch_flash::flash_fwd_kernel<Flash_fwd_kernel_traits<(int)256, (int)64, (int)64, (in",
+      "grid": [
+        3,
+        64,
+        4
+      ],
+      "duration_ns": 29664,
+      "sigmoid_ns": 26240,
+      "mul_ns": 25120,
+      "mul": "elementwise_kernel",
+      "copy_ns": 20288
+    },
+    {
+      "layer": 19,
+      "offset_ns": 19055296,
+      "kernel": "void pytorch_flash::flash_fwd_kernel<Flash_fwd_kernel_traits<(int)256, (int)64, (int)64, (in",
+      "grid": [
+        3,
+        64,
+        4
+      ],
+      "duration_ns": 30592,
+      "sigmoid_ns": 26048,
+      "mul_ns": 25312,
+      "mul": "elementwise_kernel",
+      "copy_ns": 20320
+    },
+    {
+      "layer": 23,
+      "offset_ns": 22926767,
+      "kernel": "void pytorch_flash::flash_fwd_kernel<Flash_fwd_kernel_traits<(int)256, (int)64, (int)64, (in",
+      "grid": [
+        3,
+        64,
+        4
+      ],
+      "duration_ns": 29056,
+      "sigmoid_ns": 25728,
+      "mul_ns": 25184,
+      "mul": "elementwise_kernel",
+      "copy_ns": 20352
+    },
+    {
+      "layer": 27,
+      "offset_ns": 26822206,
+      "kernel": "void pytorch_flash::flash_fwd_kernel<Flash_fwd_kernel_traits<(int)256, (int)64, (int)64, (in",
+      "grid": [
+        3,
+        64,
+        4
+      ],
+      "duration_ns": 30176,
+      "sigmoid_ns": 25760,
+      "mul_ns": 25216,
+      "mul": "elementwise_kernel",
+      "copy_ns": 20416
+    },
+    {
+      "layer": 31,
+      "offset_ns": 30663981,
+      "kernel": "void pytorch_flash::flash_fwd_kernel<Flash_fwd_kernel_traits<(int)256, (int)64, (int)64, (in",
+      "grid": [
+        3,
+        64,
+        4
+      ],
+      "duration_ns": 29344,
+      "sigmoid_ns": 25760,
+      "mul_ns": 25344,
+      "mul": "elementwise_kernel",
+      "copy_ns": 20448
+    },
+    {
+      "layer": 35,
+      "offset_ns": 34552220,
+      "kernel": "void pytorch_flash::flash_fwd_kernel<Flash_fwd_kernel_traits<(int)256, (int)64, (int)64, (in",
+      "grid": [
+        3,
+        64,
+        4
+      ],
+      "duration_ns": 29888,
+      "sigmoid_ns": 25792,
+      "mul_ns": 25249,
+      "mul": "elementwise_kernel",
+      "copy_ns": 20288
+    },
+    {
+      "layer": 39,
+      "offset_ns": 38400523,
+      "kernel": "void pytorch_flash::flash_fwd_kernel<Flash_fwd_kernel_traits<(int)256, (int)64, (int)64, (in",
+      "grid": [
+        3,
+        64,
+        4
+      ],
+      "duration_ns": 28384,
+      "sigmoid_ns": 25825,
+      "mul_ns": 25056,
+      "mul": "elementwise_kernel",
+      "copy_ns": 20352
+    }
+  ],
+  "shared": [
+    {
+      "layer": 3,
+      "offset_ns": 3750112,
+      "kernel": "void attention<(int)256, (int)192, (bool)0, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 39552,
+      "sigmoid_ns": 25696,
+      "mul_ns": 6624,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 7,
+      "offset_ns": 7602127,
+      "kernel": "void attention<(int)256, (int)192, (bool)0, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 39136,
+      "sigmoid_ns": 25568,
+      "mul_ns": 6432,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 11,
+      "offset_ns": 11485278,
+      "kernel": "void attention<(int)256, (int)192, (bool)0, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 39392,
+      "sigmoid_ns": 25921,
+      "mul_ns": 6560,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 15,
+      "offset_ns": 15357101,
+      "kernel": "void attention<(int)256, (int)192, (bool)0, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 39137,
+      "sigmoid_ns": 25536,
+      "mul_ns": 6240,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 19,
+      "offset_ns": 19186556,
+      "kernel": "void attention<(int)256, (int)192, (bool)0, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 39105,
+      "sigmoid_ns": 25536,
+      "mul_ns": 6400,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 23,
+      "offset_ns": 23019531,
+      "kernel": "void attention<(int)256, (int)192, (bool)0, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 39169,
+      "sigmoid_ns": 25920,
+      "mul_ns": 6400,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 27,
+      "offset_ns": 26882395,
+      "kernel": "void attention<(int)256, (int)192, (bool)0, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 39424,
+      "sigmoid_ns": 25696,
+      "mul_ns": 6272,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 31,
+      "offset_ns": 30691433,
+      "kernel": "void attention<(int)256, (int)192, (bool)0, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 39265,
+      "sigmoid_ns": 25824,
+      "mul_ns": 6400,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 35,
+      "offset_ns": 34551097,
+      "kernel": "void attention<(int)256, (int)192, (bool)0, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 39200,
+      "sigmoid_ns": 25600,
+      "mul_ns": 6336,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 39,
+      "offset_ns": 38372839,
+      "kernel": "void attention<(int)256, (int)192, (bool)0, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 39073,
+      "sigmoid_ns": 25952,
+      "mul_ns": 6304,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    }
+  ],
+  "tmem": [
+    {
+      "layer": 3,
+      "offset_ns": 3448705,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 38432,
+      "sigmoid_ns": 25888,
+      "mul_ns": 6176,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 7,
+      "offset_ns": 7301616,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 38112,
+      "sigmoid_ns": 25824,
+      "mul_ns": 5984,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 11,
+      "offset_ns": 11179103,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 38368,
+      "sigmoid_ns": 25440,
+      "mul_ns": 6240,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 15,
+      "offset_ns": 15051182,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 38432,
+      "sigmoid_ns": 25600,
+      "mul_ns": 5984,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 19,
+      "offset_ns": 18872317,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 38336,
+      "sigmoid_ns": 25664,
+      "mul_ns": 6016,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 23,
+      "offset_ns": 22710060,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 38400,
+      "sigmoid_ns": 25760,
+      "mul_ns": 5984,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 27,
+      "offset_ns": 26582779,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 38496,
+      "sigmoid_ns": 25569,
+      "mul_ns": 5984,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 31,
+      "offset_ns": 30374346,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 38368,
+      "sigmoid_ns": 25568,
+      "mul_ns": 5984,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 35,
+      "offset_ns": 34235641,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 38496,
+      "sigmoid_ns": 25569,
+      "mul_ns": 6016,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 39,
+      "offset_ns": 38056648,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)0, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 38400,
+      "sigmoid_ns": 25696,
+      "mul_ns": 6081,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    }
+  ],
+  "ex2": [
+    {
+      "layer": 3,
+      "offset_ns": 3451885,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)1, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 32352,
+      "sigmoid_ns": 25440,
+      "mul_ns": 6240,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 7,
+      "offset_ns": 7295196,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)1, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 32352,
+      "sigmoid_ns": 25664,
+      "mul_ns": 6112,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 11,
+      "offset_ns": 11173675,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)1, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 32352,
+      "sigmoid_ns": 25696,
+      "mul_ns": 6336,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 15,
+      "offset_ns": 15053466,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)1, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 32384,
+      "sigmoid_ns": 25760,
+      "mul_ns": 6112,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 19,
+      "offset_ns": 18871145,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)1, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 32384,
+      "sigmoid_ns": 25472,
+      "mul_ns": 6560,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 23,
+      "offset_ns": 22716344,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)1, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 32448,
+      "sigmoid_ns": 25696,
+      "mul_ns": 6336,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 27,
+      "offset_ns": 26564199,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)1, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 32416,
+      "sigmoid_ns": 25696,
+      "mul_ns": 6240,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 31,
+      "offset_ns": 30365398,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)1, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 32480,
+      "sigmoid_ns": 25600,
+      "mul_ns": 6144,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 35,
+      "offset_ns": 34232069,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)1, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 32320,
+      "sigmoid_ns": 25600,
+      "mul_ns": 6176,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    },
+    {
+      "layer": 39,
+      "offset_ns": 38041492,
+      "kernel": "void attention<(int)256, (int)192, (bool)1, (bool)1, (bool)0>(CUtensorMap_st, CUtensorMap_st",
+      "grid": [
+        2,
+        4,
+        64
+      ],
+      "duration_ns": 32416,
+      "sigmoid_ns": 25664,
+      "mul_ns": 6208,
+      "mul": "vectorized_elementwise_kernel",
+      "copy_ns": 0
+    }
+  ]
+}

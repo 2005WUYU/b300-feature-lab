@@ -1,0 +1,40 @@
+{
+  "shared": {
+    "UTMALDG.4D": "/*01f0*/                   UTMALDG.4D [UR16], [UR4], desc[URZ]",
+    "UTCHMMA gdesc": "/*0e20*/                   UTCHMMA gdesc[UR10], gdesc[UR8], tmem[UR4], tmem[UR6], idesc[UR7], !UPT",
+    "LDTM.x16": "/*2f80*/                   LDTM.x16 R4, tmem[UR4]",
+    "FFMA": "/*4a10*/               @P0 FFMA R22, R27, R26, 0.24022650718688964844",
+    "STG.E.ENL2.256": "/*ac60*/                   STG.E.ENL2.256 desc[UR8][R14.64], R8, R4",
+    "tcgen05.mma": "tcgen05.mma.cta_group::1.kind::f16 [%r280], %rd27, %rd28, %r281, {%r286, %r286, %r286, %r286}, p;",
+    "cp.async.bulk.tensor.4d": "cp.async.bulk.tensor.4d.shared::cluster.global.mbarrier::complete_tx::bytes.L2::cache_hint [%r222], [%rd15, {%r267, %r2, %r3, %r227}], [%r219], %rd24;",
+    "tcgen05.ld.sync": "tcgen05.ld.sync.aligned.32x32b.x16.b32{%r619, %r620, %r621, %r622,%r623, %r624, %r625, %r626,%r627, %r628, %r629, %r630,%r631, %r632, %r633, %r634},[%r1560];"
+  },
+  "tmem": {
+    "UTMALDG.4D": "/*01f0*/                   UTMALDG.4D [UR16], [UR4], desc[URZ]",
+    "UTCHMMA gdesc": "/*0e20*/                   UTCHMMA gdesc[UR10], gdesc[UR8], tmem[UR4], tmem[UR6], idesc[UR7], !UPT",
+    "UTCHMMA tmem": "/*93e0*/                   UTCHMMA tmem[UR7], gdesc[UR12], tmem[UR8], tmem[UR10], idesc[UR11], !UPT",
+    "LDTM.x16": "/*2f80*/                   LDTM.x16 R4, tmem[UR4]",
+    "STTM.x8": "/*57e0*/                   STTM.x8 tmem[UR11], R20",
+    "FFMA": "/*4920*/               @P0 FFMA R29, R32, R31, 0.24022650718688964844",
+    "STG.E.ENL2.256": "/*a7f0*/                   STG.E.ENL2.256 desc[UR8][R14.64], R8, R4",
+    "tcgen05.mma": "tcgen05.mma.cta_group::1.kind::f16 [%r292], %rd27, %rd28, %r293, {%r298, %r298, %r298, %r298}, p;",
+    "cp.async.bulk.tensor.4d": "cp.async.bulk.tensor.4d.shared::cluster.global.mbarrier::complete_tx::bytes.L2::cache_hint [%r234], [%rd15, {%r279, %r2, %r3, %r239}], [%r231], %rd24;",
+    "tcgen05.st.sync": "tcgen05.st.sync.aligned.32x32b.x8.b32[%r1530],{%r836, %r837, %r838, %r839,%r840, %r841, %r842, %r843};",
+    "tcgen05.ld.sync": "tcgen05.ld.sync.aligned.32x32b.x16.b32{%r631, %r632, %r633, %r634,%r635, %r636, %r637, %r638,%r639, %r640, %r641, %r642,%r643, %r644, %r645, %r646},[%r1527];"
+  },
+  "ex2": {
+    "UTMALDG.4D": "/*01f0*/                   UTMALDG.4D [UR16], [UR14], desc[URZ]",
+    "UTCHMMA gdesc": "/*0e10*/                   UTCHMMA gdesc[UR4], gdesc[UR6], tmem[UR8], tmem[UR10], idesc[UR11], !UPT",
+    "UTCHMMA tmem": "/*67f0*/                   UTCHMMA tmem[UR10], gdesc[UR4], tmem[UR9], tmem[UR12], idesc[UR13], !UPT",
+    "LDTM.x16": "/*2f50*/                   LDTM.x16 R16, tmem[UR4]",
+    "STTM.x8": "/*4a30*/                   STTM.x8 tmem[UR6], R20",
+    "FFMA": "/*6580*/                   FFMA R4, R38, R3, -1",
+    "MUFU.EX2": "/*42b0*/                   MUFU.EX2 R7, R7",
+    "STG.E.ENL2.256": "/*7bf0*/                   STG.E.ENL2.256 desc[UR4][R12.64], R4, R8",
+    "tcgen05.mma": "tcgen05.mma.cta_group::1.kind::f16 [%r169], %rd27, %rd28, %r170, {%r175, %r175, %r175, %r175}, p;",
+    "ex2.approx.ftz.f32": "ex2.approx.ftz.f32 %f227, %f228;",
+    "cp.async.bulk.tensor.4d": "cp.async.bulk.tensor.4d.shared::cluster.global.mbarrier::complete_tx::bytes.L2::cache_hint [%r111], [%rd15, {%r156, %r2, %r3, %r116}], [%r108], %rd24;",
+    "tcgen05.st.sync": "tcgen05.st.sync.aligned.32x32b.x8.b32[%r1276],{%r665, %r666, %r667, %r668,%r669, %r670, %r671, %r672};",
+    "tcgen05.ld.sync": "tcgen05.ld.sync.aligned.32x32b.x16.b32{%r508, %r509, %r510, %r511,%r512, %r513, %r514, %r515,%r516, %r517, %r518, %r519,%r520, %r521, %r522, %r523},[%r1273];"
+  }
+}

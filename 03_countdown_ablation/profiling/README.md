@@ -4,6 +4,7 @@
 
 |问题|硬件与编程接口|现有证据|暂未覆盖|
 |---|---|---|---|
+|概率驻留和硬件指数能否改善整步|TMA、CuTe SS/TS、TMEM、PTX EX2、256 位写回、输出布局|[40 组边界、两种门乘顺序与四组 35B 训推](2026-12-13-attention/README.md) · [交互回放](2026-12-13-attention/report.html)|长序列、FP8 双 SM、训练反向、B200 同形状实测|
 |摊开尖峰能否改善权重梯度与答题|CUDA C++ 寄存器蝶形、PTX 双路 FP32 与随机舍入、CuTe K96 双 CTA 和 cuBLASLt|[32 次抽样、两轮硬件对照与五组八卡训练](2026-12-12-hadamard/README.md) · [交互报告](2026-12-12-hadamard/report.html)|多种子、长回答、35B NVFP4 训练|
 |专家归约慢在等卡还是传输|四卡 Nsight Systems 对齐，CUDA 双流，NVLink 单播、NVSwitch 多播与 PTX 系统域访存|[从 32 种归约到 35B 八卡训推](2026-12-12-links/README.md) · [逐层与逐批回放](2026-12-12-links/timeline.html)|其他拓扑、跨别名的通用内存模型保证、跨种子收益|
 |把逐元素核融合到什么程度才值得|sm_103a 的 256 位访存、Warp 归约、共享内存冲突、CuTe 与 CUDA 原生对照、CUTLASS 分组乘法|[微测至八卡 300 次更新](2026-12-12-fusion/README.md) · [回放](2026-12-12-fusion/report.html)|多种子、长回答、3.6 训练|

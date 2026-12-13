@@ -18,6 +18,7 @@ import torch.distributed as dist
 from ablation import DENSE, MOE, TP
 from grpo_log import BATCH, provenance, schedule, summarize
 from b300_infer import load_text
+from b300_attention import MODES as ATTENTIONS, create as create_attention
 from b300_fusion import MODES as FUSIONS, create as create_fusion
 from b300_norm_grad import bind_train_norm
 from b300_peer import decode_peer
@@ -65,6 +66,8 @@ if __name__ == "__main__":
     parser.add_argument("--direct-ipc", action="store_true", help="35B训练分片直接驻留在独立导出区")
     parser.add_argument("--compare-ipc", action="store_true", help="训练前对同一分片交替计时两种IPC路径")
     parser.add_argument("--train-norm", action="store_true", help="35B训练的残差归一化前反向融合")
+    parser.add_argument("--gate-first", action="store_true", help="仅采样预填充时将连续输出门放在乘法左侧")
+    parser.add_argument("--prefill-attention", choices=ATTENTIONS, default="sdpa", help="仅采样侧多词因果注意力")
     parser.add_argument("--fusion", choices=FUSIONS, default="off", help="35B采样侧的残差、头部和线性门控融合")
     parser.add_argument("--decode-reduce", choices=("nccl", "unicast", "multicast"), default="nccl",
                         help="35B单步归约。单播和多播仅为本机实验，须通过组内自检，跨映射可见性未经通用证明")
@@ -139,6 +142,9 @@ if __name__ == "__main__":
             del full
         if training:
             optimizer = optimizer_tp(weights, args.lr)
+        else:
+            cfg["prefill_attention"] = create_attention(args.prefill_attention)
+            cfg["gate_first"] = args.gate_first
         if rank == 0:
             from transformers import AutoTokenizer
             folder = Path(tempfile.mkdtemp(prefix="35b-loop-" if sparse else "4b-loop-", dir=LAB / "runs"))
@@ -146,6 +152,8 @@ if __name__ == "__main__":
             tokenizer = AutoTokenizer.from_pretrained(args.model_dir, local_files_only=True, trust_remote_code=False)
             records, version = [], 0
             start_info = provenance(folder, args.model)
+            start_info["prefill_attention"] = args.prefill_attention
+            start_info["gate_first"] = args.gate_first
             jobs = schedule(batches(args, tokenizer), records, args)
         if args.projections != "off":
             keys(weights)

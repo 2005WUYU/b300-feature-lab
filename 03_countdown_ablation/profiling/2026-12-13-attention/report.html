@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>B300 短序列注意力 · 从概率到整步</title>
+<style>
+:root{color:#172c38;background:#f5f4ef;font:16px/1.6 system-ui,"Noto Sans CJK SC",sans-serif;--a:#046b60;--b:#315882}
+*{box-sizing:border-box}body{max-width:1040px;margin:auto;padding:26px 18px 48px}h1,h2,p{margin:.36em 0}h1{font-size:clamp(24px,4vw,42px);line-height:1.25;letter-spacing:-.02em}h2{font-size:21px}header{padding:12px 0 24px}header small{font-weight:700;letter-spacing:.12em;color:var(--a)}
+section{padding:20px clamp(12px,3vw,28px);background:#fff;border:1px solid #d6dfdd;border-radius:14px;margin-bottom:16px}
+.filters,label{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.filters{justify-content:space-between;padding:8px 0 12px}
+select{min-height:40px;color:inherit;max-width:100%;font:inherit;background:white;border-radius:8px;padding:4px;border:1px solid #9aa6a9}
+label{font-size:14px}input{accent-color:var(--a);width:18px;height:18px}
+.row{display:grid;grid-template-columns:9.5em minmax(0,1fr) 6em;align-items:center;gap:12px;margin:8px 0;font-size:15px}
+.track{display:flex;background:#f1f4f4;height:21px;border-radius:4px;overflow:hidden}.track i{display:block}
+b{font-weight:650}output{font-variant-numeric:tabular-nums;text-align:right;font-size:14px}
+.key{display:flex;gap:14px;flex-wrap:wrap}.key span:before{content:"";display:inline-block;background:var(--c);width:10px;height:10px;border-radius:2px;margin-right:5px}
+.note,small,.key,footer{font-size:14px;color:#4e626d}.result{background:#edf6f3;border-left:4px solid var(--a);margin:14px 0;padding:10px 12px}
+table{border-collapse:collapse;width:100%;text-align:right;font-size:15px;font-variant-numeric:tabular-nums;margin:12px 0}
+td,th{border-bottom:1px solid #dbe4e3;padding:8px 3px}td:first-child,th:first-child{text-align:left}
+@media(max-width:600px){body{padding:15px 8px}.row{font-size:12px;grid-template-columns:8.1em 1fr 5em;gap:5px}output,td,th,.key{font-size:12px}section{padding:14px 9px}.filters{justify-content:start}h2{font-size:18px}}
+</style>
+<header>
+<small>B300 SXM6 AC · SM 103A · 2026.12.13</small>
+<h1>从 TMEM 里的概率到 35B 整步</h1>
+<p>一个 128 线程的块算完 128 行因果注意力。依次切换概率存放位置、指数指令和输出布局，观察收益在哪里保留下来。</p>
+</header>
+<section>
+<h2>01　同一输入上谁更快</h2>
+<div class="filters">
+<label>输入<select id="shape"><option value="model8">35B 共享 · 8 × 141</option><option value="model64">35B 独立 · 64 × 141</option><option value="256">合成 · 64 × 173 · D256</option><option value="128">合成 · 64 × 173 · D128</option></select></label>
+<label>进程<select id="round"><option value="1">第一次</option><option value="2">第二次</option></select></label>
+<label><input type="checkbox" id="packed">提前排成词优先</label>
+</div>
+<div id="micro"></div><p class="result" id="finding" aria-live="polite"></p>
+<p class="note" id="error"></p>
+<p class="note">单卡 CUDA 图重放，每轮连续 8 次取均值，展示 48 轮中位微秒。每组取通过 FP64 检查的最快 PyTorch 和 FA4 候选。默认包含必要的布局转换。预排时各后端读取相同的连续输入。</p>
+</section>
+<section>
+<h2>02　注意力之后还要乘输出门</h2>
+<div class="filters"><label><input id="gate" type="checkbox">把门值放在乘法左侧</label><span class="note">64 条独立提示 · 第 0 秩 · 10 层累计微秒</span></div>
+<div id="segments"></div><div id="legend" class="key"></div><p class="result" id="copy"></p>
+<p class="note">每种门乘顺序各采一次 Nsight Systems 时间线。图中按节点分类求和，整模型另用无分析器事件测量。</p>
+</section>
+<section>
+<h2>03　回到 40 层与 32 个输出词</h2>
+<div class="filters"><label>提示数<select id="batch"><option value="64">64 条独立</option><option value="8">8 题各 8 份</option></select></label><span class="note">沿用上方进程与门乘顺序</span></div>
+<div id="model"></div>
+<p class="note">原生强制前缀相同。16 轮交错回放，逐轮按四卡最慢事件计时，再取中位数。预填充含首词。相同数按 64 条轨迹 × 32 个位置统计，8 题共享时存在重复。</p>
+</section>
+<section>
+<h2>04　八卡各自训练 32 步</h2>
+<div id="train"></div>
+<p class="note">四组各从同一份 35B 权重启动，均用原有门乘顺序。第 5 至 32 批时间取中位数，能耗是八卡累计计数器差值。分数为 1,024 题正确数。固定前缀的逐位一致无法保证独立更新后仍采到相同轨迹。</p>
+</section>
+<footer>数据直接嵌入本页，可离线打开。原始事件、编译和计数器摘要见同目录 evidence，复现命令见 README.md。</footer>
+<script type="application/json" id="data">{"events1":{"128":{"us":{"sdpa":18.86799931526184,"flash":37.303999066352844,"cudnn":18.87200027704239,"flash_expand":37.30999864637852,"efficient_expand":39.173999801278114,"fa4":12.793999630957842,"fa4_pack":12.772000394761562,"fa4_separate":16.832000575959682,"shared":31.196000054478645,"tmem":31.170000322163105,"ex2":23.173999972641468},"p":[0.0001786435583976953,2.2804271604393023e-07]},"256":{"us":{"sdpa":32.66399912536144,"flash":32.69200026988983,"flash_expand":32.642001286149025,"efficient_expand":58.31199884414673,"fa4":45.52599973976612,"fa4_pack":45.54399847984314,"fa4_separate":45.528000220656395,"shared":41.41400009393692,"tmem":41.39599949121475,"ex2":34.78599898517132},"p":[0.0001828521031526642,4.202737434733095e-07]},"model64":{"us":{"sdpa":31.748000532388687,"flash":31.67800046503544,"flash_expand":31.679999083280563,"efficient_expand":45.764001086354256,"fa4":66.00400060415268,"fa4_pack":65.99199771881104,"fa4_separate":66.02999940514565,"shared":41.411999613046646,"tmem":41.388001292943954,"ex2":34.51799973845482},"p":[0.00018202219577800882,1.71157849859771e-06]},"model8":{"us":{"sdpa":16.847999766469,"flash":16.846000216901302,"flash_expand":16.84399973601103,"efficient_expand":16.844000667333603,"fa4":16.903999261558056,"fa4_pack":17.031999304890633,"fa4_separate":16.88000001013279,"shared":12.754000257700682,"tmem":12.754000257700682,"ex2":10.715999640524387},"p":[0.00018202219577800882,1.2531476494270777e-06]}},"prepared1":{"128":{"us":{"sdpa":18.859999254345894,"flash":37.2299998998642,"cudnn":18.822000361979008,"flash_expand":37.30599954724312,"efficient_expand":39.33599963784218,"fa4":12.783999554812908,"fa4_pack":12.782000005245209,"fa4_separate":16.86600036919117,"shared":31.21399972587824,"tmem":31.16600029170513,"ex2":23.068000562489033},"p":[0.0001786435583976953,2.2804271604393023e-07]},"256":{"us":{"sdpa":32.62400068342686,"flash":32.65400044620037,"flash_expand":32.78600051999092,"efficient_expand":58.31800028681755,"fa4":45.5159991979599,"fa4_pack":45.527998358011246,"fa4_separate":45.52199877798557,"shared":41.45200178027153,"tmem":41.35599918663502,"ex2":34.925999119877815},"p":[0.0001828521031526642,4.202737434733095e-07]},"model64":{"us":{"sdpa":31.73999860882759,"flash":31.775999814271927,"flash_expand":31.719999387860298,"efficient_expand":45.75799964368343,"fa4":45.49400135874748,"fa4_pack":45.5080009996891,"fa4_separate":45.504000037908554,"shared":41.43200069665909,"tmem":41.12599976360798,"ex2":33.52000005543232},"p":[0.00018202219577800882,1.71157849859771e-06]},"model8":{"us":{"sdpa":16.85599982738495,"flash":16.862000338733196,"flash_expand":16.846000216901302,"efficient_expand":16.844000667333603,"fa4":12.852000072598457,"fa4_pack":13.088000006973743,"fa4_separate":12.78000045567751,"shared":12.748000212013721,"tmem":12.756000272929668,"ex2":10.692000389099121},"p":[0.00018202219577800882,1.2531476494270777e-06]}},"gate1":{"64":{"sdpa":[39.1965274810791,320.4584045410156,2048.0],"shared":[39.1355037689209,320.33984375,2033.0],"tmem":[39.12745666503906,320.3497619628906,2033.0],"ex2":[39.1417121887207,320.3643341064453,2033.0]},"8":{"sdpa":[14.99015998840332,293.77455139160156,2048.0],"shared":[14.927296161651611,293.7015380859375,2028.0],"tmem":[14.932127952575684,293.6882781982422,2028.0],"ex2":[14.948927879333496,293.7169952392578,2040.0]}},"tp1":{"64":{"sdpa":[39.4211368560791,320.98175048828125,2048.0],"shared":[39.11454391479492,320.6192321777344,2033.0],"tmem":[39.136735916137695,320.6553039550781,2033.0],"ex2":[39.096479415893555,320.6167755126953,2033.0]},"8":{"sdpa":[15.056544303894043,294.2034912109375,2048.0],"shared":[14.910384178161621,294.05059814453125,2028.0],"tmem":[14.943423748016357,294.0790557861328,2028.0],"ex2":[14.9618558883667,294.1090850830078,2040.0]}},"events2":{"128":{"us":{"sdpa":18.869999796152115,"flash":37.24399954080582,"cudnn":18.883999437093735,"flash_expand":37.2880008071661,"efficient_expand":39.184000343084335,"fa4":12.817999813705683,"fa4_pack":12.839999981224537,"fa4_separate":16.84200018644333,"shared":31.196000054478645,"tmem":31.168000772595406,"ex2":23.182000033557415},"p":[0.0001786435583976953,2.2804271604393023e-07]},"256":{"us":{"sdpa":32.64999948441982,"flash":32.70400129258633,"flash_expand":32.61199966073036,"efficient_expand":58.1240002065897,"fa4":45.49399949610233,"fa4_pack":45.52000015974045,"fa4_separate":45.527998358011246,"shared":41.439998894929886,"tmem":41.384000331163406,"ex2":34.738000482320786},"p":[0.0001828521031526642,4.202737434733095e-07]},"model64":{"us":{"sdpa":31.703999266028404,"flash":31.68400004506111,"flash_expand":31.733999028801918,"efficient_expand":45.69200053811073,"fa4":65.99799916148186,"fa4_pack":65.96999987959862,"fa4_separate":66.01600348949432,"shared":41.38199985027313,"tmem":41.33399948477745,"ex2":34.474000334739685},"p":[0.00018202219577800882,1.71157849859771e-06]},"model8":{"us":{"sdpa":16.85599982738495,"flash":16.860000789165497,"flash_expand":16.813999973237514,"efficient_expand":16.793999820947647,"fa4":16.982000321149826,"fa4_pack":16.94200001657009,"fa4_separate":16.871999949216843,"shared":12.758000288158655,"tmem":12.738000135868788,"ex2":10.711999610066414},"p":[0.00018202219577800882,1.2531476494270777e-06]}},"prepared2":{"128":{"us":{"sdpa":18.889999948441982,"flash":37.10000030696392,"cudnn":18.912000581622124,"flash_expand":37.0860006660223,"efficient_expand":39.21999968588352,"fa4":12.791999615728855,"fa4_pack":12.862000148743391,"fa4_separate":16.834000125527382,"shared":31.221999786794186,"tmem":31.20599966496229,"ex2":23.19199964404106},"p":[0.0001786435583976953,2.2804271604393023e-07]},"256":{"us":{"sdpa":32.54199959337711,"flash":32.49200060963631,"flash_expand":32.52799995243549,"efficient_expand":58.188000693917274,"fa4":45.5080009996891,"fa4_pack":45.538000762462616,"fa4_separate":45.541999861598015,"shared":41.44800081849098,"tmem":41.34799912571907,"ex2":34.647999331355095},"p":[0.0001828521031526642,4.202737434733095e-07]},"model64":{"us":{"sdpa":31.557999551296234,"flash":31.54600039124489,"flash_expand":31.454000622034073,"efficient_expand":45.76199874281883,"fa4":45.499999076128006,"fa4_pack":45.46999931335449,"fa4_separate":45.5080009996891,"shared":41.40800051391125,"tmem":40.67400097846985,"ex2":33.48800167441368},"p":[0.00018202219577800882,1.71157849859771e-06]},"model8":{"us":{"sdpa":16.838000155985355,"flash":16.838000155985355,"flash_expand":16.839999705553055,"efficient_expand":16.832000575959682,"fa4":14.216000214219093,"fa4_pack":14.252000022679567,"fa4_separate":13.502000365406275,"shared":12.746000196784735,"tmem":12.734000105410814,"ex2":10.701999999582767},"p":[0.00018202219577800882,1.2531476494270777e-06]}},"gate2":{"64":{"sdpa":[39.24299240112305,320.6529846191406,2048.0],"shared":[39.15180778503418,320.5310516357422,2033.0],"tmem":[39.12748718261719,320.4817657470703,2033.0],"ex2":[39.05788803100586,320.4755401611328,2033.0]},"8":{"sdpa":[15.009039878845215,293.96376037597656,2048.0],"shared":[14.939391613006592,293.8644104003906,2028.0],"tmem":[14.931888103485107,293.8393096923828,2028.0],"ex2":[14.948911666870117,293.8913116455078,2040.0]}},"tp2":{"64":{"sdpa":[39.44379234313965,321.0686492919922,2048.0],"shared":[39.12259292602539,320.7117919921875,2033.0],"tmem":[39.150753021240234,320.7323455810547,2033.0],"ex2":[39.13833427429199,320.7317352294922,2033.0]},"8":{"sdpa":[15.05723237991333,294.2504425048828,2048.0],"shared":[14.95792007446289,294.09332275390625,2028.0],"tmem":[14.909327983856201,294.0374755859375,2028.0],"ex2":[14.968111991882324,294.12269592285156,2040.0]}},"timeline":{"sdpa":[296.736,258.85,252.417,203.488],"shared":[392.453,257.249,63.968,0.0],"tmem":[383.84,256.578,60.449,0.0],"ex2":[323.904,256.288,62.464,0.0]},"gate-timeline":{"sdpa":[295.041,257.858,251.808,0.0],"shared":[392.483,256.673,62.881,0.0],"tmem":[383.971,257.472,62.464,0.0],"ex2":[324.992,257.121,62.56,0.0]},"train":{"sdpa":[718.37,66.7,"217 → 259"],"shared":[716.44,66.54,"218 → 263"],"tmem":[718.39,66.61,"218 → 257"],"ex2":[717.96,66.27,"221 → 265"]}}</script>
+<script>
+const $=id=>document.getElementById(id)
+const data=JSON.parse($('data').textContent)
+const modes=['sdpa','shared','tmem','ex2'], names=['SDPA','共享 · 三次','TMEM · 三次','TMEM · EX2']
+const colors=['#315882','#bf7737','#13796d','#a44562']
+const sum=a=>a.reduce((c,v)=>c+v,0)
+function bars(id,labels,series,stack=false){
+  const top=Math.max(...series.map(sum))
+  $(id).innerHTML=labels.map((label,i)=>{
+    const parts=series[i].map((v,j)=>'<i style="background:'+ (stack?colors[j]:['#315882','#6187ad','#bf7737','#97713c','#046b60'][i])+';width:'+100*v/top+'%"></i>').join('')
+    return '<div class="row"><span>'+label+'</span><div class="track">'+parts+'</div><output>'+sum(series[i]).toFixed(2)+' μs</output></div>'
+  }).join('')
+}
+function table(id,header,rows){
+  $(id).innerHTML='<table><thead><tr>'+header.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table>'
+}
+function update(){
+  const i=$('round').value, gate=$('gate').checked, b=$('batch').value
+  const d=data[($('packed').checked?'prepared':'events')+i][$('shape').value]
+  const entries=Object.entries(d.us).sort((x,y)=>x[1]-y[1])
+  const pt=entries.find(([k])=>!k.startsWith('fa4')&&!modes.slice(1).includes(k))
+  const fa=entries.find(([k])=>k.startsWith('fa4'))
+  bars('micro',['PyTorch 最快','FA4 最快',...names.slice(1)],[pt[1],fa[1],...modes.slice(1).map(k=>d.us[k])].map(v=>[v]))
+  const diff=100*(d.us.ex2/Math.min(pt[1],fa[1])-1)
+  $('finding').textContent='EX2 相比同位置三次多项式缩短 '+(100*(1-d.us.ex2/d.us.tmem)).toFixed(1)+'%。相比最快对照，耗时'+(diff>0?'增加 ':'缩短 ')+Math.abs(diff).toFixed(1)+'%。'
+  $('error').textContent='PyTorch 选中 '+pt[0]+'，FA4 选中 '+fa[0]+'。相对 FP64，舍入前概率的最大绝对误差从 '+d.p[0].toExponential(2)+' 变为 '+d.p[1].toExponential(2)+'。'
+  const groups=data[gate?'gate-timeline':'timeline']
+  bars('segments',names,modes.map(m=>groups[m]),true)
+  $('legend').innerHTML=['注意力','Sigmoid','门乘法','重排'].map((a,i)=>'<span style="--c:'+colors[i]+'">'+a+'</span>').join('')
+  $('copy').textContent=gate?'原生路径也省下了重排。此时两种输出布局的乘法仍有不同的访存代价。':'原生路径在门乘法之后还要复制一次才能合并多头。试试交换两个乘数。'
+  const model=data[(gate?'gate':'tp')+i][b]
+  table('model',['实现','首词 ms','整步 ms','相同数'],modes.map((m,j)=>[names[j],...model[m].slice(0,2).map(v=>v.toFixed(3)),model[m][2]]))
+  table('train',['实现','整批 ms','能耗 kJ','前 → 后'],modes.map((m,j)=>[names[j],...data.train[m]]))
+}
+for(const el of document.querySelectorAll('select,input'))el.addEventListener('change',update)
+update()
+</script>
+</html>

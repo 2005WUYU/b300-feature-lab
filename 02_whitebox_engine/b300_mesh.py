@@ -245,7 +245,8 @@ def mesh_hidden(ids: torch.Tensor, w: Weights, cfg: dict, mesh: Mesh,
         if kind == "linear_attention":
             y = delta(norm, w, prefix + "linear_attn.", cache, position is not None, fusion=fusion)
         else:
-            y = full_attention(norm, w, prefix + "self_attn.", cos, sin, cache, position, fusion=fusion)
+            y = full_attention(norm, w, prefix + "self_attn.", cos, sin, cache, position, fusion=fusion,
+                               prefill=cfg.get("prefill_attention"), gate_first=cfg.get("gate_first", False))
         if peer is not None:
             y = publish(y, peer)
         elif switch is None:

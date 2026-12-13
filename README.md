@@ -275,3 +275,11 @@ Qwen3.5-35B-A3B-Base 的 40 层在八张 B300 上按 4+4 运行，使用 BF16、
 16×16 随机 Hadamard 只作用于权重梯度的两个输入。转置后复用寄存器，用 PTX 双路 FP32 加减并合并归一化，两轮打包相对 Warp 洗牌缩短 34.3% 和 33.6%。固定输入重复量化 32 次，平均梯度的相对误差从 7.67% 降到 3.19%。变换后单独执行 dW 乘法，CuTe K96 双 CTA 为 30.19 微秒，调优后的 cuBLASLt 为 24.44 微秒。
 
 八张 B300 上五组各跑 300 次更新。Countdown 的 1024 题中，一维刻度、二维刻度、再加随机舍入、再加正交变换、再加 TIS 依次答对 329、340、344、331、335 题。单种子、32 词元短答，未达到 75% 目标。正交变换未提高本轮最终得分，保留可选开关 `--projections rht`。
+
+## 二十、B300 短序列注意力与输出门
+
+[离线交互报告](03_countdown_ablation/profiling/2026-12-13-attention/report.html)　·　[硬件、原生对照与复跑](03_countdown_ablation/profiling/2026-12-13-attention/README.md)　·　[免 GPU 核验](03_countdown_ablation/verify_attention_evidence.py)
+
+单 SM 用 512 列 TMEM，TMA 搬运 QKV，CuTe 的第二次矩阵乘直接从 TMEM 读取概率分子。单独改变概率位置的收益很小。切换到硬件指数后，在 35B 第一处完整注意力的 8 题共享输入上约 10.7 微秒，同布局最快对照约 16.8 微秒。64 条独立输入仍慢于 PyTorch。
+
+词优先输出还能减少门控乘法和重排开销。增强原生对照后，35B 的 32 词整步中位差距小于 0.2 毫秒。四组八卡各完成 32 次实际更新。默认沿用 SDPA，可通过 `--prefill-attention shared|tmem|ex2` 和 `--gate-first` 独立验证采样预填充。训练和单步解码保持原生。

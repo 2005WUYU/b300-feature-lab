@@ -15,6 +15,7 @@ import torch.distributed as dist
 import torch.nn.functional as F
 
 from ablation import DENSE, TP
+from b300_attention import CASES, create as attention_plan
 from b300_infer import VOCAB, Weights, dense_hidden, load_text
 from b300_mlp import create, mlp, pack, pack_1d16, pack_decode, product, repack
 from b300_rollout import draw
@@ -126,6 +127,7 @@ def check_decode(weights: Weights) -> dict:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="4B四卡主干、缓存和本地MLP数值复核")
     parser.add_argument("--model-dir", type=Path, default=LAB / "models" / Path(DENSE).name)
+    parser.add_argument("--attention", action="store_true", help="对照三种短因果预填充与原生单步")
     args = parser.parse_args()
     rank = int(os.environ["LOCAL_RANK"])
     assert int(os.environ["WORLD_SIZE"]) == TP and rank == int(os.environ["RANK"]), "要求单机4卡"
@@ -143,6 +145,25 @@ if __name__ == "__main__":
             cache = {}
             ref = dense_hidden(ids[:, :141], full, cfg)
             h = dense_hidden(ids[:, :141], local, cfg, group, cache)
+            attention = {}
+            if args.attention:
+                swapped = dense_hidden(ids[:, :141], local, dict(cfg, gate_first=True), group)
+                assert torch.equal(swapped, h), "原生预填充交换门乘数后4B隐藏状态改变"
+                for name in CASES:
+                    plan = attention_plan(name)
+                    plan.sample = []
+                    local_cfg, state_cache = dict(cfg, prefill_attention=plan), {}
+                    actual = dense_hidden(ids[:, :141], local, local_cfg, group, state_cache)
+                    assert len(plan.sample) == 3 and len(state_cache) == 32, "必须命中手写预填充并建立全部层缓存"
+                    delta = ((actual.float() - h.float()).norm() / h.float().norm()).item()
+                    assert delta < 0.02, "注意力预填充偏差过大"
+                    one = dense_hidden(ids[:, 141:142].contiguous(), local, local_cfg, group, state_cache, ids.new_tensor([141]))
+                    assert torch.isfinite(one).all(), "接续原生单词解码出现非有限值"
+                    if name == "shared":
+                        first, second = actual, one
+                    if name == "tmem":
+                        assert torch.equal(first, actual) and torch.equal(second, one), "概率位置改变了4B状态"
+                    attention[name] = delta
             errors = [((h.float() - ref.float()).norm() / ref.float().norm()).item()]
             assert len(cache) == 32 and wire.nbytes == 2103142528, "4B层状态或分片长度错误"
             for i in range(141, 144):
@@ -163,6 +184,6 @@ if __name__ == "__main__":
         assert len(grads) == 426 and all(g is not None for g in grads), "主干或共享词表漏梯度"
         assert torch.stack([g.norm() for g in grads]).isfinite().all().item(), "梯度出现非有限值"
         result = check_products(local)
-        print(json.dumps(dict(rank=rank, hidden_relative=errors, mlp_relative=result, grads=len(grads), decode=check_decode(local))))
+        print(json.dumps(dict(rank=rank, attention=attention, hidden_relative=errors, mlp_relative=result, grads=len(grads), decode=check_decode(local))))
     finally:
         dist.destroy_process_group()

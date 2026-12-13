@@ -1,0 +1,194 @@
+[
+  {
+    "id": 2,
+    "change": "scalar",
+    "us": {
+      "sdpa": 33.07,
+      "shared": 173.0,
+      "tmem": 172.97,
+      "ex2": 140.58
+    },
+    "registers": {
+      "ex2": 128,
+      "tmem": 112,
+      "shared": 110
+    },
+    "sha256": "3efb756084ed435791e8ee3496a68da276abbd5825d5ee965935dd0f61604968"
+  },
+  {
+    "id": 3,
+    "change": "packed",
+    "us": {
+      "sdpa": 32.96,
+      "shared": 76.82,
+      "tmem": 76.65,
+      "ex2": 42.17
+    },
+    "registers": {
+      "ex2": 168,
+      "tmem": 166,
+      "shared": 162
+    },
+    "sha256": "e24a9f9f49e9bb8d29a51a74d73a49469c0bfdba11694ac0ca4a93197e6e9628"
+  },
+  {
+    "id": 4,
+    "change": "reduce",
+    "us": {
+      "sdpa": 32.82,
+      "shared": 76.83,
+      "tmem": 76.69,
+      "ex2": 41.85
+    },
+    "registers": {
+      "ex2": 168,
+      "tmem": 166,
+      "shared": 162
+    },
+    "sha256": "d7d3e8ee7e61a107d9f89c7e5bf2240be2857005d7a4989f50511089750eb1e9"
+  },
+  {
+    "id": 5,
+    "change": "causal",
+    "us": {
+      "sdpa": 32.9,
+      "shared": 75.91,
+      "tmem": 75.58,
+      "ex2": 42.78
+    },
+    "registers": {
+      "ex2": 156,
+      "tmem": 156,
+      "shared": 162
+    },
+    "sha256": "bfa1f332b92c905ed53989d15f7cded5678f5f41f1aa7ea156b082ae45ab4837"
+  },
+  {
+    "id": 6,
+    "change": "register",
+    "us": {
+      "sdpa": 32.86,
+      "shared": 75.52,
+      "tmem": 75.03,
+      "ex2": 44.57
+    },
+    "registers": {
+      "ex2": 241,
+      "tmem": 252,
+      "shared": 254
+    },
+    "sha256": "08c93ad5581f664dd126a83afe05ff5373a33a8aadec4793e5f0dc9c74864e42"
+  },
+  {
+    "id": 7,
+    "change": "mask",
+    "us": {
+      "sdpa": 32.88,
+      "shared": 56.68,
+      "tmem": 50.32,
+      "ex2": 42.19
+    },
+    "registers": {
+      "ex2": 158,
+      "tmem": 168,
+      "shared": 152
+    },
+    "sha256": "f736c4e6ea97504265a7c30bfcc9d554d82d5fb3fee4e8353ec80ae38d44146f"
+  },
+  {
+    "id": 8,
+    "change": "tma",
+    "us": {
+      "sdpa": 32.8,
+      "shared": 43.83,
+      "tmem": 41.81,
+      "ex2": 35.5
+    },
+    "registers": {
+      "ex2": 47,
+      "tmem": 151,
+      "shared": 151
+    },
+    "sha256": "19b42e80128ef3d79b8af2cb0989857e86aeea120a58a418c43e8f2cf7af9fd0"
+  },
+  {
+    "id": 9,
+    "change": "warp",
+    "us": {
+      "sdpa": 32.72,
+      "shared": 43.83,
+      "tmem": 41.85,
+      "ex2": 34.52
+    },
+    "registers": {
+      "ex2": 47,
+      "tmem": 151,
+      "shared": 151
+    },
+    "sha256": "c633d024cbbe535899c4e2dd1e7732339a5a032664c79ded64890f850dc9b95f"
+  },
+  {
+    "id": 10,
+    "change": "unroll",
+    "us": {
+      "sdpa": 32.83,
+      "shared": 69.72,
+      "tmem": 69.65,
+      "ex2": 35.94
+    },
+    "registers": {
+      "ex2": 44,
+      "tmem": 209,
+      "shared": 206
+    },
+    "sha256": "2589c2d54d34905b3c264192404d4d4a8d9d56a329027ceaf1ef5ea4c69eaf16"
+  },
+  {
+    "id": 11,
+    "change": "short",
+    "us": {
+      "sdpa": 33.04,
+      "shared": 41.84,
+      "tmem": 40.25,
+      "ex2": 35.7
+    },
+    "registers": {
+      "ex2": 47,
+      "tmem": 155,
+      "shared": 155
+    },
+    "sha256": "8e511ee26c88c407351711b112f8cf6742b825c3e026d9eff14a686d59016c53"
+  },
+  {
+    "id": 12,
+    "change": "skip",
+    "us": {
+      "sdpa": 33.0,
+      "shared": 41.88,
+      "tmem": 40.12,
+      "ex2": 35.56
+    },
+    "registers": {
+      "ex2": 47,
+      "tmem": 153,
+      "shared": 155
+    },
+    "sha256": "76412e8fe05821db95ed99740cbca9785e4e94706bb24fc8e2500b8503a08d55"
+  },
+  {
+    "id": 13,
+    "change": "bias",
+    "us": {
+      "sdpa": 32.87,
+      "shared": 41.8,
+      "tmem": 41.5,
+      "ex2": 34.42
+    },
+    "registers": {
+      "ex2": 47,
+      "tmem": 151,
+      "shared": 151
+    },
+    "sha256": "20872993dc6a9d68445717d62f044f5b3191305b82cf7254c98ee4422becfd02"
+  }
+]

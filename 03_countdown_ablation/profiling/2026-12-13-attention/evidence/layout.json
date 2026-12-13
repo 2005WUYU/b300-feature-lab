@@ -1,0 +1,50 @@
+{
+  "sources": {
+    "interface.py": "c2ca5de1e73bb410c8bd560a95865ae1e0e5382f2cc792d16a4ff60f6bcc0c7f",
+    "sm100_hd256_2cta_fmha_forward.py": "87947b2aeb7318bed63ca4a22350f963f688c457e0d35efaae744bc0755f8455"
+  },
+  "calls": [
+    {
+      "copy": false,
+      "stats": {
+        "max_abs": 0.010199205006582002,
+        "rel_l2": 0.0017065886542490254
+      }
+    },
+    {
+      "copy": false,
+      "stats": {
+        "max_abs": 4.246592924591935,
+        "rel_l2": 0.9357229735995599
+      }
+    },
+    {
+      "copy": true,
+      "stats": {
+        "max_abs": 0.010199205006582002,
+        "rel_l2": 0.0017065886542490254
+      }
+    },
+    {
+      "copy": false,
+      "stats": {
+        "max_abs": 4.246592924591935,
+        "rel_l2": 0.9357229735995599
+      }
+    },
+    {
+      "copy": true,
+      "stats": {
+        "max_abs": 0.010199205006582002,
+        "rel_l2": 0.0017065886542490254
+      }
+    }
+  ],
+  "version": "4.0.0b19",
+  "q_stride": [
+    144384,
+    256,
+    36096,
+    1
+  ]
+}

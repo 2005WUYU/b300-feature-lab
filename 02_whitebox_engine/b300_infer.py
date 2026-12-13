@@ -18,6 +18,7 @@ import torch.nn.functional as F
 
 from ablation import DENSE
 from b300_tp import embed, exchange
+from b300_attention import Attention, attend
 from b300_fusion import Fusion, gates as delta_gates, phase as head_phase
 from b300_mlp import Plan, mlp
 from b300_linear import Projections, linear, pack_input
@@ -167,7 +168,8 @@ def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tenso
 
 def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, sin: torch.Tensor,
                    cache: Cache | None, position: torch.Tensor | None,
-                   projections: Projections | None = None, fusion: Fusion | None = None) -> torch.Tensor:
+                   projections: Projections | None = None, fusion: Fusion | None = None,
+                   prefill: Attention | None = None, gate_first: bool = False) -> torch.Tensor:
     """背景：Q投影每头512维，前256维是查询，后256维是输出门。
     前因：先在整行对半切分会把不同头的门与查询混合。
     过程：逐头分离并归一化Q与K，做部分旋转和因果注意力，再乘原始门的Sigmoid。
@@ -206,9 +208,17 @@ def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, 
             k, v = keys, values
             mask = torch.arange(CAPACITY, device=x.device) <= position  # [T | 256 | bool | 屏蔽未写入位置]
             mask = mask[None, None, None, :]  # [B,H,Q,T | 1,1,1,256 | bool | 广播]
-    attention = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, is_causal=tokens > 1, enable_gqa=True)
+    if prefill is not None and position is None and tokens > 1:
+        attention = attend(q, k, v, prefill)
+    else:
+        attention = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, is_causal=tokens > 1, enable_gqa=True)
     output = attention.transpose(1, 2)  # [B,T,N,D | 1,16,16,256 | bf16 | 头内连续]
-    weighted = output * gate.sigmoid()  # [B,T,N,D | 1,16,16,256 | bf16 | 头内连续]
+    # 同精度乘法将连续的门放在左边，可改变逐元素核选择的输出步长，避免后续重排。
+    if gate_first and tokens > 1:
+        assert not torch.is_grad_enabled(), "门优先布局仅用于采样预填充对照"
+        weighted = gate.sigmoid() * output  # [B,T,N,D | 64,141,4,256 | bf16 | 词优先]
+    else:
+        weighted = output * gate.sigmoid()  # [B,T,N,D | 1,16,16,256 | bf16 | 头内连续]
     joined = weighted.reshape(batch, tokens, heads * HEAD)  # [B,T,ND | 1,16,4096 | bf16 | 行主序]
     return linear(joined, w, prefix + "o_proj.weight", projections)
 
@@ -242,7 +252,8 @@ def dense_hidden(ids: torch.Tensor, w: Weights, cfg: dict, group: torch.distribu
         if kind == "linear_attention":
             projected = delta(norm, w, prefix + "linear_attn.", cache, position is not None, projections)
         else:
-            projected = full_attention(norm, w, prefix + "self_attn.", cos, sin, cache, position, projections)
+            projected = full_attention(norm, w, prefix + "self_attn.", cos, sin, cache, position, projections,
+                                       prefill=cfg.get("prefill_attention"), gate_first=cfg.get("gate_first", False))
         x = x + exchange(projected, group, False, switch)
         norm = rms(x, w[prefix + "post_attention_layernorm.weight"])  # [B,T,H | 1,16,2560 | bf16 | 末维连续]
         norm = exchange(norm, group, True)

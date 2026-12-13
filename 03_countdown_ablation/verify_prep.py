@@ -8,6 +8,7 @@
 import argparse
 from dataclasses import FrozenInstanceError, asdict, replace
 from datetime import datetime, timezone
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -121,6 +122,7 @@ if __name__ == "__main__":
     (folder / "inputs.json").write_text(json.dumps(info, indent=2))
     execute(folder, "readability", [PYTHON, str(SCRIPTS / "check_readability_gate.py")])
     execute(folder, "grpo-evidence", [PYTHON, str(SCRIPTS / "verify_grpo_evidence.py")])
+    execute(folder, "attention-evidence", [PYTHON, str(SCRIPTS / "verify_attention_evidence.py")])
     execute(folder, "hadamard-evidence", [PYTHON, str(SCRIPTS / "verify_hadamard_evidence.py")])
     execute(folder, "links-evidence", [PYTHON, str(SCRIPTS / "verify_links_evidence.py")])
     execute(folder, "fusion-evidence", [PYTHON, str(SCRIPTS / "verify_fusion_evidence.py")])
@@ -143,6 +145,17 @@ if __name__ == "__main__":
                 "nvcc", "-O3", "-std=c++17", "-gencode", "arch=compute_103a,code=sm_103a", "--shared",
                 "-Xcompiler=-fPIC", str(KERNELS / f"{kernel}.cu"), "-o", str(folder / f"{kernel}.so"),
             ])
+        include = os.environ.get("CUTLASS_INCLUDE_DIR")
+        if not include:
+            package = find_spec("flashinfer")
+            assert package and package.origin, "需指定CUTLASS_INCLUDE_DIR或使用本机FlashInfer内置头文件"
+            include = str(Path(package.origin).parent / "data/cutlass/include")
+        execute(folder, "build-attention", [
+            "nvcc", "-std=c++17", "--expt-relaxed-constexpr", "-gencode", "arch=compute_103a,code=sm_103a",
+            "-O3", "-Xptxas=-v", "--shared", "-Xcompiler=-fPIC", "-I" + include,
+            str(KERNELS / "attention.cu"), "-lcuda", "-o", str(folder / "attention.so"),
+        ])
+        execute(folder, "attention", [PYTHON, str(SCRIPTS / "verify_attention.py")])
         eight = ["torchrun", "--standalone", "--nproc-per-node", "8"]
         four = ["torchrun", "--standalone", "--nproc-per-node", "4"]
         execute(folder, "norm-grad", [PYTHON, str(SCRIPTS / "check_norm_grad.py")])
@@ -155,7 +168,7 @@ if __name__ == "__main__":
         execute(folder, "linear", [PYTHON, str(SCRIPTS / "verify_linear.py"), "--model-dir", dense_dir])
         execute(folder, "prefill", [PYTHON, str(ENGINE / "b300_infer.py"), "--model-dir", dense_dir])
         execute(folder, "train-head", [*four, str(ENGINE / "b300_train.py"), "--model-dir", dense_dir])
-        execute(folder, "dense-tp4", [*four, str(SCRIPTS / "check_dense_tp.py"), "--model-dir", dense_dir])
+        execute(folder, "dense-tp4", [*four, str(SCRIPTS / "check_dense_tp.py"), "--model-dir", dense_dir, "--attention"])
     if revision != subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip():
         raise RuntimeError("检查期间提交发生变化，不发布该轮通过记录")
     summary = dict(info, data=results, status="passed")
