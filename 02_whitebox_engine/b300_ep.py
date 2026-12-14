@@ -21,6 +21,7 @@ import torch.nn.functional as F
 from ablation import TP, v12
 from multimem import BARRIER_MS, LIBRARY, tp4_sum
 from b300_infer import PREFIX, Weights
+from b300_ep_nvfp4 import LayerNvfp4, project_nvfp4
 from prepare_assets import LAB
 
 LOCAL, WIDTH, INNER, TOP = 64, 2048, 512, 8
@@ -36,6 +37,7 @@ class Shard:
     weights: Weights
     hashes: dict[str, str]
     lib: ct.CDLL
+    packed: LayerNvfp4 | None = None
 
 
 @dataclass
@@ -213,8 +215,11 @@ def project(x: torch.Tensor, layout: Layout, shard: Shard, vector: bool) -> torc
     """背景：两次原生分组乘法使用同一64段结束位置。
     前因：通用张量路径需要显式屏蔽容量尾部，向量路径直接跳过无效行。
     过程：先派发，做合并上投影和SiLU，再按同一顺序做下投影。
-    后果：两个实现共享分组权重和BF16精度，只有派发与门控的访存路径改变。
+    后果：训练沿用原BF16分组乘，压缩采样只读取固定地址的NVFP4专家。
     """
+    if shard.packed is not None:
+        assert not torch.is_grad_enabled(), "压缩路由仅支持采样"
+        return project_nvfp4(x, layout, shard.packed, shard.lib if vector else None)
     up = shard.weights["experts.gate_up_proj"].transpose(1, 2)  # [E,K,N | 64,2048,1024 | bf16 | K连续]
     down = shard.weights["experts.down_proj"].transpose(1, 2)  # [E,K,N | 64,512,2048 | bf16 | K连续]
     if vector:

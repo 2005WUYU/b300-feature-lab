@@ -22,15 +22,16 @@ from b300_attention import MODES as ATTENTIONS, create as create_attention
 from b300_fusion import MODES as FUSIONS, create as create_fusion
 from b300_ep_grad import bind_grad
 import b300_decode
+import b300_nvfp4_sync as nvfp4
 from b300_norm_grad import bind_train_norm
 from b300_peer import decode_peer
-from b300_mesh import Mesh, SHARD_BYTES, check_replicas, load_mesh
+from b300_mesh import Mesh, check_replicas
 from b300_mlp import create, repack
 from b300_linear import MODES, Projections, create_projections, keys, verify_refresh
 from b300_linear import refresh as refresh_projections
-from b300_micro_rl import TIMEOUT, WORLD, close_pair, compare_ipc, exported, local_group, open_pair, refresh
-from b300_prefill import Prefill, forward, prepare
-from b300_rollout import Decoder, capture, rollout
+from b300_micro_rl import TIMEOUT, WORLD, compare_ipc, local_group, open_pair
+from b300_prefill import forward, prepare
+from b300_rollout import capture, rollout
 from b300_tp import partition, switch_buffer
 from b300_train import optimizer_tp, train_tp
 from countdown_data import QUESTIONS, batches, judge, prompt_batch
@@ -74,6 +75,7 @@ if __name__ == "__main__":
     parser.add_argument("--prefill-attention", choices=ATTENTIONS, default="sdpa", help="仅采样侧多词因果注意力")
     parser.add_argument("--fusion", choices=FUSIONS, default="off", help="35B采样侧的残差、头部和线性门控融合")
     b300_decode.arguments(parser)
+    nvfp4.arguments(parser)
     parser.add_argument("--decode-reduce", choices=("nccl", "unicast", "multicast"), default="nccl",
                         help="35B单步归约。单播和多播仅为本机实验，须通过组内自检，跨映射可见性未经通用证明")
     parser.add_argument("--parallel-shared", action="store_true", help="35B采样及快速训练侧用独立流计算共享专家")
@@ -97,6 +99,9 @@ if __name__ == "__main__":
     assert not (args.pow2_activation or args.reuse_pack) or args.projections != "off", "打包对照需要NVFP4大投影"
     args.model_dir = args.model_dir or LAB / "models" / Path(args.model).name
     sparse = args.model == MOE
+    assert not nvfp4.flags(args) or sparse and not args.compare_ipc, "压缩专家限35B，交替计时使用独立脚本"
+    args.direct_ipc = args.direct_ipc or args.compact_ipc != "off"
+    local_pack = args.ep_nvfp4 and args.compact_ipc == "off"
     assert sparse or not b300_decode.flags(args), "融合解码仅支持35B"
     assert not sparse or args.projections == "off" and not args.mlp_step and not args.multimem, "35B使用独立的专家与归约选项"
     assert sparse or not args.direct_ipc, "直接导出仅为35B配置"
@@ -118,19 +123,14 @@ if __name__ == "__main__":
     torch.cuda.set_stream(torch.cuda.Stream())
     torch.manual_seed(args.seed + rank)
     dist.init_process_group("nccl", device_id=device, timeout=TIMEOUT)
-    graphs: dict[bool, Decoder] = {}
+    graphs = {}
     try:
         group = local_group(rank)
         training = rank < TP
-        plan, trainer = None, None
+        plan, trainer, transfer = None, None, None
         if sparse:
             pairs = [dist.new_group([i, i + 1], timeout=TIMEOUT) for i in (0, 2)]
-            backing = None
-            if args.direct_ipc:
-                source = open_pair(rank, device, SHARD_BYTES)
-                if training:
-                    backing = exported(source, SHARD_BYTES, device)
-            cfg, weights, wire, mesh = load_mesh(args.model_dir, group, backing)
+            cfg, weights, wire, mesh, source, transfer = nvfp4.open_mesh(args, rank, group)
             if training:
                 mesh.training, mesh.pair = True, pairs[rank // 2]
                 if args.train_norm:
@@ -155,8 +155,7 @@ if __name__ == "__main__":
         if training:
             optimizer = optimizer_tp(weights, args.lr, args.fast_optim)
         else:
-            cfg["prefill_attention"] = create_attention(args.prefill_attention)
-            cfg["gate_first"] = args.gate_first
+            cfg.update(prefill_attention=create_attention(args.prefill_attention), gate_first=args.gate_first)
         if rank == 0:
             from transformers import AutoTokenizer
             folder = Path(tempfile.mkdtemp(prefix="35b-loop-" if sparse else "4b-loop-", dir=LAB / "runs"))
@@ -164,8 +163,7 @@ if __name__ == "__main__":
             tokenizer = AutoTokenizer.from_pretrained(args.model_dir, local_files_only=True, trust_remote_code=False)
             records, version = [], 0
             start_info = provenance(folder, args.model)
-            start_info["prefill_attention"] = args.prefill_attention
-            start_info["gate_first"] = args.gate_first
+            start_info.update(prefill_attention=args.prefill_attention, gate_first=args.gate_first)
             jobs = schedule(batches(args, tokenizer), records, args)
         if args.projections != "off":
             keys(weights)
@@ -178,18 +176,17 @@ if __name__ == "__main__":
         if not training and args.mlp_step:
             plan = create(args.mlp_step, args.fused_pack, args.decode_pack, args.join_gate_up, args.inline_gain, args.batch_repack)
         local = trainer if training else plan
-        engine = local.engine if isinstance(local, Projections) else local
-        if isinstance(local, Mesh):
-            engine = None
+        engine = local.engine if isinstance(local, Projections) else None if isinstance(local, Mesh) else local
         if engine is not None:
             print(f"rank={rank} {engine.directory}", flush=True)
         switch = switch_buffer(group) if not training and args.multimem else None
-        warmed = set()
-        prefills: dict[int, Prefill] = {}
+        warmed, prefills = set(), {}
         events = [torch.cuda.Event(enable_timing=True) for _ in range(3)]
-        if not args.direct_ipc:
+        if not args.direct_ipc and not args.ep_nvfp4:
             source = open_pair(rank, device, wire.nbytes)
-        refresh(rank, source, wire, True, args.direct_ipc)
+        nvfp4.update(rank, source, wire, weights, transfer, args.direct_ipc)
+        if local_pack:
+            nvfp4.repack(transfer)
         if args.compare_ipc:
             timings_ipc = compare_ipc(rank, source, wire)
             if rank == 0:
@@ -275,12 +272,14 @@ if __name__ == "__main__":
                 if trace:
                     torch.cuda.synchronize()
                     torch.cuda.nvtx.range_push("ipc")
-                copied = refresh(rank, source, wire, True, args.direct_ipc)
+                copied = nvfp4.update(rank, source, wire, weights, transfer, args.direct_ipc)
                 verified = time.perf_counter()
                 if trace:
                     torch.cuda.synchronize()
                     torch.cuda.nvtx.range_pop()
                     torch.cuda.nvtx.range_push("repack")
+                if local_pack:
+                    nvfp4.repack(transfer)
                 if args.mlp_step or args.projections != "off":
                     if isinstance(plan, Projections):
                         refresh_projections(plan, weights)
@@ -299,6 +298,8 @@ if __name__ == "__main__":
                     row.update(stats, judge_ms=(scored - generated) * 1000, train_ms=(trained - scored) * 1000,
                                refresh_ms=copied, verify_ms=(verified - trained) * 1000 - copied,
                                repack_ms=total - (verified - start) * 1000, total_ms=total)
+                    if transfer is not None:
+                        row["nccl_verify_ms"] = transfer.compact.verify_ms
                     print(json.dumps({k: v for k, v in row.items() if k != "items"}), flush=True)
             if rank == 0:
                 row.update(start_ns=start_ns, end_ns=time.monotonic_ns())
@@ -320,7 +321,8 @@ if __name__ == "__main__":
                                           parallel_shared=args.parallel_shared, decode_reduce=args.decode_reduce,
                                           fast_optim=args.fast_optim, fast_moe=args.fast_moe,
                                           decode_delta=args.decode_delta, decode_attn=args.decode_attn,
-                                          decode_ab_fuse=args.decode_ab_fuse)
+                                          decode_ab_fuse=args.decode_ab_fuse, ep_nvfp4=args.ep_nvfp4,
+                                          compact_ipc=args.compact_ipc, ipc_chunk=args.ipc_chunk)
         peak = torch.tensor([torch.cuda.max_memory_allocated()], device=device)
         peaks = peak.new_empty(WORLD)
         dist.all_gather_single(peaks, peak)
@@ -339,8 +341,8 @@ if __name__ == "__main__":
             plan.refresh.reset()
         shard_size = wire.nbytes
         if args.direct_ipc and training:
-            del mesh, trainer, local, backing, weights, wire, optimizer
-        close_pair(rank, source)
+            del mesh, trainer, local, weights, wire, optimizer
+        nvfp4.close(rank, source, args.compact_ipc)
         if rank == 0:
             summarize(folder, records, args, shard_size, peaks.tolist(), manifests, start_info)
     finally:

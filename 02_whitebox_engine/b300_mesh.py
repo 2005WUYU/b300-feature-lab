@@ -19,6 +19,7 @@ from ablation import TP
 from b300_ep import Exchange, LOCAL, Shard, WIDTH, allocate, bind, count_layout, local, reduce, select, shared
 from b300_infer import CAPACITY, EPS, HEAD, PREFIX, ROTARY, THETA, VOCAB, Cache, Weights, delta, full_attention, rms
 from b300_ep_grad import fast_routed
+from b300_ep_nvfp4 import LayerNvfp4
 from b300_decode import DecodePlan
 from b300_fusion import Fusion, skip_norm
 from b300_norm_grad import TrainNorm
@@ -49,6 +50,7 @@ class Mesh:
     peer: Peer | None = None
     grad: ct.CDLL | None = None
     decode: DecodePlan | None = None
+    route_ends: list | None = None
 
 
 def load_parts(folder: Path, rank: int) -> tuple[dict, Weights]:
@@ -130,13 +132,26 @@ def load_mesh(folder: Path, group: dist.ProcessGroup,
         w[name] = dst.detach()
         offset += x.nbytes
     assert offset == size and w["lm_head.weight"].data_ptr() != w["embed_tokens.weight"].data_ptr(), "传输区错误"
+    return cfg, w, wire, assemble_mesh(w, group)
+
+
+def assemble_mesh(w: Weights, group: dist.ProcessGroup, packed: list[LayerNvfp4] | None = None) -> Mesh:
+    """背景：训练或原版采样持有573份张量，压缩采样只保留493份和40组量化视图。
+    前因：保留原专家视图会使完整BF16分片常驻采样卡。
+    过程：按层取路由器和所属共享专家，仅在压缩分支附上对应的量化视图。
+    后果：预填充和单步解码复用同一份地址，训练仍取原精度权重。
+    """
+    rank = group.rank()
+    assert group.size() == TP and (packed is None or len(packed) == 40), "需要完整40层EP4分片"
+    assert len(w) == (573 if packed is None else 493), "专家权重和压缩布局不匹配"
     layers, lib = [], bind()
     for i in range(40):
         base = f"layers.{i}.mlp."
         weights = {k.removeprefix(base): v for k, v in w.items() if k.startswith(base)}
-        assert len(weights) == (7 if i % TP == rank else 3), "共享分支归属错误"
-        layers.append(Shard(rank, i, weights, {}, lib))
-    return cfg, w, wire, Mesh(group, layers, {})
+        expected = 1 + 4 * int(i % TP == rank) + 2 * int(packed is None)
+        assert len(weights) == expected, "共享分支归属错误"
+        layers.append(Shard(rank, i, weights, {}, lib, None if packed is None else packed[i]))
+    return Mesh(group, layers, {})
 
 
 def routed_grad(x: torch.Tensor, shard: Shard) -> torch.Tensor:
@@ -186,7 +201,9 @@ def experts(x: torch.Tensor, mesh: Mesh, layer: int, switch: Exchange | None,
         out = exchange(contribution, mesh.group, False)
     elif switch is None:
         out = torch.empty_like(flat)
-        local(flat, shard, mesh.route, out, mesh.side)
+        layout = local(flat, shard, mesh.route, out, mesh.side)
+        if mesh.route_ends is not None:
+            mesh.route_ends.append(layout.ends)
         if peer is None:
             dist.all_reduce(out, group=mesh.group)
         else:

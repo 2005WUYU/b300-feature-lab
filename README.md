@@ -299,3 +299,9 @@ Qwen3.5-35B-A3B-Base 的 40 层在八张 B300 上按 4+4 运行，使用 BF16、
 在V1最优配置上，35B-A3B单步解码通过`--decode-attn split2`、`--decode-delta warp8`与`--decode-ab-fuse`消除Math FP32 SDPA回退（8060核60.64ms降至620核3.04ms）、930次32MiB状态拷贝（29.76GB归零，14.36us/层达4674.73GB/s）及1860次小投影splitK归约。八卡稳态Rollout从299.32ms降至210.52ms（缩短29.67%），A+B整步534.40ms、A+B+C整步535.87ms（较d755a9b累计缩短25.52%至25.73%），能耗降12.47%。
 
 独立四卡固定前缀对照中，Qwen3.5与Qwen3.6解码分别缩短35.15%和32.45%，Top1一致率99.365%和97.607%。三项开关均默认关闭，长程策略质量需另做独立评估。
+
+## 二十三、35B路由专家NVFP4量化与流水线压缩Direct-IPC
+
+[8卡闭环、NCU计数器、反例与复现](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/V3_NVFP4_IPC.md)　·　[离线核验](03_countdown_ablation/audit_nvfp4_opt.py)　·　[长程优化记录](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/OPTIMIZATION_LOG.md)
+
+保留BF16训练，采样端对40层路由专家启用`--ep-nvfp4 --compact-ipc pipelined --ipc-chunk 8`。利用`sm_103a`原生`F2FP.F16.E2M1.UNPACK_B`与`HMMA.16816`融合分组乘及二分多CTA热门专家行片并行，每层单卡权重从384MiB压至108.00MiB，单卡IPC传输从17.37GB压缩2.997倍至5.80GB，8层分块反向直推实现99.82%的量化与DMA硬件重叠。八卡稳态整步从538.07ms降至454.53ms（独立复跑451.17ms，较V2缩短15.53%，较`d755a9b`累计缩短36.83%至37.29%），八卡能耗1521.43J/步，采样卡NVML峰值从69.56GiB降至26.32GiB。固定前缀Top1一致率98.34%，默认保持关闭。

@@ -18,6 +18,8 @@ import tempfile
 
 from ablation import MOE
 import b300_decode
+import b300_nvfp4_sync as nvfp4
+from b300_ipc_nvfp4 import COMPACT_BYTES, EXPERT_OFFSET, LAYER_NVFP4_BYTES
 from prepare_assets import LAB, ROOT, check_storage
 
 LOOP = ROOT / "03_countdown_ablation/countdown_loop.py"
@@ -82,7 +84,7 @@ def profile_stage(db: sqlite3.Connection, stage: str) -> dict:
         in_graph += int(bool(node))
         if short in ("decode_attn_kernel", "decode_combine_kernel", "decode_delta_kernel", "decode_ab_kernel"):
             label = short
-        elif short in EP_KERNELS + ("warp_norm", "tile_norm", "head_phase", "delta_gates", "rms_grad", "tagged_sum", "parallel_sum"):
+        elif short in EP_KERNELS + ("gemv_mma", "quant_p1", "quant_p2") + ("warp_norm", "tile_norm", "head_phase", "delta_gates", "rms_grad", "tagged_sum", "parallel_sum"):
             label = short
         elif "prepare_grouped_gemm_data" in symbol:
             label = "grouped_setup"
@@ -146,6 +148,41 @@ def check_decode(mesh: dict, sample: dict, train: dict) -> None:
             assert not train.get(symbol), "采样核意外进入训练"
 
 
+def check_experts(meta: dict, info: dict, sample: dict, train: dict) -> None:
+    """背景：单步图31次各有80次路由投影，另有一次预填充的80次投影。
+    前因：采样与训练路径不同，流水复制也由采样拉取变为训练直推。
+    过程：分别核对两卡分组核次数、原始复制长度、量化次数与单次传输总量。
+    后果：仅在模型图真正使用压缩权重且训练保持BF16时通过。
+    """
+    mesh = meta["mesh"]
+    packed = mesh.get("ep_nvfp4", False)
+    for symbol in EP_KERNELS[:6]:
+        count = 0 if packed and symbol == "activate" else 1280
+        assert sample.get(symbol, 0) == count, f"{symbol}发射数量错误"
+    assert sample.get("gemv_mma", 0) == 2560*packed and not train.get("gemv_mma"), "专家核角色或次数错误"
+    for key, n in (("grouped_1sm", 2480), ("grouped_2sm", 80), ("grouped_setup", 2560)):
+        assert sample.get(key, 0) == n*int(not packed), "采样分组乘法未按模式发射"
+    assert train["grouped_2sm"] == 240 and train["grouped_setup"] == 240, "训练乘法或指针准备数错误"
+    mode = mesh.get("compact_ipc", "off")
+    for role in ROLES.values():
+        ipc = info[role]["ipc"]
+        if mode == "off":
+            expected = int(role.startswith("sampler") or not mesh["direct_ipc"])
+            assert sum(n for _, size, n in ipc["copies"] if size == meta["shard_bytes"]) == expected, "IPC整片复制次数不符"
+            continue
+        assert packed and meta["shard_bytes"] == COMPACT_BYTES, "压缩布局或长度不符"
+        for op in ("quant_p1", "quant_p2"):
+            assert ipc["counts"].get(op, 0) == (80 if role == "trainer" else 0), "压缩量化发射次数错误"
+        chunk = mesh["ipc_chunk"]
+        expected = Counter({EXPERT_OFFSET: 1, chunk*LAYER_NVFP4_BYTES: 40//chunk}) if mode == "pipelined" else Counter({COMPACT_BYTES: 1})
+        actual = Counter()
+        for kind, size, count in ipc["copies"]:
+            if size >= LAYER_NVFP4_BYTES:
+                actual[size] += count
+        copier = (role == "trainer") == (mode == "pipelined")
+        assert actual == (expected if copier else Counter()), f"{role}压缩传输记录不符{actual}"
+
+
 def analyze(folder: Path, backend: str) -> dict:
     """背景：第5批采样由一次预填充和31次解码组成，更新批有前向与两路反传。
     前因：同分跳步或漏掉一个投影会使计数失去可比性。
@@ -177,8 +214,7 @@ def analyze(folder: Path, backend: str) -> dict:
     sample = info["sampler"]["rollout"]["counts"]
     if backend == "mesh":
         assert meta["mesh"]["route"] == "warp" and meta["mesh"]["transport"] == "nccl", "时间线需要标准专家采样"
-        for symbol in EP_KERNELS[:6]:
-            assert sample[symbol] == 1280, f"{symbol}应覆盖32个词乘40层"
+        check_experts(meta, info, sample, train)
         peer = meta["mesh"].get("decode_reduce", "nccl") != "nccl"
         for role in ROLES.values():
             if role.startswith("sampler"):
@@ -198,12 +234,6 @@ def analyze(folder: Path, backend: str) -> dict:
             for op in ("select_ep8", "ordered_merge", "combine_bwd", "activate_bwd", "dispatch_bwd"):
                 assert train[op] == 40, "训练路由前反向次数错误"
             assert not train.get("gatherTopK"), "快速路由意外回退"
-        assert sample["grouped_1sm"] == 2480 and sample["grouped_2sm"] == 80, "采样分组乘法未按单步和预填充拆开"
-        assert train["grouped_2sm"] == 240 and train["grouped_setup"] == 240, "训练乘法或指针准备数错误"
-        for role in ROLES.values():
-            copies = info[role]["ipc"]["copies"]
-            expected = int(role.startswith("sampler") or not meta["mesh"]["direct_ipc"])
-            assert sum(n for _, size, n in copies if size == meta["shard_bytes"]) == expected, "IPC整片复制次数不符"
         return info
     expected = 200 if meta["projections"] == "rht" else 0
     rotated = {k: n for k, n in train.items() if k.startswith("train_pair<") and k.endswith("(int)2>")}
@@ -235,12 +265,13 @@ if __name__ == "__main__":
     cli.add_argument("--train-norm", action="store_true")
     cli.add_argument("--fusion", choices=("off", "all"), default="off")
     b300_decode.arguments(cli)
+    nvfp4.arguments(cli)
     cli.add_argument("--decode-reduce", choices=("nccl", "unicast", "multicast"), default="nccl")
     cli.add_argument("--parallel-shared", action="store_true")
     cli.add_argument("--trace-group", action="store_true", help="同时记录四卡采样的到达时间")
     cli.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     args = cli.parse_args()
-    decode = b300_decode.flags(args)
+    decode = b300_decode.flags(args) + nvfp4.flags(args)
     assert args.backend == "mesh" or not decode, "融合解码只用于35B"
     if not __debug__ or os.environ.get("TMPDIR") != str(LAB / "tmp"):
         raise RuntimeError("需从run_local.sh启动且保留断言")
