@@ -17,7 +17,7 @@ from prepare_assets import LAB
 
 LIB = Path(os.environ.get("B300_KERNEL_DIR", LAB / "cache")) / "attention.so"
 CASES = {"shared": v9, "tmem": v10, "ex2": v11}
-MODES = ("sdpa", *CASES)
+MODES = ("sdpa", *CASES, "ex2_bf16x2")
 
 
 @dataclass
@@ -36,11 +36,14 @@ def create(name: str) -> Attention | None:
     """
     if name == "sdpa":
         return None
-    cfg: AblationConfig = CASES[name]
-    mode = int(cfg.use_attn_tmem_resident_p)
-    if cfg.use_attn_b300_double_ex2:
-        assert mode == 1, "该消融需要先启用TMEM概率"
-        mode = 2
+    if name == "ex2_bf16x2":
+        mode = 3
+    else:
+        cfg: AblationConfig = CASES[name]
+        mode = int(cfg.use_attn_tmem_resident_p)
+        if cfg.use_attn_b300_double_ex2:
+            assert mode == 1, "该消融需要先启用TMEM概率"
+            mode = 2
     lib = ct.CDLL(str(LIB))
     ptr, num = ct.c_void_p, ct.c_int
     lib.launch.argtypes = [ptr, num, num, num] * 3 + [ptr] + [num] * 6 + [ptr, ptr]
@@ -77,7 +80,7 @@ def attend(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, plan: Attention,
     assert b * h * ((t + 127) // 128 * 128) * 257 < 2**31, "输出索引溢出"
     inputs = [operand(x) for x in (q, k, v)]
     if probe is not None:
-        assert plan.mode in (1, 2) and probe.shape == (b, h, (t + 127) // 128 * 128, 257), "诊断区形状错误"
+        assert plan.mode in (1, 2, 3) and probe.shape == (b, h, (t + 127) // 128 * 128, 257), "诊断区形状错误"
         assert probe.is_contiguous() and probe.device == q.device and probe.dtype == torch.float32, "诊断区需连续FP32"
         assert not probe.is_neg() and not probe.requires_grad, "诊断区必须是可直接写入的缓冲"
         assert all(probe.untyped_storage().data_ptr() != x.untyped_storage().data_ptr() for x in (q, k, v)), "诊断区重叠"

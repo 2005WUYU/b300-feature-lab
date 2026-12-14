@@ -305,3 +305,9 @@ Qwen3.5-35B-A3B-Base 的 40 层在八张 B300 上按 4+4 运行，使用 BF16、
 [8卡闭环、NCU计数器、反例与复现](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/V3_NVFP4_IPC.md)　·　[离线核验](03_countdown_ablation/audit_nvfp4_opt.py)　·　[长程优化记录](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/OPTIMIZATION_LOG.md)
 
 保留BF16训练，采样端对40层路由专家启用`--ep-nvfp4 --compact-ipc pipelined --ipc-chunk 8`。利用`sm_103a`原生`F2FP.F16.E2M1.UNPACK_B`与`HMMA.16816`融合分组乘及二分多CTA热门专家行片并行，每层单卡权重从384MiB压至108.00MiB，单卡IPC传输从17.37GB压缩2.997倍至5.80GB，8层分块反向直推实现99.82%的量化与DMA硬件重叠。八卡稳态整步从538.07ms降至454.53ms（独立复跑451.17ms，较V2缩短15.53%，较`d755a9b`累计缩短36.83%至37.29%），八卡能耗1521.43J/步，采样卡NVML峰值从69.56GiB降至26.32GiB。固定前缀Top1一致率98.34%，默认保持关闭。
+
+## 二十四、B300独占`MUFU.EX2.BF16x2`打包指数指令与十大特性闭环
+
+[SASS与ABBA实证](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/V4_EX2_BF16X2.md)　·　[全边界验证](03_countdown_ablation/verify_attention.py)　·　[十大特性总账与完整长程记录](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/OPTIMIZATION_LOG.md)
+
+在512列TMEM短因果注意力中新增`--prefill-attention ex2_bf16x2`（`mode=3`），通过`ex2.approx.ftz.bf16x2`将每行循环的64条标量`MUFU.EX2`压半为32条打包`MUFU.EX2.BF16x2`（0条标量`MUFU.EX2`、45寄存器、42模板全0溢出）。通过40组FP64边界与因果零泄漏测试，35B短预填充较SDPA快1.57×至1.81×（10.70µs），并客观揭示FP32行和解包使高波次收益受限的微架构边界。至此Blackwell与B300（`sm_103a`）全部10项硬件特性均已实现白盒源码与实机铁证闭环，默认保持SDPA不变。

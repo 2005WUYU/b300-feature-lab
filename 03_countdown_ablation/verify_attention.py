@@ -29,24 +29,25 @@ def instructions() -> list:
     """
     output = subprocess.check_output(["cuobjdump", "--dump-sass", str(LIB)], text=True)
     data, seen = [], set()
-    pattern = r"_Z9attentionILi(\d+)ELi(\d+)ELb(\d)ELb(\d)ELb(\d)EE"
+    pattern = r"_Z9attentionILi(\d+)ELi(\d+)ELb(\d)ELi(\d)ELb(\d)EE"
     for block in output.split("Function : ")[1:]:
         entry = re.match(pattern, block)
         if not entry:
             continue
-        d, n, resident, native, probe = map(int, entry.groups())
-        name = "ex2" if native else "tmem" if resident else "shared"
-        assert d in (128, 256) and n in (128, 192, 256) and (resident or not (native or probe)), "实例错误"
+        d, n, resident, exp_mode, probe = map(int, entry.groups())
+        name = "ex2_bf16x2" if exp_mode == 2 else "ex2" if exp_mode == 1 else "tmem" if resident else "shared"
+        assert d in (128, 256) and n in (128, 192, 256) and (resident or not (exp_mode or probe)), "实例错误"
         seen.add((d, n, name, probe))
         ops = {x: block.count(x) for x in ("UTCHMMA ", "UTCHMMA tmem[", "UTMALDG.4D", "LDTM.x16",
-                                           "STTM.x8", "MUFU.EX2", "FFMA", "STG.E.ENL2.256", "STG.")}
+                                           "STTM.x8", "MUFU.EX2 ", "MUFU.EX2.BF16x2", "FFMA", "STG.E.ENL2.256", "STG.")}
         assert ops["UTCHMMA "] == (d + n) // 16 and ops["UTCHMMA tmem["] == resident * n // 16, "矩阵乘来源或次数错误"
         assert ops["UTMALDG.4D"] == 3 * d // 64 and ops["LDTM.x16"], "TMA或TMEM读取缺失"
-        assert bool(ops["STTM.x8"]) == resident and bool(ops["MUFU.EX2"]) == native, "驻留或指数实现错误"
-        assert native or ops["FFMA"] > 0, "缺少指数多项式"
+        assert bool(ops["STTM.x8"]) == resident, "驻留实现错误"
+        assert bool(ops["MUFU.EX2 "]) == (exp_mode == 1) and bool(ops["MUFU.EX2.BF16x2"]) == (exp_mode == 2), "指数指令错误"
+        assert exp_mode > 0 or ops["FFMA"] > 0, "缺少指数多项式"
         assert probe or ops["STG."] == ops["STG.E.ENL2.256"] > 0, "计时路径有额外全局写"
         data.append(dict(dim=d, cols=n, mode=name, probe=probe, ops=ops))
-    assert len(data) == len(seen) == 30, "注意力模板不完整"
+    assert len(data) == len(seen) == 42, "注意力模板不完整"
     return data
 
 
@@ -75,7 +76,7 @@ def precision(items: tuple, name: str, out: torch.Tensor, ref: tuple) -> dict:
     diff = out.double() - y
     assert torch.isfinite(diff).all(), "注意力输出非有限"
     result = dict(max_abs=diff.abs().max().item(), rel_l2=(diff.norm() / y.norm()).item())
-    if name in ("tmem", "ex2"):
+    if name in ("tmem", "ex2", "ex2_bf16x2"):
         b, h, t, _ = out.shape
         raw = torch.full((b, h, (t + 127) // 128 * 128, 257), torch.nan, device=out.device, dtype=torch.float32)
         checked = attend(*items, create(name), raw)
@@ -112,7 +113,7 @@ def boundary(dim: int, length: int, compact: bool) -> dict:
     alt_k, alt_v = k.clone(), v.clone()
     alt_k[:, :, mid:] += 32
     alt_v[:, :, mid:] -= 16
-    for name in CASES:
+    for name in (*CASES, "ex2_bf16x2"):
         plan = create(name)
         out = attend(q, k, v, plan)
         changed = attend(q, alt_k, alt_v, plan)
@@ -125,7 +126,8 @@ def boundary(dim: int, length: int, compact: bool) -> dict:
         stats = precision(tuple(batch), name, out, gold)
         assert stats["rel_l2"] < 0.005, "输出误差过大"
         if "p_max" in stats:
-            assert stats["p_max"] < (1e-5 if name == "ex2" else 0.0003), "概率误差过大"
+            limit = 1e-5 if name == "ex2" else 0.004 if name == "ex2_bf16x2" else 0.0003
+            assert stats["p_max"] < limit, "概率误差过大"
         results[name] = stats
     return dict(dim=dim, length=length, compact=compact, stats=results)
 

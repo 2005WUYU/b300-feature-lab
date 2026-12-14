@@ -1,7 +1,7 @@
 // 【本文件在全系统中的位置与建议Review阅读顺序】【建议Review阅读顺序第1/3步】
 // 背景：4B和35B的完整注意力均使用256维头，当前强化学习每段不超过256词。
 // 前因：将分数与概率依次写到显存会重复传输中间矩阵，短序列能在一个CTA内完成整行。
-// 过程：CuTe发射两级BF16矩阵乘，逐行计算因果Softmax，比较共享内存与TMEM提供左操作数。
+// 过程：CuTe发射两级BF16矩阵乘，逐行计算因果Softmax，比较共享内存与TMEM及打包BF16x2指数。
 // 后果：计时只写最终BF16输出，独立诊断实例可取回舍入前的概率。仅处理多词因果前向，单步缓存与训练反向独立处理。
 #include <cuda_runtime.h>
 #include <cuda_bf16.h>
@@ -19,13 +19,8 @@ using BF = cutlass::bfloat16_t;
 using Word = uint32_t;
 using Wide = uint64_t;
 constexpr int Rows = 128;
-constexpr auto K = U::Major::K;
-constexpr auto MN = U::Major::MN;
-
-struct Input {
-    const BF* ptr;
-    int batch, head, token;
-};
+constexpr auto K = U::Major::K, MN = U::Major::MN;
+struct Input { const BF* ptr; int batch, head, token; };
 
 // 【执行线程范围】首个Warp的选举线程负责发射一次128行的矩阵乘。
 // 【片上物理坐标】按16字节编址。每行的64个BF16占128字节，8行占64个地址单位。
@@ -46,9 +41,7 @@ __device__ __forceinline__ Wide descriptor(const BF* p, int lead = 1) {
 template<int D, int R>
 __device__ __forceinline__ void stage(const CUtensorMap* map, Wide* bar, BF* dst, int start, int head) {
     #pragma unroll
-    for (int j = 0; j < D; j += 64) {
-        cute::SM90_TMA_LOAD_4D::copy(map, bar, 0, dst + R * j, j, start, head, blockIdx.z);
-    }
+    for (int j = 0; j < D; j += 64) cute::SM90_TMA_LOAD_4D::copy(map, bar, 0, dst + R * j, j, start, head, blockIdx.z);
 }
 
 // 【执行线程范围】4个Warp各取32行的同一段16列，每线程持有一行。
@@ -82,6 +75,20 @@ __device__ __forceinline__ float exponent(float x) {
     return x < -126.0f ? 0.0f : fmaf(dx, r, 1.0f) * __uint_as_float(scale);
 }
 
+// 【执行线程范围】各线程将两路非正行内差值打包为BF16x2并执行单条打包指数指令。
+// 【片上物理坐标】输入输出各占单个32位寄存器，低高16位分别对应偶奇两列概率。
+// 【硬件同步不变量】在STTM写入TMEM第256列前完成，屏蔽列以负128经ftz刷零。
+__device__ __forceinline__ Word exponent2(float a, float b) {
+    __nv_bfloat162 packed = __floats2bfloat162_rn(a, b);
+    Word src, dst;
+    __builtin_memcpy(&src, &packed, sizeof(Word));
+    asm volatile("ex2.approx.ftz.bf16x2 %0, %1;"
+                 : "=r"(dst) // %0为打包BF16x2概率分子
+                 : "r"(src)  // %1为打包BF16x2行内差值
+    );
+    return dst;
+}
+
 // 【执行线程范围】Warp内32个线程各写16个BF16概率分子。
 // 【片上物理坐标】每线程打包成8个32位字，TMEM从第256列开始，共享版复用已消费的Q区。
 // 【硬件同步不变量】两种位置仅在第二次矩阵乘前统一发布，不允许提前覆盖分数。
@@ -101,9 +108,9 @@ __device__ __forceinline__ void put(Word* x, Word addr, BF* shared, int col) {
 }
 
 // 【执行线程范围】每线程处理完整的一行，按16列读取两遍，第一遍求行最大值，第二遍生成概率。
-// 【片上物理坐标】分数与输出复用TMEM低256列。每列FP32分数在转为BF16之前参与FP32求和。
+// 【片上物理坐标】分数与输出复用TMEM低256列。打包指数直接产出BF16x2并解包为FP32求和。
 // 【硬件同步不变量】因果边界包含当前词。先计算概率分子，第二级乘法后统一除以行和。
-template<int D, int N, bool resident, bool native, bool inspect>
+template<int D, int N, bool resident, int exp_mode, bool inspect>
 __device__ __forceinline__ float softmax(Word addr, BF* shared, int last, float* sample) {
     Word s[16];
     float high[8], total[8] = {};
@@ -124,22 +131,34 @@ __device__ __forceinline__ float softmax(Word addr, BF* shared, int last, float*
         #pragma unroll
         for (int i = 0; i < step; ++i) high[i] = fmaxf(high[i], high[i+step]);
     }
-    float peak = high[0];
+    float peak = high[0], neg = -peak * scale;
     #pragma unroll 4
     for (int j = 0; j < N; j += 16) {
         load16(addr + j, s);
         float p[16];
         Word pair[8];
-        #pragma unroll
-        for (int i = 0; i < 16; ++i) {
-            float x = (__uint_as_float(s[i]) - peak) * scale;
-            p[i] = exponent<native>(j + i <= last ? x : -128.0f);
-        }
-        #pragma unroll
-        for (int i = 0; i < 8; ++i) {
-            total[i] += p[2*i] + p[2*i+1];
-            __nv_bfloat162_raw v = __floats2bfloat162_rn(p[2*i], p[2*i+1]);
-            pair[i] = Word(v.x) | (Word(v.y) << 16);
+        if constexpr (exp_mode == 2) {
+            #pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                float a = j + 2*i <= last ? fmaxf(fmaf(__uint_as_float(s[2*i]), scale, neg), -128.0f) : -128.0f;
+                float b = j + 2*i+1 <= last ? fmaxf(fmaf(__uint_as_float(s[2*i+1]), scale, neg), -128.0f) : -128.0f;
+                pair[i] = exponent2(a, b);
+                p[2*i] = __uint_as_float(pair[i] << 16);
+                p[2*i+1] = __uint_as_float(pair[i] & 0xffff0000u);
+                total[i] += p[2*i] + p[2*i+1];
+            }
+        } else {
+            #pragma unroll
+            for (int i = 0; i < 16; ++i) {
+                float x = (__uint_as_float(s[i]) - peak) * scale;
+                p[i] = exponent<exp_mode == 1>(j + i <= last ? x : -128.0f);
+            }
+            #pragma unroll
+            for (int i = 0; i < 8; ++i) {
+                total[i] += p[2*i] + p[2*i+1];
+                __nv_bfloat162_raw v = __floats2bfloat162_rn(p[2*i], p[2*i+1]);
+                pair[i] = Word(v.x) | (Word(v.y) << 16);
+            }
         }
         if constexpr (inspect) {
             #pragma unroll
@@ -162,26 +181,20 @@ __device__ __forceinline__ float softmax(Word addr, BF* shared, int last, float*
 // 【执行线程范围】4个Warp各自等待两批矩阵乘，发布概率后全CTA同步。
 // 【片上物理坐标】TMEM低256列从分数切换到输出，概率区始终独立。
 // 【硬件同步不变量】概率写入必须在跨线程同步前完成，读分数或结果必须在对应屏障后。
-__device__ __forceinline__ void before_sync() {
-    asm volatile("tcgen05.fence::before_thread_sync;" ::: "memory");
-}
-
-__device__ __forceinline__ void after_sync() {
-    asm volatile("tcgen05.fence::after_thread_sync;" ::: "memory");
-}
+__device__ __forceinline__ void before_sync() { asm volatile("tcgen05.fence::before_thread_sync;" ::: "memory"); }
+__device__ __forceinline__ void after_sync() { asm volatile("tcgen05.fence::after_thread_sync;" ::: "memory"); }
 
 // 【执行线程范围】首个Warp的32个线程共同申请和释放分配锁。
 // 【片上物理坐标】基址写入CTA共享区，在第一次同步后对全部Warp可见。
 // 【硬件同步不变量】512列的所有权持续到最后一次读完成，释放分配锁不会提前归还列。
 __device__ __forceinline__ void reserve(cute::TMEM::Allocator1Sm& allocator, Word* base) {
-    allocator.allocate(512, base);
-    allocator.release_allocation_lock();
+    allocator.allocate(512, base); allocator.release_allocation_lock();
 }
 
 // 【执行线程范围】仅Warp0调用CuTe矩阵乘与提交，四个Warp共同等待两次相位变化。
 // 【片上物理坐标】两次矩阵乘都以128行为单位，Q和K按64列分区，V按16行递增。
 // 【硬件同步不变量】第一阶段完成后才能覆盖Q与K。第二次提交前必须发布概率和V。
-template<int D, int N, bool resident, bool native, bool inspect>
+template<int D, int N, bool resident, int exp_mode, bool inspect>
 __global__ void attention(const __grid_constant__ CUtensorMap q, const __grid_constant__ CUtensorMap k,
                           const __grid_constant__ CUtensorMap v, BF* out, int length, int groups, float* probe) {
     extern __shared__ __align__(1024) BF tile[];
@@ -220,7 +233,7 @@ __global__ void attention(const __grid_constant__ CUtensorMap q, const __grid_co
     }
     // 诊断缓冲按查询块补齐到128行，不影响正式实例的指令。
     if constexpr (inspect) probe += (((blockIdx.z * gridDim.y + h) * gridDim.x + blockIdx.x) * Rows + t) * 257;
-    float inv = softmax<D, N, resident, native, inspect>(addr, tile, min(start + t, length - 1), probe);
+    float inv = softmax<D, N, resident, exp_mode, inspect>(addr, tile, min(start + t, length - 1), probe);
     A::ClusterBarrier::wait(&copies, 1);
     A::fence_view_async_shared();
     before_sync();
@@ -280,10 +293,10 @@ int encode(CUtensorMap* map, Input input, int d, int t, int h, int b, int rows) 
 // 前因：动态共享区上限取决于编译实例。
 // 过程：按头维与序列上界设置属性，使用同一流发射128线程的CTA。
 // 后果：不同实现保持相同网格且没有中间全局矩阵。
-template<int D, int N, bool resident, bool native, bool inspect>
+template<int D, int N, bool resident, int exp_mode, bool inspect>
 int run(Input q, Input k, Input v, BF* out, int length, int groups, dim3 grid, cudaStream_t stream, float* probe) {
     constexpr int bytes = 2 * (Rows * (D > N ? D : N) + N * D);
-    auto kernel = attention<D, N, resident, native, inspect>;
+    auto kernel = attention<D, N, resident, exp_mode, inspect>;
     static thread_local int configured = -1;
     int device;
     if (auto err = cudaGetDevice(&device)) return err;
@@ -301,24 +314,26 @@ int run(Input q, Input k, Input v, BF* out, int length, int groups, dim3 grid, c
 
 // 背景：所有变体均使用相同的输入与输出步长。
 // 前因：非法头数可能静默读取错误的KV组。
-// 过程：检查尺寸与对齐，按头维和长度选择分块。
+// 过程：检查尺寸与对齐，按头维、长度与指数模式选择分块。
 // 后果：不支持的调用直接返回错误。
 extern "C" int launch(const BF* a, int ab, int ah, int at, const BF* b, int bb, int bh, int bt,
                       const BF* c, int cb, int ch, int ct, BF* out, int batch, int heads, int kv_heads,
                       int length, int dim, int mode, cudaStream_t stream, float* probe) {
     Input q{a,ab,ah,at}, k{b,bb,bh,bt}, v{c,cb,ch,ct};
     if (!q.ptr || !k.ptr || !v.ptr || !out || batch < 1 || heads < 1 || kv_heads < 1 || heads % kv_heads ||
-        batch > 65535 || heads > 65535 || uintptr_t(out) % 32 || length < 2 || length > 256 || mode < 0 || mode > 2 ||
+        batch > 65535 || heads > 65535 || uintptr_t(out) % 32 || length < 2 || length > 256 || mode < 0 || mode > 3 ||
         ((uintptr_t(q.ptr) | uintptr_t(k.ptr) | uintptr_t(v.ptr) | uintptr_t(out)) & 15)) return cudaErrorInvalidValue;
     dim3 grid((length + Rows - 1) / Rows, heads, batch);
     int groups = heads / kv_heads;
     #define RUN(D,N) do { \
-        if (probe && mode == 1) return run<D,N,true,false,true>(q,k,v,out,length,groups,grid,stream,probe); \
-        if (probe && mode == 2) return run<D,N,true,true,true>(q,k,v,out,length,groups,grid,stream,probe); \
+        if (probe && mode == 1) return run<D,N,true,0,true>(q,k,v,out,length,groups,grid,stream,probe); \
+        if (probe && mode == 2) return run<D,N,true,1,true>(q,k,v,out,length,groups,grid,stream,probe); \
+        if (probe && mode == 3) return run<D,N,true,2,true>(q,k,v,out,length,groups,grid,stream,probe); \
         if (probe) return cudaErrorInvalidValue; \
-        if (mode == 0) return run<D,N,false,false,false>(q,k,v,out,length,groups,grid,stream,nullptr); \
-        if (mode == 1) return run<D,N,true,false,false>(q,k,v,out,length,groups,grid,stream,nullptr); \
-        return run<D,N,true,true,false>(q,k,v,out,length,groups,grid,stream,nullptr); \
+        if (mode == 0) return run<D,N,false,0,false>(q,k,v,out,length,groups,grid,stream,nullptr); \
+        if (mode == 1) return run<D,N,true,0,false>(q,k,v,out,length,groups,grid,stream,nullptr); \
+        if (mode == 2) return run<D,N,true,1,false>(q,k,v,out,length,groups,grid,stream,nullptr); \
+        return run<D,N,true,2,false>(q,k,v,out,length,groups,grid,stream,nullptr); \
     } while (0)
     if (dim == 128 && length <= 128) RUN(128,128);
     if (dim == 128 && length <= 192) RUN(128,192);

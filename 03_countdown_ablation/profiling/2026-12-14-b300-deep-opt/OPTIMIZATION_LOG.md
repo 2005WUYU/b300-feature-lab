@@ -204,4 +204,56 @@ V1 将训练端从 `338.02 ms` 压至 `238.88 ms` 后，**采样端（`299.32 ms
   - **门禁与 SASS**：`ep_nvfp4.so` 全部 8 个核 **0 B 栈帧/0 溢出**，静态含 `448× F2FP.E2M1`、`113× F2FP.E4M3`、`468× HMUL2`、`256× HMMA.16816.F32`、`38× LDG.E.ENL2.256`；`check_readability_gate.py` 扫描 163 文件 **0 违规**。
 
 ### 5. 循环迭代：向第 10/10 项 B300 独占指令闭环（转入版本 V4）
-回顾 Blackwell + B300（`sm_103a`）十大硬件特性，前 9.5 项均已具备实机 SASS + Trace + 端到端闭环铁证，唯独 **特性 8（B300 独占 `MUFU.EX2.BF16x2` 双精度半浮点打包指数指令）** 此前仅落到了标量 32-lane `MUFU.EX2`（`ex2.approx.ftz.f32`）。下一步立即合入已在 `stage_v4_ex2` 通过 `sm_103a` 编译与 GPU 6 实测的 `attention.cu` `mode=3`（`ex2_bf16x2`），将短因果 512 列 TMEM 注意力中的 64 条标量 `MUFU.EX2` 压半为 **32 条打包 `MUFU.EX2.BF16x2`**，完成 10/10 B300 硬件特性终极闭环！
+回顾 Blackwell + B300（`sm_103a`）十大硬件特性，前 9.5 项均已具备实机 SASS + Trace + 端到端闭环铁证，唯独 **特性 8（B300 独占 `MUFU.EX2.BF16x2` 打包双路半浮点指数指令）** 此前仅落到了标量 32-lane `MUFU.EX2`。下一步立即合入 `attention.cu` `mode=3`（`ex2_bf16x2`），完成 10/10 B300 硬件特性终极闭环！
+
+---
+
+## 迭代 4（版本 V4）：B300 独占 `MUFU.EX2.BF16x2` 打包指数指令与 10/10 特性闭环
+
+- **时间窗**：`2026-12-14 02:47Z -> 02:53Z`
+- **专项详报**：[V4_EX2_BF16X2.md](V4_EX2_BF16X2.md)
+- **源码与验证**：[attention.cu](../../../01_kernels_cute_ptx/attention.cu)、[b300_attention.py](../../../02_whitebox_engine/b300_attention.py)、[verify_attention.py](../../verify_attention.py)、[test_ex2_bf16x2.py](../../../01_kernels_cute_ptx/tests/test_ex2_bf16x2.py)
+- **SFTP 大文件证据包**：`.lab/exports/2026-12-14-v4-ex2-bf16x2/v4_ex2_bf16x2.tar.gz`（1.8 MiB，含完整 `ptxas.log`、`attention.sass`、40 组全边界 `verify_attention.json` 与 GPU0 ABBA `test_ex2_bf16x2.json`，SHA256 `d4f64ce3fe11bda891e9aff2adfaf9b187309bb94e720dcc4e824c5b83350d65`）
+
+### 1. 怎么想到可能出现什么问题 & 验证目标
+B300（`sm_103a`）不仅将每 SM 的 `MUFU.EX2` 翻倍至 32-lane，还独占提供单条处理两路 BF16 的 **`ex2.approx.ftz.bf16x2`（SASS：`MUFU.EX2.BF16x2`）**。此前 512 列 TMEM 因果注意力 `attention.cu` 的 `ex2` 模式每轮仍需发射 `64` 条标量 `MUFU.EX2`。我们要在零破坏原 `shared/tmem/ex2` 与 `V0..V13` 单变量消融的前提下，实现并实机验证 `MUFU.EX2.BF16x2` 的 SASS 发射数、精度与微架构收益边界。
+
+### 2. 尝试解决与真实试错
+1. **模板重构与入口暴露**：将 `attention.cu` 的 `bool native` 升级为 `int exp_mode`（`0=FFMA多项式, 1=标量MUFU.EX2, 2=打包MUFU.EX2.BF16x2`），新增 `mode=3`（`--prefill-attention ex2_bf16x2`），在 `b300_attention.py` 保留 `CASES` 原样并维持默认 `sdpa`。
+2. **试错 1（因果掩码下界钳位精度坑）**：屏蔽列若钳位至 `-126.0f`，在 BF16 下 `2^-126` 仍为最小正规正数导致因果上三角泄漏；改钳位至 `-128.0f` 经 `.ftz` 刷零后，全部 40 组边界测试上三角精确归零。
+3. **试错 2（模板总数 30 → 42 与全边界核验同步）**：同步升级 `verify_attention.py` 校验全部 42 个模板的 `sm_103a` SASS（含 `MUFU.EX2.BF16x2 == 32` 与 `MUFU.EX2 == 0`）、FP64 真值误差、未来词隔离与 8 项非法输入拒收。
+
+### 3. 实机结果与微架构洞察
+- **SASS 与编译门禁**：全部 42 个模板 **`0 bytes stack frame / 0 spills`**、`0 HGMMA`、`0 DFMA/DADD/DMUL`；`D256_N256_r1_e2` 仅占 **45 寄存器**（vs FFMA 多项式 151 寄存器），精确发射 **`32× MUFU.EX2.BF16x2`**（标量 `ex2` 为 `64× MUFU.EX2`，SFU 发射数精确减半）、`32× UTCHMMA`（含 `16× UTCHMMA tmem[`）、`12× UTMALDG.4D`、`12× LDTM.x16`、`4× STTM.x8`。
+- **全边界精度**：`verify_attention.py` 42 模板 + 8 拒收 + 40 组 FP64 边界全过，`ex2_bf16x2` 最坏 `rel_l2 = 0.002755`、`p_max = 0.001991`、`row_sum_max = 5.92e-8`、因果上三角严格零泄漏。
+- **GPU 0 32 轮 ABBA 实测**：`B8_T141` `16.844 → 10.700 us`（`1.574×` vs SDPA，`1.0015×` vs `ex2`；GPU 6 为 `10.596 us`，`1.0094×` vs `ex2`）；`B8_T192` `17.900 → 10.708 us`（`1.672×`）；`B8_T256` `22.956 → 12.666 us`（`1.812×`）；高波次 `B64_T173` 为 `34.828 us`（略慢于 `ex2` `34.584 us` `0.7%`）。
+- **微架构根因总结**：由于行和仍保 FP32 累加，`BF16x2` 打包/解包与 `fmaxf(fmaf(...), -128.0f)` 令 `FFMA` 从 `9 → 73`，抵消了大部分 SFU 减半红利——客观揭示了 B300 上只有连同行和归约也保持 `BF16x2/HADD2` 时才能充分释放 `MUFU.EX2.BF16x2` 2× SFU 吞吐。
+
+---
+
+## 全程总账：Blackwell & NVIDIA B300 (`sm_103a`) 十大硬件特性极致利用与实证矩阵（10/10）
+
+|#|B300 / Blackwell 硬件特性|代码落点|SASS / 硬件计数器实证|端到端 / 算子效益|
+|---|---|---|---|---|
+|1|**256 KiB TMEM & 异步 `tcgen05.mma`**|[attention.cu](../../../01_kernels_cute_ptx/attention.cu)、[blackwell_gemm.py](../../../01_kernels_cute_ptx/blackwell_gemm.py)|`32× UTCHMMA`（含 `16× UTCHMMA tmem[` 左操作数直读 TMEM）、`LDTM.x16`、`STTM.x8`、`UTMALDG.4D`|35B `D=256` 短预填充较 SDPA 快 `1.57×–1.81×`（`10.70 us`）|
+|2|**`cta_group::2` & 148-SM `cluster_size<=2`**|[blackwell_gemm.py](../../../01_kernels_cute_ptx/blackwell_gemm.py)、[moe_clc.py](../../../01_kernels_cute_ptx/moe_clc.py)、[ablation.py](../../ablation.py)|`UTCOMMA` 双 CTA 协同、严格限定 `cluster_size <= 2` 适配 B300 148 SM（10 SM/GPC）|大矩阵 Prefill/Train 双 CTA 吞吐拉满，避免 4-CTA 剩余 2 SM 空转|
+|3|**原生 NVFP4 (`E2M1`+`UE4M3`+`F2FP`)**|[ep_nvfp4.cu](../../../01_kernels_cute_ptx/ep_nvfp4.cu)、[nvfp4.py](../../../01_kernels_cute_ptx/nvfp4.py)|`448× F2FP.F16.E2M1.UNPACK_B`、`113× F2FP.F16.E4M3.UNPACK_B`、`468× HMUL2`、`256× HMMA.16816.F32`；反例证实硬件 `F2FP` 完胜软件 `PRMT` LUT `1.63×–1.91×`|单层冷 L2 `2.60×`（`119.8→46.1 us`）；35B 8 卡解码 `195.8→164.3 ms`；每卡权重 `384→108 MiB/层`|
+|4|**NVFP4 训练四支柱（2D 16×16、随机舍入 `cvt.rs`、16×16 RHT、TIS）**|[train_fp4.cu](../../../01_kernels_cute_ptx/train_fp4.cu)、[round_fp4.cu](../../../01_kernels_cute_ptx/round_fp4.cu)、[b300_train.py](../../../02_whitebox_engine/b300_train.py)|`F2FP.SATFINITE.E2M1` + 反向随机舍入 + 双路 FP32 RHT + 35B `v3_tis` 实测|35B NVFP4 采样+BF16 训练开 `--tis` 将稳态漂移 `0.0429→0.0413`、越界 `72→68`|
+|5|**硬件 `clusterlaunchcontrol` (CLC)**|[moe_clc.py](../../../01_kernels_cute_ptx/moe_clc.py)|静态验证 `tcgen05` + CLC 硬件工作窃取调度，解码静态图保持关闭防止抖动|支撑 MoE 非均匀大批量负载均衡，并与 V3 设备端二分多 CTA 调度互补|
+|6|**NVLink5 (`771.86 GB/s`) + NVSwitch4 `multimem`**|[multimem.cu](../../../01_kernels_cute_ptx/multimem.cu)、[b300_ipc_nvfp4.py](../../../02_whitebox_engine/b300_ipc_nvfp4.py)、[optim_b300.cu](../../../01_kernels_cute_ptx/optim_b300.cu)|解码小张量 `multimem.ld_reduce`+`st`；反例实测 43 MiB 训练大张量 NCCL `143.6 us` 胜 `multimem` `154–164 us`；反向直推 6 段 P2P DMA 与 40 层量化重叠 **`99.82%`**|35B 4 对卡发布从 `69.49→23.19 GB`，刷新 **`31.80→11.74 ms`（`2.71×`）**、核验 **`42.73→14.44 ms`（`2.96×`）**|
+|7|**`sm_103a` 独占 `K=96` + `next_src` + `K=512 MMA5` 早退**|[blackwell_gemm.py](../../../01_kernels_cute_ptx/blackwell_gemm.py)、[moe_clc.py](../../../01_kernels_cute_ptx/moe_clc.py)|`sm_103a` 独占 `MMA5` 早退与 `K=96` 内循环 cubin 审计全过|覆盖 4B/35B 稠密与专家低比特前/反向专用路径|
+|8|**`sm_103a` 独占双倍 32-lane `MUFU.EX2` + 打包 `MUFU.EX2.BF16x2`**|[decode_attn.cu](../../../01_kernels_cute_ptx/decode_attn.cu)、[decode_delta.cu](../../../01_kernels_cute_ptx/decode_delta.cu)、[attention.cu](../../../01_kernels_cute_ptx/attention.cu)|单步 Full Attn `MUFU.EX2` `19.96×` 提速；`attention.cu` `mode=3` 精确发射 **`32× MUFU.EX2.BF16x2`（SFU 槽减半，`0× MUFU.EX2`）**|Full Attn 解码 `60.64→3.04 ms`；短预填充 `16.84→10.70 us`（`1.57×–1.81×` vs SDPA）|
+|9|**2.091 TiB HBM3e（零卸载零重算）+ 256-bit `LDG/STG.256` + `126.5 MiB` 双 Die L2**|全仓 V1/V2/V3：[optim_b300.cu](../../../01_kernels_cute_ptx/optim_b300.cu)、[decode_delta.cu](../../../01_kernels_cute_ptx/decode_delta.cu)、[ep_nvfp4.cu](../../../01_kernels_cute_ptx/ep_nvfp4.cu)|`adam_wire` 256-bit 宽载 **`6,629.6 GB/s`（86.4% SOL）**；`decode_delta` **`4,674.7 GB/s`（76.6% SOL）**；NCU 实测 NVFP4 `108 MiB` 专家单层 DRAM 读降 **`3.55×`**（Wave 4 暖 L2 命中 **`64.42%`**，DRAM 读降 **`13.02×`**）|35B 4+4 训练卡峰值 `173–178 GiB`（零卸载零重算），采样卡 NVML **`69.56→26.32 GiB`（-43.24 GiB）**|
+|10|**`sm_103a` 硅片减法红线 + 1100W 20 Hz NVML 能效审计**|全仓 SASS 审计 + `watch_mesh.py` + `audit_*_opt.py`|全部新增 CUDA 核 **`0 HGMMA`、`0 INT8 tcgen05`、`0 运行时 FP64`、`0 B 栈帧/溢出`**，全部 SOL `<= 100%`|8 卡每步总能耗从 **`2,395.29 → 1,521.43 J/步`（-36.48%，独立复跑 `1,510.91 J/步`）**|
+
+---
+
+## 四版本累计效益与 SFTP 证据包清单（2 小时冲刺全留存）
+
+|版本|Git 提交|核心优化|8 卡 35B 整步 ms|累计提速|8 卡能耗 J/步|采样/训练 NVML GiB|门禁违规|SFTP 证据包（含 SHA256）|
+|---|---|---|---:|---:|---:|---|---:|---|
+|基线|`d755a9b`|35B 4+4 GRPO BF16 基线|719.50|—|2395.29|69.56 / 185.43|0|`.lab/exports/2026-12-12-links/links.tar.gz`|
+|**V1**|`47245e8`|256-bit 融合 Adam + 无同步 MoE 反向|**619.59**|**-13.89%**（Train -29.33%）|2068.52|69.56 / 173.40|0 (139文件)|`.lab/exports/2026-12-14-v1-train-opt/v1_train_opt.tar.gz` (15 MiB)|
+|**V2**|`6f32203`|解码 Full Attn + 原位 DeltaNet + 双路 a/b|**534.40 ~ 538.07**|**-25.2% ~ -25.7%**（Rollout -29.67%）|1810.56|69.56 / 173.41|0 (153文件)|`.lab/exports/2026-12-14-v2-decode-opt/v2_decode_opt.tar.gz` (16 MiB)|
+|**V3**|`760ede7`|`sm_103a` NVFP4 专家 + `5.80 GB` 流水直推 IPC|**454.53**（复跑 **451.17**）|**-36.83% ~ -37.29%**（**1.58×–1.59×**）|**1521.43**（**-36.5%**）|**26.32** / 177.95|0 (163文件)|`.lab/exports/2026-12-14-v3-nvfp4-ipc/v3_nvfp4_ipc.tar.gz` (26.4 MiB)|
+|**V4**|本提交|B300 独占 `MUFU.EX2.BF16x2` + 10/10 特性总账|短预填充 **10.70 us**（`1.57×–1.81×` vs SDPA）|SFU 发射数精确减半（64→32）|—|42 模板全 0 溢出|0 (164文件)|`.lab/exports/2026-12-14-v4-ex2-bf16x2/v4_ex2_bf16x2.tar.gz` (1.8 MiB)|
