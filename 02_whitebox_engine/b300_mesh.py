@@ -18,6 +18,7 @@ import torch.nn.functional as F
 from ablation import TP
 from b300_ep import Exchange, LOCAL, Shard, WIDTH, allocate, bind, count_layout, local, reduce, select, shared
 from b300_infer import CAPACITY, EPS, HEAD, PREFIX, ROTARY, THETA, VOCAB, Cache, Weights, delta, full_attention, rms
+from b300_ep_grad import fast_routed
 from b300_fusion import Fusion, skip_norm
 from b300_norm_grad import TrainNorm
 from b300_peer import Peer, publish
@@ -45,6 +46,7 @@ class Mesh:
     learn_norm: ct.CDLL | None = None
     side: torch.cuda.Stream | None = None
     peer: Peer | None = None
+    grad: ct.CDLL | None = None
 
 
 def load_parts(folder: Path, rank: int) -> tuple[dict, Weights]:
@@ -174,7 +176,11 @@ def experts(x: torch.Tensor, mesh: Mesh, layer: int, switch: Exchange | None,
     flat = x.reshape(-1, width)  # [T,H | 9024,2048 | bf16 | 词优先]
     shard = mesh.shards[layer]
     if mesh.training:
-        contribution = routed_grad(exchange(flat, mesh.group, True), shard)
+        local_x = exchange(flat, mesh.group, True)
+        if mesh.grad is None:
+            contribution = routed_grad(local_x, shard)
+        else:
+            contribution = fast_routed(local_x, shard, mesh.grad, mesh.side)
         out = exchange(contribution, mesh.group, False)
     elif switch is None:
         out = torch.empty_like(flat)

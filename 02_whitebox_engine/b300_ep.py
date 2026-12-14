@@ -122,6 +122,10 @@ def select(x: torch.Tensor, gate: torch.Tensor, lib: ct.CDLL | None = None) -> t
     scores = F.linear(x, gate)
     p = scores.softmax(-1, dtype=torch.float32)
     mass, ids = p.topk(TOP, dim=-1) if lib is None else warp_top8(p, lib)
+    if lib is not None and p.requires_grad:
+        # 每行8个列号互异，反向按列写回FP32梯度，不经过原子散加。
+        from b300_ep_grad import Selected
+        mass = Selected.apply(p, ids, mass)
     prob = (mass / mass.sum(-1, keepdim=True)).bfloat16()
     return ids, prob
 

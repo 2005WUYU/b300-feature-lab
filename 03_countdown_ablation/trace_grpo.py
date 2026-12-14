@@ -25,7 +25,8 @@ EP_KERNELS = ("select_ep8", "histogram", "place", "dispatch", "activate", "combi
 
 
 def launch(folder: Path, rank: int, backend: str, reuse: bool, direct: bool, fusion: str,
-           train_norm: bool, parallel_shared: bool, decode_reduce: str, rht: bool) -> None:
+           train_norm: bool, parallel_shared: bool, decode_reduce: str, rht: bool,
+           fast_optim: bool, fast_moe: bool) -> None:
     """背景：常规采集每组保留一张卡的时间线。定位晚到时保留全部采样卡的时间线。
     前因：直接把启动器放进分析器将收集所有卡，重复追踪还会放大时间线。
     过程：各进程透传相同参数，仅在指定卡启用Nsight的CUDA图节点追踪。
@@ -36,6 +37,10 @@ def launch(folder: Path, rank: int, backend: str, reuse: bool, direct: bool, fus
            "--lr", "2e-7", "--seed", "2026"]
     if backend == "mesh":
         cmd.extend(["--model", MOE, "--fusion", fusion, "--decode-reduce", decode_reduce])
+        if fast_optim:
+            cmd.append("--fast-optim")
+        if fast_moe:
+            cmd.append("--fast-moe")
         if parallel_shared:
             cmd.append("--parallel-shared")
         if train_norm:
@@ -89,7 +94,8 @@ def profile_stage(db: sqlite3.Connection, stage: str) -> dict:
             row["sum_ns"] += stop - start
         elif short in ("elementwise_kernel", "vectorized_elementwise_kernel", "unrolled_elementwise_kernel"):
             label = "elementwise"
-        elif short in ("gatherTopK", "indexFuncLargeIndex"):
+        elif short in ("gatherTopK", "indexFuncLargeIndex", "dispatch_bwd", "activate_bwd", "combine_bwd",
+                       "pack_grad", "norm_sq", "adam_wire", "ordered_merge"):
             label = short
         elif "kernel_cutlass_blackwell" in symbol:
             label = f"white-cta{cluster or 1}"
@@ -161,7 +167,16 @@ def analyze(folder: Path, backend: str) -> dict:
         learned = int(meta["mesh"].get("train_norm", False))
         assert train.get("tile_norm", 0) == train.get("rms_grad", 0) == 81*learned, "训练残差归一化次数错误"
         assert "head_phase" not in train and "delta_gates" not in train and "rms_grad" not in sample, "核角色错位"
-        assert train["histogram"] == train["place"] == 40 and train.get("optimizer"), "缺少训练路由或优化器"
+        assert train["histogram"] == train["place"] == 40, "训练路由缺失"
+        if meta["mesh"].get("fast_optim"):
+            assert train["pack_grad"] == train["norm_sq"] == train["adam_wire"] == 1, "更新应只执行一次"
+            assert not train.get("optimizer"), "融合优化器意外回退"
+        else:
+            assert train.get("optimizer"), "缺少原生优化器"
+        if meta["mesh"].get("fast_moe"):
+            for op in ("select_ep8", "ordered_merge", "combine_bwd", "activate_bwd", "dispatch_bwd"):
+                assert train[op] == 40, "训练路由前反向次数错误"
+            assert not train.get("gatherTopK"), "快速路由意外回退"
         assert sample["grouped_1sm"] == 2480 and sample["grouped_2sm"] == 80, "采样分组乘法未按单步和预填充拆开"
         assert train["grouped_2sm"] == 240 and train["grouped_setup"] == 240, "训练乘法或指针准备数错误"
         for role in ROLES.values():
@@ -194,6 +209,8 @@ if __name__ == "__main__":
     cli.add_argument("--rht", action="store_true")
     cli.add_argument("--reuse-pack", action="store_true")
     cli.add_argument("--direct-ipc", action="store_true")
+    cli.add_argument("--fast-optim", action="store_true")
+    cli.add_argument("--fast-moe", action="store_true")
     cli.add_argument("--train-norm", action="store_true")
     cli.add_argument("--fusion", choices=("off", "all"), default="off")
     cli.add_argument("--decode-reduce", choices=("nccl", "unicast", "multicast"), default="nccl")
@@ -204,6 +221,7 @@ if __name__ == "__main__":
     if not __debug__ or os.environ.get("TMPDIR") != str(LAB / "tmp"):
         raise RuntimeError("需从run_local.sh启动且保留断言")
     check_storage(LAB / "runs", 5 << 30)
+    assert args.backend == "mesh" or not (args.fast_moe or args.fast_optim), "仅35B支持快速训练"
     assert args.backend == "mesh" or not args.direct_ipc, "35B专用直接导出"
     assert args.backend == "mesh" or args.fusion == "off" and not args.train_norm, "融合仅用于35B"
     assert args.backend != "mesh" or not (args.reuse_pack or args.rht), "35B本轮使用BF16"
@@ -213,11 +231,15 @@ if __name__ == "__main__":
         ROLES.update({5: "sampler1", 6: "sampler2", 7: "sampler3"})
     if args.worker:
         launch(args.worker, int(os.environ["LOCAL_RANK"]), args.backend, args.reuse_pack, args.direct_ipc,
-               args.fusion, args.train_norm, args.parallel_shared, args.decode_reduce, args.rht)
+               args.fusion, args.train_norm, args.parallel_shared, args.decode_reduce, args.rht, args.fast_optim, args.fast_moe)
     folder = Path(tempfile.mkdtemp(prefix="trace-grpo-", dir=LAB / "runs"))
     print(folder, flush=True)
     cmd = ["torchrun", "--standalone", "--nproc-per-node=8", __file__, "--worker", str(folder), "--backend", args.backend]
     cmd.extend(["--fusion", args.fusion, "--decode-reduce", args.decode_reduce])
+    if args.fast_optim:
+        cmd.append("--fast-optim")
+    if args.fast_moe:
+        cmd.append("--fast-moe")
     if args.parallel_shared:
         cmd.append("--parallel-shared")
     if args.trace_group:

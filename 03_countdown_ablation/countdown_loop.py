@@ -20,6 +20,7 @@ from grpo_log import BATCH, provenance, schedule, summarize
 from b300_infer import load_text
 from b300_attention import MODES as ATTENTIONS, create as create_attention
 from b300_fusion import MODES as FUSIONS, create as create_fusion
+from b300_ep_grad import bind_grad
 from b300_norm_grad import bind_train_norm
 from b300_peer import decode_peer
 from b300_mesh import Mesh, SHARD_BYTES, check_replicas, load_mesh
@@ -65,13 +66,15 @@ if __name__ == "__main__":
     parser.add_argument("--model", choices=(DENSE, MOE), default=DENSE)
     parser.add_argument("--direct-ipc", action="store_true", help="35B训练分片直接驻留在独立导出区")
     parser.add_argument("--compare-ipc", action="store_true", help="训练前对同一分片交替计时两种IPC路径")
+    parser.add_argument("--fast-optim", action="store_true", help="35B直读梯度融合AdamW与原位写回")
+    parser.add_argument("--fast-moe", action="store_true", help="35B训练以设备端偏移和逆表计算专家梯度")
     parser.add_argument("--train-norm", action="store_true", help="35B训练的残差归一化前反向融合")
     parser.add_argument("--gate-first", action="store_true", help="仅采样预填充时将连续输出门放在乘法左侧")
     parser.add_argument("--prefill-attention", choices=ATTENTIONS, default="sdpa", help="仅采样侧多词因果注意力")
     parser.add_argument("--fusion", choices=FUSIONS, default="off", help="35B采样侧的残差、头部和线性门控融合")
     parser.add_argument("--decode-reduce", choices=("nccl", "unicast", "multicast"), default="nccl",
                         help="35B单步归约。单播和多播仅为本机实验，须通过组内自检，跨映射可见性未经通用证明")
-    parser.add_argument("--parallel-shared", action="store_true", help="35B采样侧用独立流计算共享专家")
+    parser.add_argument("--parallel-shared", action="store_true", help="35B采样及快速训练侧用独立流计算共享专家")
     parser.add_argument("--route", choices=("warp", "hist"), default="warp", help="35B采样的Top8实现")
     parser.add_argument("--transport", choices=("nccl", "mc", "hybrid"), default="nccl", help="35B采样两处残差归约")
     parser.add_argument("--model-dir", type=Path)
@@ -97,6 +100,7 @@ if __name__ == "__main__":
     assert not args.compare_ipc or args.direct_ipc, "交替计时需要启用直接导出"
     assert args.decode_reduce == "nccl" or sparse and args.transport != "mc", "解码必须选择唯一的归约实现"
     assert sparse or not args.parallel_shared, "共享专家并行只支持35B"
+    assert sparse or not (args.fast_optim or args.fast_moe), "融合更新与路由梯度仅支持35B"
     assert sparse or not args.train_norm, "训练归一化只支持35B"
     assert sparse or args.fusion == "off", "逐元素融合只支持35B采样"
     assert sparse or args.route == "warp" and args.transport == "nccl", "仅35B支持专家采样选项"
@@ -128,6 +132,10 @@ if __name__ == "__main__":
                 mesh.training, mesh.pair = True, pairs[rank // 2]
                 if args.train_norm:
                     mesh.learn_norm = bind_train_norm()
+                if args.fast_moe:
+                    mesh.grad = bind_grad()
+                    if args.parallel_shared:
+                        mesh.side = torch.cuda.Stream()
                 trainer = mesh
             else:
                 mesh.route, mesh.method = args.route, args.transport
@@ -141,7 +149,7 @@ if __name__ == "__main__":
             weights, wire = partition(full, group.rank())
             del full
         if training:
-            optimizer = optimizer_tp(weights, args.lr)
+            optimizer = optimizer_tp(weights, args.lr, args.fast_optim)
         else:
             cfg["prefill_attention"] = create_attention(args.prefill_attention)
             cfg["gate_first"] = args.gate_first
@@ -254,7 +262,7 @@ if __name__ == "__main__":
                     scored = time.perf_counter()
                     if trace:
                         torch.cuda.nvtx.range_push("train")
-                    stats = train_tp(weights, cfg, group, optimizer, prompt, words, logp, lengths, adv, trainer, args.tis)
+                    stats = train_tp(weights, cfg, group, optimizer, prompt, words, logp, lengths, adv, trainer, args.tis, trace)
                     torch.cuda.synchronize()
                     trained = time.perf_counter()
                     if trace:
@@ -290,6 +298,11 @@ if __name__ == "__main__":
                     print(json.dumps({k: v for k, v in row.items() if k != "items"}), flush=True)
             if rank == 0:
                 row.update(start_ns=start_ns, end_ns=time.monotonic_ns())
+                # 背景：重新编码文本可能改变词边界。前因：独立采样第二批起会分叉。
+                # 过程：时间线任务在非采集批保存前三批原始整数、概率及优势。
+                # 后果：固定输入复核不依赖解码文本，计时主实验不写额外文件。
+                if sparse and args.trace_batch and not trace and 1 <= batch_id <= 3:
+                    torch.save((prompt, words, logp, lengths, adv), folder / f"replay-{batch_id}.pt")
                 records.append(row)
                 with (folder / "batches.jsonl").open("a") as file:
                     file.write(json.dumps(row, allow_nan=False) + "\n")
@@ -300,7 +313,8 @@ if __name__ == "__main__":
             if rank == 0:
                 start_info["mesh"] = dict(route=args.route, transport=args.transport, end_replicas=replicas,
                                           direct_ipc=args.direct_ipc, fusion=args.fusion, train_norm=args.train_norm,
-                                          parallel_shared=args.parallel_shared, decode_reduce=args.decode_reduce)
+                                          parallel_shared=args.parallel_shared, decode_reduce=args.decode_reduce,
+                                          fast_optim=args.fast_optim, fast_moe=args.fast_moe)
         peak = torch.tensor([torch.cuda.max_memory_allocated()], device=device)
         peaks = peak.new_empty(WORLD)
         dist.all_gather_single(peaks, peak)

@@ -5,6 +5,8 @@
 后果：只需一张卡即可检查首层的四个分片，包括一个轮转共享专家。
 """
 
+import argparse
+import ctypes as ct
 import json
 import os
 from pathlib import Path
@@ -15,6 +17,7 @@ import torch.nn.functional as F
 from ablation import MOE, TP
 from b300_ep import LOCAL, Shard, load_shard
 from b300_mesh import routed_grad
+from b300_ep_grad import bind_grad, fast_routed
 from prepare_assets import LAB
 
 
@@ -50,7 +53,7 @@ def separate(x: torch.Tensor, shard: Shard) -> tuple[torch.Tensor, list[int]]:
     return y.bfloat16(), empty
 
 
-def check(shard: Shard, rows: int) -> dict:
+def check(shard: Shard, rows: int, grad: ct.CDLL | None, side: torch.cuda.Stream | None) -> dict:
     """背景：23行覆盖不齐的分组尾部，257行检验更大分组和累加。
     前因：同一批梯度不能先后累加在同一个叶节点上。
     过程：用相同的上游梯度独立求导，逐参数对比，并检查所有未命中专家。
@@ -61,17 +64,22 @@ def check(shard: Shard, rows: int) -> dict:
     params = {"input": x, **shard.weights}
     for v in params.values():
         v.requires_grad_(True)
-    actual = routed_grad(x, shard)
+    # 训练入口来自主流复制边界，测试也在主流建立别名后再分支，避免叶梯度由侧流创建。
+    source = x.view_as(x)  # [T,H | 257,2048 | bf16 | 主流同址]
+    actual = routed_grad(source, shard) if grad is None else fast_routed(source, shard, grad, side)
     got = torch.autograd.grad(actual, tuple(params.values()), dy)
+    actual = actual.detach()
     ref, empty = separate(x, shard)
     expected = torch.autograd.grad(ref, tuple(params.values()), dy)
-    errors = {}
+    errors, cosine = {}, {}
     for key, a, b in zip(["output", *params], [actual, *got], [ref, *expected], strict=True):
         if key.startswith("experts.") and empty:
             assert not a[empty].any().item(), "空专家具有非零梯度"
         error = (a.float() - b.float()).norm() / b.float().norm().clamp_min(1e-8)
         errors[key] = error.item()
-    result = dict(rank=shard.rank, rows=rows, empty=len(empty), relative=errors)
+        dot = torch.sum(a.float() * b.float())
+        cosine[key] = (dot / (a.float().norm() * b.float().norm()).clamp_min(1e-16)).item()
+    result = dict(rank=shard.rank, rows=rows, empty=len(empty), relative=errors, cos=cosine, fast=grad is not None)
     print(json.dumps(result, allow_nan=False), flush=True)
     assert all(v < 0.02 for v in errors.values()), "逐专家对照超出容差"
     return result
@@ -80,8 +88,14 @@ def check(shard: Shard, rows: int) -> dict:
 if __name__ == "__main__":
     if not __debug__ or os.environ.get("TMPDIR") != str(LAB / "tmp"):
         raise RuntimeError("需从run_local.sh启动且保留断言")
+    cli = argparse.ArgumentParser()
+    cli.add_argument("--fast-moe", action="store_true")
+    cli.add_argument("--parallel-shared", action="store_true")
+    args = cli.parse_args()
+    grad = bind_grad() if args.fast_moe else None
+    side = torch.cuda.Stream() if args.parallel_shared else None
     torch.manual_seed(2026)
     for rank in range(TP):
         shard = load_shard(LAB / "models" / Path(MOE).name, rank)
         for n in (23, 257):
-            check(shard, n)
+            check(shard, n, grad, side)
