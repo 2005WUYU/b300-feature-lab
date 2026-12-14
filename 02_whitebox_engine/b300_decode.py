@@ -10,28 +10,36 @@ from dataclasses import dataclass
 
 from b300_decode_ab import bind_ab
 from b300_decode_attn import DecodeAttn, MODES as ATTENTION, create as attention
-from b300_decode_delta import DecodeDelta, MODES as DELTA, create as recurrent
+from b300_decode_delta import DecodeDelta, ALL_MODES as DELTA, create as recurrent
+from b300_decode_shared import bind_shared_moe
 from b300_ep_dsmem import bind_route_dsmem
+
+TRAIN_AR_MODES = ("off", "borrow", "direct")
 
 
 @dataclass
 class DecodePlan:
-    """最多保存四项独立解码算子，分片工作区由对应注意力计划持有。"""
+    """保存独立解码算子与可选融合句柄，分片工作区由对应注意力计划持有。"""
     attn: DecodeAttn | None
     delta: DecodeDelta | None
     ab: ct.CDLL | None
     dsmem: ct.CDLL | None = None
+    route_gemm: bool = False
+    shared: ct.CDLL | None = None
 
 
 def arguments(parser: ArgumentParser) -> None:
     """背景：计时与采集共用命令行。前因：不同默认值会改变对照。
-    过程：给入口注册解码与策略头选项。后果：所有新路径默认关闭。
+    过程：给入口注册解码、策略头与训练保序归约选项。后果：所有新路径默认关闭。
     """
     parser.add_argument("--decode-delta", choices=("off", *DELTA), default="off", help="35B解码原位递推")
     parser.add_argument("--decode-attn", choices=ATTENTION, default="off", help="35B解码注意力分片数")
     parser.add_argument("--decode-ab-fuse", action="store_true", help="35B解码一次求出两路小投影")
     parser.add_argument("--decode-route-dsmem", action="store_true", help="35B解码启用4CTA硬件簇DSMEM单核路由")
+    parser.add_argument("--decode-route-gemm", action="store_true", help="35B解码启用128块有序PDL路由投影")
+    parser.add_argument("--decode-shared-fuse", action="store_true", help="35B解码启用零SplitK两核共享专家")
     parser.add_argument("--fast-grpo-head", action="store_true", help="35B训练启用248K在线Softmax融合策略头")
+    parser.add_argument("--train-allreduce", choices=TRAIN_AR_MODES, default="off", help="35B训练保序NVLink5全归约")
 
 
 def flags(args: Namespace) -> list[str]:
@@ -47,8 +55,14 @@ def flags(args: Namespace) -> list[str]:
         result.append("--decode-ab-fuse")
     if args.decode_route_dsmem:
         result.append("--decode-route-dsmem")
+    if args.decode_route_gemm:
+        result.append("--decode-route-gemm")
+    if args.decode_shared_fuse:
+        result.append("--decode-shared-fuse")
     if args.fast_grpo_head:
         result.append("--fast-grpo-head")
+    if args.train_allreduce != "off":
+        result.extend(("--train-allreduce", args.train_allreduce))
     return result
 
 
@@ -56,10 +70,17 @@ def build(args: Namespace) -> DecodePlan | None:
     """背景：64条回答共享单步图。前因：分片解码需可复用的FP32临时区。
     过程：只在采样卡建计划，按64行4头分配工作区。后果：关闭时不加载新动态库。
     """
-    has_decode = args.decode_delta != "off" or args.decode_attn != "off" or args.decode_ab_fuse or args.decode_route_dsmem
+    route_gemm = bool(args.decode_route_gemm)
+    need_dsmem = bool(args.decode_route_dsmem) or route_gemm
+    has_decode = (args.decode_delta != "off" or args.decode_attn != "off" or
+                  args.decode_ab_fuse or need_dsmem or args.decode_shared_fuse)
     if not has_decode:
         return None
-    return DecodePlan(attention(args.decode_attn, 64, 4),
-                      recurrent(args.decode_delta) if args.decode_delta != "off" else None,
-                      bind_ab() if args.decode_ab_fuse else None,
-                      bind_route_dsmem() if args.decode_route_dsmem else None)
+    return DecodePlan(
+        attention(args.decode_attn, 64, 4),
+        recurrent(args.decode_delta) if args.decode_delta != "off" else None,
+        bind_ab() if args.decode_ab_fuse else None,
+        bind_route_dsmem(route_gemm) if need_dsmem else None,
+        route_gemm,
+        bind_shared_moe() if args.decode_shared_fuse else None,
+    )

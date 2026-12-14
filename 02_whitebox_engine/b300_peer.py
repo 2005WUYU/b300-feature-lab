@@ -17,7 +17,10 @@ import torch.distributed._symmetric_memory as symm
 from prepare_assets import LAB
 
 LIB = Path(os.environ.get("B300_KERNEL_DIR", LAB / "cache")) / "peer_sum.so"
+FUSED_LIB = Path(os.environ.get("B300_KERNEL_DIR", LAB / "cache")) / "decode_ar_norm.so"
 WORDS = 2 * 4 * 64 * 2048 + 2 * 128
+FUSED_PACKETS = 2 * 4 * 64 * 1024
+MODES = ("nccl", "unicast", "multicast", "fused_mc", "fused_uc")
 
 
 @dataclass(frozen=True)
@@ -27,6 +30,17 @@ class Peer:
     mapping: symm._SymmetricMemory
     lib: ct.CDLL
     variant: int
+    multicast: bool
+    stream: torch.cuda.Stream
+
+
+@dataclass(frozen=True)
+class FusedPeer:
+    """融合解码全归约与残差归一化的双页对称缓冲与设备代号状态。"""
+    storage: torch.Tensor
+    mapping: symm._SymmetricMemory
+    state: torch.Tensor
+    lib: ct.CDLL
     multicast: bool
     stream: torch.cuda.Stream
 
@@ -74,8 +88,104 @@ def publish(x: torch.Tensor, peer: Peer) -> torch.Tensor:
     return result
 
 
+def create_fused_peer(group: dist.ProcessGroup, multicast: bool) -> FusedPeer:
+    """背景：融合归约加归一化直接消费局部投影结果并写出新残差和归一化激活。
+    前因：双页64位带代号包需在图捕获前完成对称内存会合和设备代号清零。
+    过程：分配524288个64位包与64行设备代号并绑定decode_ar_norm.so入口。
+    后果：返回可供CUDA图长期重放的融合对端句柄，支持多播和纯单播两种模式。
+    """
+    assert group.size() == 4 and not torch.cuda.is_current_stream_capturing(), "融合归约区需四卡且在图外建立"
+    stream = torch.cuda.current_stream()
+    region = symm.empty((FUSED_PACKETS,), dtype=torch.int64, device=stream.device)
+    region.zero_()
+    mapping = symm.rendezvous(region, group)
+    assert mapping.world_size == 4 and mapping.rank == group.rank(), "融合对称区编号错误"
+    assert mapping.buffer_size >= region.nbytes and not mapping.offset, "融合对称区不足或带偏移"
+    assert not multicast or mapping.multicast_ptr, "融合多播模式缺少多播地址"
+    state = torch.zeros(64, dtype=torch.int32, device=stream.device)
+    mapping.barrier(timeout_ms=30000)
+    stream.synchronize()
+    lib = ct.CDLL(str(FUSED_LIB))
+    ptr, num = ct.c_void_p, ct.c_int
+    lib.tagged_decode.argtypes = [ptr] * 11 + [num, num, ptr]
+    lib.tagged_decode.restype = num
+    return FusedPeer(region, mapping, state, lib, multicast, stream)
+
+
+def fused_skip(x: torch.Tensor, y: torch.Tensor, w: torch.Tensor, peer: FusedPeer) -> tuple:
+    """背景：单步解码每层残差与投影局部和均为64行2048列连续BF16。
+    前因：分离全归约与归一化会额外写回256KiB中间结果并多一次核发射。
+    过程：核验同流、形状与32字节对齐后直接发射带代号保序归约加RMSNorm单核。
+    后果：单次发射同时返回新残差和归一化输出，与分离路径逐位一致。
+    """
+    assert not torch.is_grad_enabled() and peer.stream == torch.cuda.current_stream(), "融合归约仅支持同流无梯度推理"
+    assert x.shape == y.shape and x.shape in ((64, 2048), (64, 1, 2048)) and w.shape == (2048,), "融合归约张量形状不符"
+    dev = peer.storage.device
+    assert all(t.device == dev and t.dtype == torch.bfloat16 and t.is_contiguous() and t.data_ptr() % 32 == 0
+               for t in (x, y, w)), "融合归约要求同卡32字节对齐连续BF16"
+    skip_out = torch.empty_like(x)
+    norm_out = torch.empty_like(x)
+    m = peer.mapping
+    p = m.buffer_ptrs
+    rc = peer.lib.tagged_decode(
+        y.data_ptr(), x.data_ptr(), w.data_ptr(), skip_out.data_ptr(), norm_out.data_ptr(),
+        p[0], p[1], p[2], p[3], m.multicast_ptr if peer.multicast else 0,
+        peer.state.data_ptr(), m.rank, int(peer.multicast), peer.stream.cuda_stream,
+    )
+    if rc:
+        raise RuntimeError(f"融合解码归约归一化发射失败{rc}")
+    return skip_out, norm_out
+
+
 @torch.no_grad()
-def decode_peer(group: dist.ProcessGroup, method: str) -> Peer | None:
+def _verify_fused(group: dist.ProcessGroup, peer: FusedPeer) -> FusedPeer:
+    """背景：融合归约归一化须同时保证跨卡求和序与平方和规约树均与原路径逐位一致。
+    前因：任一位差都会在31步自回归解码中被放大并偏离原轨迹。
+    过程：以独立随机输入在立即执行与CUDA图重放两种模式下对比原生NCCL加融合归一化。
+    后果：验证全部残差与归一化输出零位差后方允许投入采样图使用。
+    """
+    from b300_fusion import create as create_fusion, skip_norm
+
+    plan = create_fusion("all")
+    dev = peer.storage.device
+    gen = torch.Generator(device=dev).manual_seed(9100 + group.rank())
+    x = torch.empty((64, 1, 2048), dtype=torch.bfloat16, device=dev)
+    y = torch.empty((64, 1, 2048), dtype=torch.bfloat16, device=dev)
+    w = torch.empty((2048,), dtype=torch.bfloat16, device=dev)
+    w.normal_(generator=gen)
+    dist.broadcast(w, group=group, group_src=0)
+    graph = torch.cuda.CUDAGraph()
+    for i in range(6):
+        x.normal_(generator=gen)
+        y.normal_(generator=gen)
+        dist.broadcast(x, group=group, group_src=0)
+        if i < 2:
+            yr = y.clone()
+            dist.all_reduce(yr, group=group)
+            rs, rn = skip_norm(x, yr, w, plan)
+            fs, fn = fused_skip(x, y, w, peer)
+        elif i == 2:
+            torch.cuda.synchronize()
+            with torch.cuda.graph(graph, stream=peer.stream):
+                yr = y.clone()
+                dist.all_reduce(yr, group=group)
+                rs, rn = skip_norm(x, yr, w, plan)
+                fs, fn = fused_skip(x, y, w, peer)
+        if i >= 2:
+            graph.replay()
+        ra = rs.view(torch.int16)  # [B,T,H | 64,1,2048 | i16 | 原生残差位模式]
+        fa = fs.view(torch.int16)  # [B,T,H | 64,1,2048 | i16 | 融合残差位模式]
+        rb = rn.view(torch.int16)  # [B,T,H | 64,1,2048 | i16 | 原生归一化位模式]
+        fb = fn.view(torch.int16)  # [B,T,H | 64,1,2048 | i16 | 融合归一化位模式]
+        changed = (ra != fa).sum() + (rb != fb).sum()
+        dist.all_reduce(changed, group=group)
+        assert not changed.item(), "融合解码归约归一化与原生路径存在位差"
+    graph.reset()
+    return peer
+
+
+@torch.no_grad()
+def decode_peer(group: dist.ProcessGroup, method: str) -> Peer | FusedPeer | None:
     """背景：原生环形算法和分段大小可能因机器及进程组而变。
     前因：若卡序、数据类型或块边界改变，本机测得的加法顺序不能直接迁移。
     过程：在实际通信组对比独立随机输入，分别核对立即执行与图重放，避免消耗采样随机流。
@@ -83,7 +193,9 @@ def decode_peer(group: dist.ProcessGroup, method: str) -> Peer | None:
     """
     if method == "nccl":
         return None
-    assert method in ("unicast", "multicast"), "未知解码交换方式"
+    assert method in MODES[1:], "未知解码交换方式"
+    if method in ("fused_mc", "fused_uc"):
+        return _verify_fused(group, create_fused_peer(group, method == "fused_mc"))
     peer = create_peer(group, method == "multicast", -8)
     gen = torch.Generator(device=peer.storage.device)
     gen.manual_seed(8900 + group.rank())

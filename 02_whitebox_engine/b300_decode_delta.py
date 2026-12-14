@@ -15,7 +15,9 @@ import torch
 from prepare_assets import LAB
 
 LIB = Path(os.environ.get("B300_DELTA_LIB", str(Path(os.environ.get("B300_KERNEL_DIR", LAB / "cache")) / "decode_delta.so")))
+CONV_LIB = Path(os.environ.get("B300_KERNEL_DIR", LAB / "cache")) / "decode_conv_delta.so"
 MODES = ("warp16", "warp8", "warp8_l2")
+ALL_MODES = (*MODES, "conv_l2")
 
 
 @dataclass
@@ -23,22 +25,30 @@ class DecodeDelta:
     """动态库句柄与线程配置在图捕获前固定，解码重放期间不再变更。"""
     lib: ct.CDLL
     mode: int
+    conv: bool = False
 
 
 def create(mode: str = "warp16", lib_path: Path | None = None) -> DecodeDelta:
-    """背景：CUDA入口含9个设备指针、2个整型参数与1个流句柄。
+    """背景：CUDA入口含设备指针、批大小与流句柄，conv_l2额外融合4抽头因果卷积。
     前因：未显式声明argtypes会导致64位设备地址在ctypes传参时被截断。
-    过程：加载指定或默认位置的decode_delta.so，绑定参数类型并返回计划对象。
-    后果：图捕获与基准脚本共用同一入口，切换warp16与warp8无需重编译。
+    过程：按模式加载decode_delta.so或decode_conv_delta.so并绑定对应参数签名。
+    后果：图捕获与基准脚本共用同一入口，默认配置与V5历史路径保持不变。
     """
-    assert mode in MODES, "未知DeltaNet解码核配置"
+    assert mode in ALL_MODES, "未知DeltaNet解码核配置"
+    ptr, size = ct.c_void_p, ct.c_int
+    if mode == "conv_l2":
+        path = CONV_LIB if lib_path is None else lib_path
+        assert path.is_file(), f"缺少编译产物{path}"
+        lib = ct.CDLL(str(path))
+        lib.decode_conv_delta.argtypes = [ptr] * 11 + [size, ptr]
+        lib.decode_conv_delta.restype = size
+        return DecodeDelta(lib=lib, mode=3, conv=True)
     path = LIB if lib_path is None else lib_path
     assert path.is_file(), f"缺少编译产物{path}"
     lib = ct.CDLL(str(path))
-    ptr, size = ct.c_void_p, ct.c_int
     lib.decode_delta.argtypes = [ptr] * 9 + [size, size, ptr]
-    lib.decode_delta.restype = ct.c_int
-    return DecodeDelta(lib=lib, mode=MODES.index(mode))
+    lib.decode_delta.restype = size
+    return DecodeDelta(lib=lib, mode=MODES.index(mode), conv=False)
 
 
 def check_tensors(
@@ -115,4 +125,44 @@ def decode_delta(
     )
     if status != 0:
         raise RuntimeError(f"DeltaNet原位解码核发射失败{status}")
+    return dst
+
+
+def decode_conv_delta(
+    qkv: torch.Tensor,
+    past: torch.Tensor,
+    conv_w: torch.Tensor,
+    a: torch.Tensor,
+    b: torch.Tensor,
+    dt_bias: torch.Tensor,
+    a_log: torch.Tensor,
+    z: torch.Tensor,
+    norm_w: torch.Tensor,
+    state: torch.Tensor,
+    plan: DecodeDelta,
+    out: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """背景：35B解码每层线性注意力先做4抽头因果卷积与SiLU再更新128乘128状态。
+    前因：独立发射causal_conv1d_update额外读写一次2048列中间结果并增加930次核发射。
+    过程：核验历史缓存与卷积权重布局后，单次发射2CTA硬件簇融合核原位更新历史与状态。
+    后果：与分离路径逐位一致且直接消除全部930次独立卷积核。
+    """
+    assert plan.conv, "当前DeltaNet计划未启用conv_l2融合核"
+    dst = z.new_empty(z.shape) if out is None else out
+    batch = check_tensors(qkv, a, b, dt_bias, a_log, z, norm_w, state, dst)
+    dev = qkv.get_device()
+    assert past.shape == (batch, 2048, 3) and conv_w.shape == (2048, 4), "卷积历史或权重形状不符"
+    assert past.get_device() == dev and conv_w.get_device() == dev, "卷积张量须与输入同卡"
+    assert past.dtype == torch.bfloat16 and conv_w.dtype == torch.bfloat16, "卷积张量须为BF16"
+    assert past.is_contiguous() and conv_w.is_contiguous(), "卷积历史与权重须内存连续"
+    assert past.data_ptr() % 4 == 0 and conv_w.data_ptr() % 8 == 0, "卷积地址未满足对齐要求"
+    stream = torch.cuda.current_stream().cuda_stream
+    status = plan.lib.decode_conv_delta(
+        qkv.data_ptr(), past.data_ptr(), conv_w.data_ptr(),
+        a.data_ptr(), b.data_ptr(), dt_bias.data_ptr(), a_log.data_ptr(),
+        z.data_ptr(), norm_w.data_ptr(), state.data_ptr(), dst.data_ptr(),
+        batch, stream,
+    )
+    if status != 0:
+        raise RuntimeError(f"2CTA簇融合卷积递推核发射失败{status}")
     return dst

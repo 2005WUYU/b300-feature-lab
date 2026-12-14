@@ -6,6 +6,7 @@
 #include <cuda_runtime.h>
 #include <cuda_bf16.h>
 #include <cstdint>
+#include "decode_hmma.cuh"
 
 namespace dsmem_route {
 constexpr int EXPERTS = 256;
@@ -136,6 +137,7 @@ __device__ __forceinline__ void warp_top8_norm(
 // 前因：全局前缀和与跨块落位原本需要计数、两次CUB扫描和落位四核串行。
 // 过程：先块内match_any统计，再经DSMEM直读四块直方图做片上扫描，最后并发确定性落位。
 // 后果：单核产出prob、ids、order、inverse与ends，与原8核流水逐位相同。
+template<bool Wait>
 __global__ void __cluster_dims__(4, 1, 1) route_decode_dsmem(
     const __nv_bfloat16* __restrict__ logits, int rank, int tokens,
     __nv_bfloat16* __restrict__ prob_out, int64_t* __restrict__ ids_out,
@@ -149,6 +151,7 @@ __global__ void __cluster_dims__(4, 1, 1) route_decode_dsmem(
     const int row = int(cta) * 16 + warp;
     if (tid < 256) s_warp_prefix[tid >> 6][tid & 63] = 0;
     __syncthreads();
+    if constexpr (Wait) b300_ptx::pdl_wait();
     if (row < tokens) {
         warp_top8_norm(logits, row, rank, lane, s_ord[warp], prob_out, ids_out, s_slot_key + warp * 8);
     } else if (lane < 8) {
@@ -205,6 +208,25 @@ __global__ void __cluster_dims__(4, 1, 1) route_decode_dsmem(
     }
     cluster_sync();
 }
+
+// 【执行线程范围】128个512线程块覆盖64行乘256列路由器投影，每块首Warp算16x8输出。
+// 【片上物理坐标】96KiB共享内存暂存16行输入与8行权重，无冲突异或布局供双链HMMA读取。
+// 【硬件同步不变量】搬运完成后触发硬件PDL释放下游DSMEM路由核，写出BF16路由分数。
+__global__ void router_ordered_pdl(
+    const __nv_bfloat16* __restrict__ x, const __nv_bfloat16* __restrict__ w, __nv_bfloat16* __restrict__ y) {
+    extern __shared__ __align__(128) unsigned char raw[];
+    auto* sh = reinterpret_cast<decode_hmma::B*>(raw);
+    const int tile = blockIdx.x, m = (tile / 32) * 16, n = (tile % 32) * 8;
+    const int t = threadIdx.x, l = t & 31;
+    decode_hmma::prefetch<512, 24>(sh, x + m * 2048, w + n * 2048, nullptr);
+    b300_ptx::pdl_trigger();
+    if (t < 32) {
+        const decode_hmma::Acc a = decode_hmma::ordered<2048, true>(sh, sh + 16 * 2048);
+        const int o = (m + (l >> 2)) * 256 + n + 2 * (l & 3);
+        decode_hmma::write_bf2(y + o, a.a, a.b);
+        decode_hmma::write_bf2(y + o + 2048, a.c, a.d);
+    }
+}
 }  // namespace dsmem_route
 
 // 背景：本入口专用于35B单步解码1至64词的EP4路由融合。
@@ -219,7 +241,24 @@ extern "C" int launch_route_dsmem(
         uintptr_t(logits) % 16 || rank < 0 || rank >= 4 || tokens < 1 || tokens > 64) {
         return cudaErrorInvalidValue;
     }
-    dsmem_route::route_decode_dsmem<<<4, 512, 0, stream>>>(
+    dsmem_route::route_decode_dsmem<false><<<4, 512, 0, stream>>>(
         logits, rank, tokens, prob_out, ids_out, order_out, inv_out, ends_out);
     return cudaGetLastError();
+}
+
+extern "C" int init_route_gemm() {
+    return decode_hmma::optin_smem<98304>(dsmem_route::router_ordered_pdl);
+}
+
+extern "C" int launch_route_gemm_dsmem(
+    const __nv_bfloat16* x, const __nv_bfloat16* gate_w, __nv_bfloat16* logits, int rank,
+    __nv_bfloat16* prob_out, int64_t* ids_out, int* order_out, int* inv_out, int* ends_out,
+    cudaStream_t stream) {
+    if (!x || !gate_w || !logits || !prob_out || !ids_out || !order_out || !inv_out || !ends_out ||
+        (uintptr_t(x) | uintptr_t(gate_w) | uintptr_t(logits)) % 16 || rank < 0 || rank >= 4) {
+        return cudaErrorInvalidValue;
+    }
+    dsmem_route::router_ordered_pdl<<<128, 512, 98304, stream>>>(x, gate_w, logits);
+    return b300_ptx::launch_pdl(4, 512, stream, dsmem_route::route_decode_dsmem<true>,
+                                logits, rank, 64, prob_out, ids_out, order_out, inv_out, ends_out);
 }

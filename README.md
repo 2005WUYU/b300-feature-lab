@@ -318,4 +318,15 @@ Qwen3.5-35B-A3B-Base 的 40 层在八张 B300 上按 4+4 运行，使用 BF16、
 
 在V4.1（`d83f43d`）完成全量白盒校验并清零4项边缘P1缺陷后，V5围绕硬件微架构、PTX 9.0、CUTLASS 4.6.2/CuTe DSL与训推协同完成7项前沿深挖并全部通过NCU/SASS实证：4-CTA硬件簇DSMEM单核解码路由（`--decode-route-dsmem`，6.22µs、2.98× vs V3、100%逐位一致）；248K词表在线Softmax策略头（`--fast-grpo-head`，单卡6.31×达6,060GB/s、四卡含GEMM 2.08×、`dx/dw rel_l2=1e-7`）；NVSwitch4 `.relaxed.sys`+核内单包`REDG`全局屏障（`multimem_fast.cu`，仅8 SM达580.2GB/s BusBW，1.22×–1.23×反超NCCL，翻转V1-C负对照）；NCU驱动`FFMA2/FADD2/FMUL2+MUFU.EX2.BF16x2`使`attention.cu`在`B64_T173`降至31.29µs首次击败PyTorch SDPA；硬件PDL（`PREEXIT`/`ACQBULK`）接入`decode_attn.cu`与`ep_nvfp4.cu`；`decode_delta.cu`新增`warp8_l2`（16.04µs/层、4,183GB/s）；白盒CuTe DSL `moe_tcgen05_nvfp4.py`（`128×256×96 x32`零溢出198 regs）两轮调优提速5.44×–6.81×，在`T=64..9024`全段击败PyTorch原生`F.scaled_grouped_mm`。
 
-八卡35B-A3B 32步真实更新中，V5稳态整步中位数压至**429.13ms**（较`d755a9b` 719.50ms累计缩短**40.36% / 1.677×**，较V3再降25.40ms / 5.59%），Rollout降至**159.86ms**（Decode 142.63ms），八卡能耗**1464.93J/步**（-38.84%），采样NVML **26.31GiB**，Nsight Trace证实单步采样核数从40,053暴降至**28,893**（-27.9%）。全部新增开关默认保持关闭，证据归档于`.lab/exports/2026-12-14-v5-frontier/v5_frontier.tar.gz`与总包`.lab/exports/2026-12-14-all-evidence/b300_2026-12-14_v1_to_v5_evidence.tar`。
+八卡35B-A3B 32步真实更新中，V5稳态整步中位数压至**429.13ms**（较`d755a9b` 719.50ms累计缩短**40.36% / 1.677×**，较V3再降25.40ms / 5.59%），Rollout降至**159.86ms**（Decode 142.63ms），八卡能耗**1464.93J/步**（-38.84%），采样NVML **26.31GiB**，Nsight Trace证实单步采样核数从40,053暴降至**28,893**（-27.9%）。全部新增开关默认保持关闭，证据归档于`.lab/exports/2026-12-14-v5-frontier/v5_frontier.tar.gz`。
+
+## 二十六、V6四路并行深度挖掘：607GB/s保序归约、零SplitK融合、原生FP6/TMA原语与八卡35B下探399.79ms
+
+[四路NCU/SASS实证与八卡闭环报告](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/V6_SUB400_FRONTIER.md)　·　[长程优化记录](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/OPTIMIZATION_LOG.md)
+
+V6采用四路硬件隔离并行探索（2路`Codex GPT-6.3 Astra Ultra`+2路独立子代理）深挖B300(`sm_103a`)特性：
+1. **607GB/s保序训练全归约与单核解码归约归一化**：揭露V5`multimem_fast`在正态BF16上存在42.49%舍入位差后，反演32通道环形顺序构建全单播256位保序核`train_allreduce.cu`（`--train-allreduce direct`，438.7亿元素与NCCL 0位差、114.0µs达607.07GB/s BusBW）及单核解码带代号保序归约加RMSNorm`decode_ar_norm.cu`（`--decode-reduce fused_mc|fused_uc`）。
+2. **解码SplitK与因果卷积全融合**：128块有序`cp.async+ldmatrix+HMMA`硬件PDL路由（`--decode-route-gemm`，实机图内重叠1.82µs、跨度10.94→9.57µs）、零SplitK两核共享专家（`--decode-shared-fuse`，2.54×提速、0/10.49M位差）及2-CTA硬件簇融合4抽头卷积与DeltaNet（`--decode-delta conv_l2`，消除930次独立卷积核、30层冷态-16.4%、5.20亿状态0位差）。
+3. **Blackwell原生FP6/MXFP `UTCQMMA`与4项未探索TMA/PTX 9.0原语 + 白盒CuTe DSL反超FlashInfer**：实证`W6A8-E2M3`（150MiB、4.26% `rel_l2`、1.75× BF16）为精度与带宽全新帕累托胜者，量化`E2M3`胜`E3M2` 40%与`NVFP4`胜`MXFP4` 8.04个百分点；实证`UTMALDG.2D.MULTICAST`（4×–8× L2/DRAM削减及12.4/6.75TB/s入口边界）、设备端`tensormap.replace`+`UTMACCTL.IV`（单CUDA图1.88µs并行更新40层120个TMA描述符）、`UBLKRED.F32`（4.88×–5.67× vs `atomicAdd`）与`st.bulk`严格SMEM专用（`UMEMSETS.64` 18.86TB/s）；白盒CuTe DSL `K=96`寄存器内融合SwiGLU+NVFP4与双缓冲TMEM在真实偏斜`T=9024`（81.2/88.1µs）与`T=64..4096`全段正面击败FlashInfer `CuteDslMoE(w4a4)`（85.1/92.2µs，`cos=0.999999`）。
+
+八卡35B-A3B 32步真实更新经Trace定位并缓存指针元组后，稳态整步中位数由V5 429.13ms压至**403.26ms**（均值403.18ms，最低单步**399.79ms**，较基线719.50ms累计缩短**43.95% / 1.784×**），Decode降至**133.40ms**（纯单播对照135.29ms），Train降至**219.19ms**，八卡能耗**1403.06J/步**（-41.42%），采样NVML **26.31GiB**，单步采样核数再降至**21,453**（较V3累计降46.4%）。全部新增开关默认关闭，183文件可读性门禁0违规；V6独立包`.lab/exports/2026-12-14-v6-frontier/v6_frontier.tar.gz`（4.7MiB）与V1–V6单总包`.lab/exports/2026-12-14-all-evidence/b300_2026-12-14_v1_to_v6_evidence.tar`（68MiB）。

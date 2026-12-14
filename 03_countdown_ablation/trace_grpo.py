@@ -20,6 +20,7 @@ from ablation import MOE
 import b300_decode
 import b300_nvfp4_sync as nvfp4
 from b300_ipc_nvfp4 import COMPACT_BYTES, EXPERT_OFFSET, LAYER_NVFP4_BYTES
+from b300_peer import MODES as PEER_MODES
 from prepare_assets import LAB, ROOT, check_storage
 
 LOOP = ROOT / "03_countdown_ablation/countdown_loop.py"
@@ -83,7 +84,9 @@ def profile_stage(db: sqlite3.Connection, stage: str) -> dict:
         end = max(stop, end)
         in_graph += int(bool(node))
         if short in ("decode_attn_kernel", "decode_combine_kernel", "decode_delta_kernel", "decode_ab_kernel",
-                     "route_decode_dsmem", "online_row_stats", "fused_grad_bf16"):
+                     "route_decode_dsmem", "online_row_stats", "fused_grad_bf16", "train_reduce",
+                     "decode_ar_norm_tagged", "fused_conv1d_decode_delta", "router_ordered_pdl",
+                     "shared_up_swiglu_ordered", "shared_down_gate_ordered"):
             label = short
         elif short in EP_KERNELS + ("gemv_mma", "quant_p1", "quant_p2") + ("warp_norm", "tile_norm", "head_phase", "delta_gates", "rms_grad", "tagged_sum", "parallel_sum"):
             label = short
@@ -137,15 +140,22 @@ def check_decode(mesh: dict, sample: dict, train: dict) -> None:
     后果：即使训练或预填充保持原路径也能发现解码回退。
     """
     fused = mesh.get("fusion", "off") == "all"
-    delta = mesh.get("decode_delta", "off") != "off"
+    delta_mode = mesh.get("decode_delta", "off")
+    conv_delta = delta_mode == "conv_l2"
+    delta = delta_mode != "off" and not conv_delta
     mode = mesh.get("decode_attn", "off")
-    expected = dict(tile_norm=2592 * fused, head_phase=320 * fused, delta_gates=(30 if delta else 960) * fused,
-                    decode_delta_kernel=930 * delta, decode_attn_kernel=310 * (mode != "off"),
-                    decode_combine_kernel=310 * mode.startswith("split"),
-                    decode_ab_kernel=930 * mesh.get("decode_ab_fuse", False))
+    fused_peer = mesh.get("decode_reduce", "nccl") in ("fused_mc", "fused_uc")
+    expected = dict(tile_norm=(112 if fused_peer else 2592) * fused, head_phase=320 * fused,
+                    delta_gates=(30 if (delta or conv_delta) else 960) * fused,
+                    decode_delta_kernel=930 * delta, fused_conv1d_decode_delta=930 * conv_delta,
+                    decode_attn_kernel=310 * (mode != "off"), decode_combine_kernel=310 * mode.startswith("split"),
+                    decode_ab_kernel=930 * mesh.get("decode_ab_fuse", False),
+                    router_ordered_pdl=1240 * mesh.get("decode_route_gemm", False),
+                    shared_up_swiglu_ordered=310 * mesh.get("decode_shared_fuse", False),
+                    shared_down_gate_ordered=310 * mesh.get("decode_shared_fuse", False))
     for symbol, count in expected.items():
         assert sample.get(symbol, 0) == count, f"{symbol}发射数异常"
-        if symbol.startswith("decode_"):
+        if symbol.startswith(("decode_", "fused_conv1d", "router_ordered", "shared_")):
             assert not train.get(symbol), "采样核意外进入训练"
 
 
@@ -157,7 +167,7 @@ def check_experts(meta: dict, info: dict, sample: dict, train: dict) -> None:
     """
     mesh = meta["mesh"]
     packed = mesh.get("ep_nvfp4", False)
-    dsmem = mesh.get("decode_route_dsmem", False)
+    dsmem = mesh.get("decode_route_dsmem", False) or mesh.get("decode_route_gemm", False)
     for symbol in EP_KERNELS[:6]:
         if packed and symbol == "activate":
             count = 0
@@ -223,12 +233,17 @@ def analyze(folder: Path, backend: str) -> dict:
     if backend == "mesh":
         assert meta["mesh"]["route"] == "warp" and meta["mesh"]["transport"] == "nccl", "时间线需要标准专家采样"
         check_experts(meta, info, sample, train)
-        peer = meta["mesh"].get("decode_reduce", "nccl") != "nccl"
+        red_mode = meta["mesh"].get("decode_reduce", "nccl")
+        fused_peer = red_mode in ("fused_mc", "fused_uc")
+        peer = red_mode in ("unicast", "multicast")
         for role in ROLES.values():
             if role.startswith("sampler"):
                 counts = info[role]["rollout"]["counts"]
                 assert counts.get("parallel_sum", 0) == 31*80*int(peer), "单步通信核次数不符"
+                assert counts.get("decode_ar_norm_tagged", 0) == 31*80*int(fused_peer), "融合单步归约归一化次数不符"
         check_decode(meta["mesh"], sample, train)
+        if meta["mesh"].get("train_allreduce", "off") != "off":
+            assert train.get("train_reduce", 0) == 160, "训练保序NVLink5归约次数应为160"
         learned = int(meta["mesh"].get("train_norm", False))
         assert train.get("tile_norm", 0) == train.get("rms_grad", 0) == 81*learned, "训练残差归一化次数错误"
         assert "head_phase" not in train and "delta_gates" not in train and "rms_grad" not in sample, "核角色错位"
@@ -276,7 +291,7 @@ if __name__ == "__main__":
     cli.add_argument("--fusion", choices=("off", "all"), default="off")
     b300_decode.arguments(cli)
     nvfp4.arguments(cli)
-    cli.add_argument("--decode-reduce", choices=("nccl", "unicast", "multicast"), default="nccl")
+    cli.add_argument("--decode-reduce", choices=PEER_MODES, default="nccl")
     cli.add_argument("--parallel-shared", action="store_true")
     cli.add_argument("--trace-group", action="store_true", help="同时记录四卡采样的到达时间")
     cli.add_argument("--worker", type=Path, help=argparse.SUPPRESS)

@@ -21,6 +21,7 @@ import torch.nn.functional as F
 from ablation import TP, v12
 from multimem import BARRIER_MS, LIBRARY, tp4_sum
 from b300_infer import PREFIX, Weights
+from b300_decode_shared import shared_decode_fused
 from b300_ep_dsmem import route_dsmem
 from b300_ep_nvfp4 import LayerNvfp4, project_nvfp4
 from prepare_assets import LAB
@@ -175,19 +176,21 @@ def count_layout(ids: torch.Tensor, rank: int, lib: ct.CDLL) -> Layout:
     return Layout(order, inverse, ends)
 
 
-def shared(x: torch.Tensor, shard: Shard) -> torch.Tensor | None:
+def shared(x: torch.Tensor, shard: Shard, fused: ct.CDLL | None = None) -> torch.Tensor | None:
     """背景：完整MLP有一个独立的共享专家。
     前因：4卡各自加入共享结果再做归约会把贡献放大4倍。
-    过程：只在指定卡做两个上投影、门控、下投影以及额外的标量门控。
-    后果：每词共享贡献恰好加入一次。
+    过程：只在指定卡计算共享分支，单步解码开启融合时改走两核零SplitK路径。
+    后果：每词共享贡献恰好加入一次且与原生逐位一致。
     """
     if shard.rank != shard.layer % TP:
         return None
     w = shard.weights
+    if fused is not None and x.size(0) == 64:
+        return shared_decode_fused(x, w["shared_expert.gate_proj.weight"], w["shared_expert.up_proj.weight"],
+                                   w["shared_expert.down_proj.weight"], w["shared_expert_gate.weight"], fused)
     gate = F.linear(x, w["shared_expert.gate_proj.weight"])
     up = F.linear(x, w["shared_expert.up_proj.weight"])
-    out = F.linear(F.silu(gate) * up, w["shared_expert.down_proj.weight"])
-    return F.linear(x, w["shared_expert_gate.weight"]).sigmoid() * out
+    return F.linear(x, w["shared_expert_gate.weight"]).sigmoid() * F.linear(F.silu(gate) * up, w["shared_expert.down_proj.weight"])
 
 
 def move(source: torch.Tensor, layout: Layout, lib: ct.CDLL, dispatch: bool,
@@ -269,7 +272,8 @@ def merge(rows: torch.Tensor, layout: Layout, prob: torch.Tensor, extra: torch.T
 
 @torch.no_grad()
 def local(x: torch.Tensor, shard: Shard, mode: str, dest: torch.Tensor,
-          side: torch.cuda.Stream | None = None, dsmem: ct.CDLL | None = None) -> Layout:
+          side: torch.cuda.Stream | None = None, dsmem: ct.CDLL | None = None,
+          route_gemm: bool = False, shared_lib: ct.CDLL | None = None) -> Layout:
     """背景：本卡的64个路由专家与轮转共享专家共同构成一份部分和。
     前因：派发表或权重静态化会让后续重放使用上一批路由。
     过程：侧流可提前计算本卡共享分支。主流并行做路由和分组投影，合并前等待侧流。
@@ -281,20 +285,17 @@ def local(x: torch.Tensor, shard: Shard, mode: str, dest: torch.Tensor,
     if overlap:
         assert side.device == x.device and side != main, "侧流须独立且在本卡"
         side.wait_stream(main)
-        with torch.cuda.stream(side):
-            extra = shared(x, shard)
+        with torch.cuda.stream(side): extra = shared(x, shard, shared_lib)
     use_vector = mode != "torch"
     if dsmem is not None and x.size(0) <= 64 and mode in ("hist", "warp"):
-        prob, _, order, inv, ends = route_dsmem(x, shard.weights["gate.weight"], shard.rank, dsmem)
+        prob, _, order, inv, ends = route_dsmem(x, shard.weights["gate.weight"], shard.rank, dsmem, route_gemm)
         layout = Layout(order, inv, ends)
     else:
         ids, prob = select(x, shard.weights["gate.weight"], shard.lib if mode == "warp" else None)
         layout = count_layout(ids, shard.rank, shard.lib) if mode in ("hist", "warp") else sorted_layout(ids, shard.rank)
     rows = project(x, layout, shard, use_vector)
-    if overlap:
-        main.wait_stream(side); extra.record_stream(main)
-    else:
-        extra = shared(x, shard)
+    if overlap: main.wait_stream(side); extra.record_stream(main)
+    else: extra = shared(x, shard, shared_lib)
     merge(rows, layout, prob, extra, dest, shard.lib, use_vector)
     return layout
 

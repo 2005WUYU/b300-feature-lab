@@ -157,7 +157,8 @@ class Combine(torch.autograd.Function):
         return dout, dp, dy if ctx.has_extra else None, None, None
 
 
-def fast_routed(x: torch.Tensor, shard: Shard, grad: ct.CDLL, side: torch.cuda.Stream | None) -> torch.Tensor:
+def fast_routed(x: torch.Tensor, shard: Shard, grad: ct.CDLL, side: torch.cuda.Stream | None,
+                out_ar: object | None = None) -> torch.Tensor:
     """背景：轮转共享分支只在归属卡计算。前因：主流先算完路由再算共享会拖延组内归约。
     过程：共享前向在侧流建图，主流负责路由，汇合前等待侧流并登记输出使用流。
     后果：框架在原前向流上反传，共享分支的梯度自动汇回输入。
@@ -180,4 +181,6 @@ def fast_routed(x: torch.Tensor, shard: Shard, grad: ct.CDLL, side: torch.cuda.S
         extra.record_stream(main)
     else:
         extra = shared(x, shard)
+    if out_ar is not None:
+        return out_ar.combine(out, prob, extra, layout, grad)
     return Combine.apply(out, prob, extra, layout, grad)

@@ -25,7 +25,8 @@ from b300_grpo_head import bind_grpo_head
 import b300_decode
 import b300_nvfp4_sync as nvfp4
 from b300_norm_grad import bind_train_norm
-from b300_peer import decode_peer
+from b300_peer import MODES as PEER_MODES, decode_peer
+from b300_train_ar import create_train_ar
 from b300_mesh import Mesh, check_replicas
 from b300_mlp import create, repack
 from b300_linear import MODES, Projections, create_projections, keys, verify_refresh
@@ -77,8 +78,8 @@ if __name__ == "__main__":
     parser.add_argument("--fusion", choices=FUSIONS, default="off", help="35B采样侧的残差、头部和线性门控融合")
     b300_decode.arguments(parser)
     nvfp4.arguments(parser)
-    parser.add_argument("--decode-reduce", choices=("nccl", "unicast", "multicast"), default="nccl",
-                        help="35B单步归约。单播和多播仅为本机实验，须通过组内自检，跨映射可见性未经通用证明")
+    parser.add_argument("--decode-reduce", choices=PEER_MODES, default="nccl",
+                        help="35B单步归约。单播、多播与融合版均为本机实验，须通过组内自检")
     parser.add_argument("--parallel-shared", action="store_true", help="35B采样及快速训练侧用独立流计算共享专家")
     parser.add_argument("--route", choices=("warp", "hist"), default="warp", help="35B采样的Top8实现")
     parser.add_argument("--transport", choices=("nccl", "mc", "hybrid"), default="nccl", help="35B采样两处残差归约")
@@ -139,14 +140,12 @@ if __name__ == "__main__":
                     mesh.grad = bind_grad()
                     if args.parallel_shared: mesh.side = torch.cuda.Stream()
                 if args.fast_grpo_head: mesh.head_lib = bind_grpo_head()
+                if args.train_allreduce != "off": mesh.train_ar = create_train_ar(group, args.train_allreduce)
                 trainer = mesh
             else:
-                mesh.route, mesh.method = args.route, args.transport
-                mesh.fusion = create_fusion(args.fusion)
-                mesh.decode = b300_decode.build(args)
-                mesh.peer = decode_peer(group, args.decode_reduce)
-                if args.parallel_shared:
-                    mesh.side = torch.cuda.Stream()
+                mesh.route, mesh.method, mesh.fusion = args.route, args.transport, create_fusion(args.fusion)
+                mesh.decode, mesh.peer = b300_decode.build(args), decode_peer(group, args.decode_reduce)
+                if args.parallel_shared: mesh.side = torch.cuda.Stream()
                 plan = mesh
         else:
             cfg, full = load_text(args.model_dir, device)
@@ -322,8 +321,9 @@ if __name__ == "__main__":
                                           fast_optim=args.fast_optim, fast_moe=args.fast_moe,
                                           decode_delta=args.decode_delta, decode_attn=args.decode_attn,
                                           decode_ab_fuse=args.decode_ab_fuse, decode_route_dsmem=args.decode_route_dsmem,
-                                          fast_grpo_head=args.fast_grpo_head, ep_nvfp4=args.ep_nvfp4,
-                                          compact_ipc=args.compact_ipc, ipc_chunk=args.ipc_chunk)
+                                          decode_route_gemm=args.decode_route_gemm, decode_shared_fuse=args.decode_shared_fuse,
+                                          fast_grpo_head=args.fast_grpo_head, train_allreduce=args.train_allreduce,
+                                          ep_nvfp4=args.ep_nvfp4, compact_ipc=args.compact_ipc, ipc_chunk=args.ipc_chunk)
         peak = torch.tensor([torch.cuda.max_memory_allocated()], device=device)
         peaks = peak.new_empty(WORLD)
         dist.all_gather_single(peaks, peak)

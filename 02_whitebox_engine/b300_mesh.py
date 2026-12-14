@@ -23,9 +23,10 @@ from b300_ep_nvfp4 import LayerNvfp4
 from b300_decode import DecodePlan
 from b300_fusion import Fusion, skip_norm
 from b300_norm_grad import TrainNorm
-from b300_peer import Peer, publish
+from b300_peer import FusedPeer, Peer, fused_skip, publish
 from b300_tp import PER_HEAD, REPLICATED, embed, exchange
 from b300_tp import select as split_attention
+from b300_train_ar import TrainAllReducePool
 
 SHARD_BYTES = 17372518816
 KV = (".self_attn.k_proj.weight", ".self_attn.v_proj.weight")
@@ -47,11 +48,12 @@ class Mesh:
     fusion: Fusion | None = None
     learn_norm: ct.CDLL | None = None
     side: torch.cuda.Stream | None = None
-    peer: Peer | None = None
+    peer: Peer | FusedPeer | None = None
     grad: ct.CDLL | None = None
     decode: DecodePlan | None = None
     route_ends: list | None = None
     head_lib: ct.CDLL | None = None
+    train_ar: TrainAllReducePool | None = None
 
 
 def load_parts(folder: Path, rank: int) -> tuple[dict, Weights]:
@@ -183,8 +185,17 @@ def routed_grad(x: torch.Tensor, shard: Shard) -> torch.Tensor:
     return combined.bfloat16()
 
 
+def _exchange(x: torch.Tensor, mesh: Mesh, reverse: bool) -> torch.Tensor:
+    """背景：训练可选择原生NCCL或32通道保序NVLink5全归约。
+    前因：前向与反向均须按同一边界语义分发，关闭时保持原调用链。
+    过程：若mesh.train_ar已启用则走保序对称池，否则调用原exchange。
+    后果：统一收口训练层内全部160次张量并行全归约边界。
+    """
+    return mesh.train_ar.exchange(x, reverse) if mesh.train_ar is not None else exchange(x, mesh.group, reverse)
+
+
 def experts(x: torch.Tensor, mesh: Mesh, layer: int, switch: Exchange | None,
-            peer: Peer | None = None) -> torch.Tensor:
+            peer: Peer | FusedPeer | None = None) -> torch.Tensor:
     """背景：完整隐状态在四卡复制，路由器按全部256个专家选择本卡槽。
     前因：分组投影后仍需合并各卡的局部和，每个词只加入一次共享专家。
     过程：训练采用可导紧凑行，采样采用全设备动态图，按开关选择归约原语。
@@ -194,36 +205,45 @@ def experts(x: torch.Tensor, mesh: Mesh, layer: int, switch: Exchange | None,
     flat = x.reshape(-1, width)  # [T,H | 9024,2048 | bf16 | 词优先]
     shard = mesh.shards[layer]
     if mesh.training:
-        local_x = exchange(flat, mesh.group, True)
+        local_x = _exchange(flat, mesh, True)
         if mesh.grad is None:
             contribution = routed_grad(local_x, shard)
         else:
-            contribution = fast_routed(local_x, shard, mesh.grad, mesh.side)
-        out = exchange(contribution, mesh.group, False)
+            contribution = fast_routed(local_x, shard, mesh.grad, mesh.side, mesh.train_ar)
+        out = _exchange(contribution, mesh, False)
     elif switch is None:
         out = torch.empty_like(flat)
-        dsmem = mesh.decode.dsmem if (mesh.decode is not None and flat.size(0) <= 64) else None
-        layout = local(flat, shard, mesh.route, out, mesh.side, dsmem)
+        dec = mesh.decode if (mesh.decode is not None and flat.size(0) <= 64) else None
+        layout = local(flat, shard, mesh.route, out, mesh.side,
+                       None if dec is None else dec.dsmem,
+                       False if dec is None else dec.route_gemm,
+                       None if dec is None else dec.shared)
         if mesh.route_ends is not None:
             mesh.route_ends.append(layout.ends)
         if peer is None:
             dist.all_reduce(out, group=mesh.group)
-        else:
+        elif isinstance(peer, Peer):
             out = publish(out, peer)
     else:
-        dsmem = mesh.decode.dsmem if (mesh.decode is not None and flat.size(0) <= 64) else None
-        local(flat, shard, mesh.route, switch.row, mesh.side, dsmem)
+        dec = mesh.decode if (mesh.decode is not None and flat.size(0) <= 64) else None
+        local(flat, shard, mesh.route, switch.row, mesh.side,
+              None if dec is None else dec.dsmem,
+              False if dec is None else dec.route_gemm,
+              None if dec is None else dec.shared)
         reduce(switch, "mc")
         out = switch.row
     return out.reshape(batch, length, width)  # [B,T,H | 64,141,2048 | bf16 | 连续]
 
 
-def skip(x: torch.Tensor, y: torch.Tensor | None, w: torch.Tensor, mesh: Mesh) -> tuple:
+def skip(x: torch.Tensor, y: torch.Tensor | None, w: torch.Tensor, mesh: Mesh,
+         peer: Peer | FusedPeer | None = None) -> tuple:
     """背景：专家层的输出与下一层的归一化只有一次残差相加的间隔。
     前因：把两步拆开放在循环末与循环首，无法合并相加和求均方。
-    过程：首层只归一化，后续复用剩余79处普通归一化和1处末层归一化。
-    后果：返回可独立用于残差和投影的张量，训练可另开有序反向。
+    过程：首层只归一化，融合解码归约直出双结果，训练可另开有序反向。
+    后果：返回可独立用于残差和投影的张量，全路径保持逐位对齐。
     """
+    if isinstance(peer, FusedPeer) and y is not None:
+        return fused_skip(x, y, w, peer)
     if mesh.learn_norm is not None:
         return TrainNorm.apply(x, y, w, mesh.learn_norm)
     plan = mesh.fusion
@@ -270,23 +290,23 @@ def mesh_hidden(ids: torch.Tensor, w: Weights, cfg: dict, mesh: Mesh,
     x, norm = skip(x, None, w["layers.0.input_layernorm.weight"], mesh)
     for i, kind in enumerate(cfg["layer_types"]):
         prefix = f"layers.{i}."
-        norm = exchange(norm, group, True)
+        norm = _exchange(norm, mesh, True)
         if kind == "linear_attention":
-            y = delta(norm, w, prefix + "linear_attn.", cache, position is not None, fusion=fusion, step=step)
+            y = delta(norm, w, prefix + "linear_attn.", cache, position is not None, fusion=fusion, step=step, out_ar=mesh.train_ar)
         else:
             y = full_attention(norm, w, prefix + "self_attn.", cos, sin, cache, position, fusion=fusion, step=step,
-                               prefill=cfg.get("prefill_attention"), gate_first=cfg.get("gate_first", False))
-        if peer is not None:
+                               prefill=cfg.get("prefill_attention"), gate_first=cfg.get("gate_first", False), out_ar=mesh.train_ar)
+        if isinstance(peer, Peer):
             y = publish(y, peer)
-        elif switch is None:
-            y = exchange(y, group, False)
-        else:
+        elif peer is None and switch is None:
+            y = _exchange(y, mesh, False)
+        elif peer is None:
             switch.row.copy_(y.flatten(0, 1))  # [T,H | 9024,2048 | bf16 | 词优先]
             reduce(switch, "mc")
             y = switch.row.reshape_as(x)  # [B,T,H | 64,141,2048 | bf16 | 连续]
-        x, norm = skip(x, y, w[prefix + "post_attention_layernorm.weight"], mesh)
+        x, norm = skip(x, y, w[prefix + "post_attention_layernorm.weight"], mesh, peer)
         key = f"layers.{i + 1}.input_layernorm.weight" if i < 39 else "norm.weight"
-        x, norm = skip(x, experts(norm, mesh, i, switch, peer), w[key], mesh)
+        x, norm = skip(x, experts(norm, mesh, i, switch, peer), w[key], mesh, peer)
         if mesh.states is not None and i < 39:
             mesh.states.append(x[:, -1].clone())
     output = norm

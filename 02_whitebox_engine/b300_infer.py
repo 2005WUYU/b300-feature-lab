@@ -20,7 +20,7 @@ from ablation import DENSE
 from b300_tp import embed, exchange
 from b300_decode import DecodePlan
 from b300_decode_ab import project_ab
-from b300_decode_delta import decode_delta
+from b300_decode_delta import decode_conv_delta, decode_delta
 from b300_decode_attn import decode_attn
 from b300_attention import Attention, attend
 from b300_fusion import Fusion, gates as delta_gates, phase as head_phase
@@ -101,7 +101,7 @@ def rms(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
 
 def delta(x: torch.Tensor, w: Weights, prefix: str, cache: Cache | None,
           decode: bool, projections: Projections | None = None, fusion: Fusion | None = None,
-          step: DecodePlan | None = None) -> torch.Tensor:
+          step: DecodePlan | None = None, out_ar: object | None = None) -> torch.Tensor:
     """背景：1条16个Token的输入投影后每行有8192个通道。
     前因：卷积按通道独立执行，Q与K各占2048个通道，V占4096个。
     过程：先卷积再三段切分，复制QK头匹配32个V头，按FP32衰减系数更新状态。
@@ -110,8 +110,18 @@ def delta(x: torch.Tensor, w: Weights, prefix: str, cache: Cache | None,
     batch, tokens, _ = x.shape
     common = pack_input(x, projections) if projections and projections.reuse else None
     qkv = linear(x, w, prefix + "in_proj_qkv.weight", projections, common)  # [B,T,2K+V | 1,16,8192 | bf16 | 末维连续]
-    channels = qkv.transpose(1, 2)  # [B,C,T | 1,8192,16 | bf16 | 通道连续]
     kernel = w[prefix + "conv1d.weight"][:, 0, :]  # [C,S | 8192,4 | bf16 | 行主序]
+    pair = None
+    if decode and step is not None and step.ab is not None:
+        pair = project_ab(x, w[prefix + "in_proj_a.weight"], w[prefix + "in_proj_b.weight"], step.ab)
+    if decode and step is not None and step.delta is not None and step.delta.conv:
+        if pair is None:
+            pair = F.linear(x, w[prefix + "in_proj_a.weight"]), F.linear(x, w[prefix + "in_proj_b.weight"])
+        z = linear(x, w, prefix + "in_proj_z.weight", projections, common)  # [B,T,V | 64,1,1024 | bf16 | 值头连续]
+        combined = decode_conv_delta(qkv, cache[prefix][0], kernel, pair[0], pair[1], w[prefix + "dt_bias"],
+                                     w[prefix + "A_log"], z, w[prefix + "norm.weight"], cache[prefix][1], step.delta)
+        return linear(combined, w, prefix + "out_proj.weight", projections)
+    channels = qkv.transpose(1, 2)  # [B,C,T | 1,8192,16 | bf16 | 通道连续]
     if decode:
         mixed = causal_conv1d_update(channels, cache[prefix][0], kernel, activation="silu")
     else:
@@ -120,19 +130,13 @@ def delta(x: torch.Tensor, w: Weights, prefix: str, cache: Cache | None,
     half = heads // 2
     width = half * LINEAR_HEAD
     token_rows = mixed.transpose(1, 2)  # [B,T,C | 1,16,8192 | bf16 | 末维连续]
-    # 背景：卷积在单步返回64行连续通道。前因：提前拆头会产生重复的Q与K。
-    # 过程：直接将原始2048列和两路投影交给递推。后果：只读写一次FP32状态。
-    pair = None
-    if decode and step is not None:
-        if step.ab is not None:
-            pair = project_ab(x, w[prefix + "in_proj_a.weight"], w[prefix + "in_proj_b.weight"], step.ab)
-        if step.delta is not None:
-            if pair is None:
-                pair = F.linear(x, w[prefix + "in_proj_a.weight"]), F.linear(x, w[prefix + "in_proj_b.weight"])
-            z = linear(x, w, prefix + "in_proj_z.weight", projections, common)  # [B,T,V | 64,1,1024 | bf16 | 值头连续]
-            combined = decode_delta(token_rows, pair[0], pair[1], w[prefix + "dt_bias"], w[prefix + "A_log"],
-                                    z, w[prefix + "norm.weight"], cache[prefix][1], step.delta)
-            return linear(combined, w, prefix + "out_proj.weight", projections)
+    if decode and step is not None and step.delta is not None:
+        if pair is None:
+            pair = F.linear(x, w[prefix + "in_proj_a.weight"]), F.linear(x, w[prefix + "in_proj_b.weight"])
+        z = linear(x, w, prefix + "in_proj_z.weight", projections, common)  # [B,T,V | 64,1,1024 | bf16 | 值头连续]
+        combined = decode_delta(token_rows, pair[0], pair[1], w[prefix + "dt_bias"], w[prefix + "A_log"],
+                                z, w[prefix + "norm.weight"], cache[prefix][1], step.delta)
+        return linear(combined, w, prefix + "out_proj.weight", projections)
     q, k, v = token_rows.split((width, width, 2 * width), dim=-1)  # [B,T,K或V | 1,16,2048或4096 | bf16 | 三段视图]
     q = q.reshape(batch, tokens, half, LINEAR_HEAD)  # [B,T,N,D | 1,16,16,128 | bf16 | 头维连续]
     k = k.reshape(batch, tokens, half, LINEAR_HEAD)  # [B,T,N,D | 1,16,16,128 | bf16 | 头维连续]
@@ -169,6 +173,8 @@ def delta(x: torch.Tensor, w: Weights, prefix: str, cache: Cache | None,
     assert norm.dtype == torch.float32 and norm.numel() == LINEAR_HEAD, "门控归一化直接乘128维FP32权重，禁止加1"
     gated = rms_norm_gated(out, gates, norm, None, activation="silu", eps=EPS)  # [BTN,D | 512,128 | bf16 | 行主序]
     combined = gated.reshape(batch, tokens, 2 * width)  # [B,T,V | 1,16,4096 | bf16 | 末维连续]
+    if out_ar is not None and projections is None:
+        return out_ar.project(combined, w[prefix + "out_proj.weight"])
     return linear(combined, w, prefix + "out_proj.weight", projections)
 
 
@@ -188,7 +194,7 @@ def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, 
                    cache: Cache | None, position: torch.Tensor | None,
                    projections: Projections | None = None, fusion: Fusion | None = None,
                    prefill: Attention | None = None, gate_first: bool = False,
-                   step: DecodePlan | None = None) -> torch.Tensor:
+                   step: DecodePlan | None = None, out_ar: object | None = None) -> torch.Tensor:
     """背景：Q投影每头512维，前256维是查询，后256维是输出门。
     前因：先在整行对半切分会把不同头的门与查询混合。
     过程：逐头分离并归一化Q与K，做部分旋转和因果注意力，再乘原始门的Sigmoid。
@@ -242,6 +248,8 @@ def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, 
     else:
         weighted = output * gate.sigmoid()  # [B,T,N,D | 1,16,16,256 | bf16 | 头内连续]
     joined = weighted.reshape(batch, tokens, heads * HEAD)  # [B,T,ND | 1,16,4096 | bf16 | 行主序]
+    if out_ar is not None and projections is None:
+        return out_ar.project(joined, w[prefix + "o_proj.weight"])
     return linear(joined, w, prefix + "o_proj.weight", projections)
 
 
