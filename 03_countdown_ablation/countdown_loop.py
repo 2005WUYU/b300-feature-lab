@@ -21,6 +21,7 @@ from b300_infer import load_text
 from b300_attention import MODES as ATTENTIONS, create as create_attention
 from b300_fusion import MODES as FUSIONS, create as create_fusion
 from b300_ep_grad import bind_grad
+import b300_decode
 from b300_norm_grad import bind_train_norm
 from b300_peer import decode_peer
 from b300_mesh import Mesh, SHARD_BYTES, check_replicas, load_mesh
@@ -72,6 +73,7 @@ if __name__ == "__main__":
     parser.add_argument("--gate-first", action="store_true", help="仅采样预填充时将连续输出门放在乘法左侧")
     parser.add_argument("--prefill-attention", choices=ATTENTIONS, default="sdpa", help="仅采样侧多词因果注意力")
     parser.add_argument("--fusion", choices=FUSIONS, default="off", help="35B采样侧的残差、头部和线性门控融合")
+    b300_decode.arguments(parser)
     parser.add_argument("--decode-reduce", choices=("nccl", "unicast", "multicast"), default="nccl",
                         help="35B单步归约。单播和多播仅为本机实验，须通过组内自检，跨映射可见性未经通用证明")
     parser.add_argument("--parallel-shared", action="store_true", help="35B采样及快速训练侧用独立流计算共享专家")
@@ -95,6 +97,7 @@ if __name__ == "__main__":
     assert not (args.pow2_activation or args.reuse_pack) or args.projections != "off", "打包对照需要NVFP4大投影"
     args.model_dir = args.model_dir or LAB / "models" / Path(args.model).name
     sparse = args.model == MOE
+    assert sparse or not b300_decode.flags(args), "融合解码仅支持35B"
     assert not sparse or args.projections == "off" and not args.mlp_step and not args.multimem, "35B使用独立的专家与归约选项"
     assert sparse or not args.direct_ipc, "直接导出仅为35B配置"
     assert not args.compare_ipc or args.direct_ipc, "交替计时需要启用直接导出"
@@ -140,6 +143,7 @@ if __name__ == "__main__":
             else:
                 mesh.route, mesh.method = args.route, args.transport
                 mesh.fusion = create_fusion(args.fusion)
+                mesh.decode = b300_decode.build(args)
                 mesh.peer = decode_peer(group, args.decode_reduce)
                 if args.parallel_shared:
                     mesh.side = torch.cuda.Stream()
@@ -314,7 +318,9 @@ if __name__ == "__main__":
                 start_info["mesh"] = dict(route=args.route, transport=args.transport, end_replicas=replicas,
                                           direct_ipc=args.direct_ipc, fusion=args.fusion, train_norm=args.train_norm,
                                           parallel_shared=args.parallel_shared, decode_reduce=args.decode_reduce,
-                                          fast_optim=args.fast_optim, fast_moe=args.fast_moe)
+                                          fast_optim=args.fast_optim, fast_moe=args.fast_moe,
+                                          decode_delta=args.decode_delta, decode_attn=args.decode_attn,
+                                          decode_ab_fuse=args.decode_ab_fuse)
         peak = torch.tensor([torch.cuda.max_memory_allocated()], device=device)
         peaks = peak.new_empty(WORLD)
         dist.all_gather_single(peaks, peak)

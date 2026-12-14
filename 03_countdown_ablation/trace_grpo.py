@@ -17,6 +17,7 @@ import sys
 import tempfile
 
 from ablation import MOE
+import b300_decode
 from prepare_assets import LAB, ROOT, check_storage
 
 LOOP = ROOT / "03_countdown_ablation/countdown_loop.py"
@@ -26,7 +27,7 @@ EP_KERNELS = ("select_ep8", "histogram", "place", "dispatch", "activate", "combi
 
 def launch(folder: Path, rank: int, backend: str, reuse: bool, direct: bool, fusion: str,
            train_norm: bool, parallel_shared: bool, decode_reduce: str, rht: bool,
-           fast_optim: bool, fast_moe: bool) -> None:
+           fast_optim: bool, fast_moe: bool, decode: list[str]) -> None:
     """背景：常规采集每组保留一张卡的时间线。定位晚到时保留全部采样卡的时间线。
     前因：直接把启动器放进分析器将收集所有卡，重复追踪还会放大时间线。
     过程：各进程透传相同参数，仅在指定卡启用Nsight的CUDA图节点追踪。
@@ -36,6 +37,7 @@ def launch(folder: Path, rank: int, backend: str, reuse: bool, direct: bool, fus
     cmd = [sys.executable, "-u", str(LOOP), "--steps", "6", "--trace-batch", "5", "--prefill", "shared",
            "--lr", "2e-7", "--seed", "2026"]
     if backend == "mesh":
+        cmd.extend(decode)
         cmd.extend(["--model", MOE, "--fusion", fusion, "--decode-reduce", decode_reduce])
         if fast_optim:
             cmd.append("--fast-optim")
@@ -78,7 +80,9 @@ def profile_stage(db: sqlite3.Connection, stage: str) -> dict:
         union += max(0, stop - max(start, end))
         end = max(stop, end)
         in_graph += int(bool(node))
-        if short in EP_KERNELS + ("warp_norm", "tile_norm", "head_phase", "delta_gates", "rms_grad", "tagged_sum", "parallel_sum"):
+        if short in ("decode_attn_kernel", "decode_combine_kernel", "decode_delta_kernel", "decode_ab_kernel"):
+            label = short
+        elif short in EP_KERNELS + ("warp_norm", "tile_norm", "head_phase", "delta_gates", "rms_grad", "tagged_sum", "parallel_sum"):
             label = short
         elif "prepare_grouped_gemm_data" in symbol:
             label = "grouped_setup"
@@ -123,6 +127,25 @@ def profile_stage(db: sqlite3.Connection, stage: str) -> dict:
                 counts=dict(names), sum_ns=dict(durations), copies=copies, api=api, grouped=grouped)
 
 
+def check_decode(mesh: dict, sample: dict, train: dict) -> None:
+    """背景：35B的首词由多词预填充给出，其余31个词各需30层递推与10层完整注意力。
+    前因：解码核未执行或误入训练都会改变工作量。
+    过程：按实际开关核对门控、更新、分片归约与小投影的发射数。
+    后果：即使训练或预填充保持原路径也能发现解码回退。
+    """
+    fused = mesh.get("fusion", "off") == "all"
+    delta = mesh.get("decode_delta", "off") != "off"
+    mode = mesh.get("decode_attn", "off")
+    expected = dict(tile_norm=2592 * fused, head_phase=320 * fused, delta_gates=(30 if delta else 960) * fused,
+                    decode_delta_kernel=930 * delta, decode_attn_kernel=310 * (mode != "off"),
+                    decode_combine_kernel=310 * mode.startswith("split"),
+                    decode_ab_kernel=930 * mesh.get("decode_ab_fuse", False))
+    for symbol, count in expected.items():
+        assert sample.get(symbol, 0) == count, f"{symbol}发射数异常"
+        if symbol.startswith("decode_"):
+            assert not train.get(symbol), "采样核意外进入训练"
+
+
 def analyze(folder: Path, backend: str) -> dict:
     """背景：第5批采样由一次预填充和31次解码组成，更新批有前向与两路反传。
     前因：同分跳步或漏掉一个投影会使计数失去可比性。
@@ -161,9 +184,7 @@ def analyze(folder: Path, backend: str) -> dict:
             if role.startswith("sampler"):
                 counts = info[role]["rollout"]["counts"]
                 assert counts.get("parallel_sum", 0) == 31*80*int(peer), "单步通信核次数不符"
-        fused = meta["mesh"].get("fusion", "off") == "all"
-        for symbol, count in (("tile_norm", 2592), ("head_phase", 320), ("delta_gates", 960)):
-            assert sample.get(symbol, 0) == count * int(fused), f"{symbol}融合次数错误"
+        check_decode(meta["mesh"], sample, train)
         learned = int(meta["mesh"].get("train_norm", False))
         assert train.get("tile_norm", 0) == train.get("rms_grad", 0) == 81*learned, "训练残差归一化次数错误"
         assert "head_phase" not in train and "delta_gates" not in train and "rms_grad" not in sample, "核角色错位"
@@ -213,11 +234,14 @@ if __name__ == "__main__":
     cli.add_argument("--fast-moe", action="store_true")
     cli.add_argument("--train-norm", action="store_true")
     cli.add_argument("--fusion", choices=("off", "all"), default="off")
+    b300_decode.arguments(cli)
     cli.add_argument("--decode-reduce", choices=("nccl", "unicast", "multicast"), default="nccl")
     cli.add_argument("--parallel-shared", action="store_true")
     cli.add_argument("--trace-group", action="store_true", help="同时记录四卡采样的到达时间")
     cli.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     args = cli.parse_args()
+    decode = b300_decode.flags(args)
+    assert args.backend == "mesh" or not decode, "融合解码只用于35B"
     if not __debug__ or os.environ.get("TMPDIR") != str(LAB / "tmp"):
         raise RuntimeError("需从run_local.sh启动且保留断言")
     check_storage(LAB / "runs", 5 << 30)
@@ -231,10 +255,11 @@ if __name__ == "__main__":
         ROLES.update({5: "sampler1", 6: "sampler2", 7: "sampler3"})
     if args.worker:
         launch(args.worker, int(os.environ["LOCAL_RANK"]), args.backend, args.reuse_pack, args.direct_ipc,
-               args.fusion, args.train_norm, args.parallel_shared, args.decode_reduce, args.rht, args.fast_optim, args.fast_moe)
+               args.fusion, args.train_norm, args.parallel_shared, args.decode_reduce, args.rht, args.fast_optim, args.fast_moe, decode)
     folder = Path(tempfile.mkdtemp(prefix="trace-grpo-", dir=LAB / "runs"))
     print(folder, flush=True)
     cmd = ["torchrun", "--standalone", "--nproc-per-node=8", __file__, "--worker", str(folder), "--backend", args.backend]
+    cmd.extend(decode)
     cmd.extend(["--fusion", args.fusion, "--decode-reduce", args.decode_reduce])
     if args.fast_optim:
         cmd.append("--fast-optim")

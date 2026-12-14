@@ -91,3 +91,62 @@ V1 将训练端从 `338.02 ms` 压至 `238.88 ms` 后，**采样端（`299.32 ms
 - **V2-A（`decode_attn.cu`，64 regs/0 spill，`LDG.E.ENL2.256` + `MUFU.EX2`）**：直击采样解码 #1 隐蔽黑洞（10 层 Full Attention Math-SDPA 退化 ~59.5 ms）。
 - **V2-B（`decode_delta.cu`，64 regs/0 spill，`LDG.E.ENL2.256`/`STG.E.256` + `MUFU.EX2`）**：直击 30 层 DeltaNet 状态 29.76 GB 拷贝与 5 核串行——单卡 30 层冷 L2 实测已率先跑出 **`48.674 → 16.452 us/层`（`2.96×` 提速，`4,079 GB/s` 达 `66.9%` SOL，预计直省 `~30 ms`）**，精度对齐至 1 ULP！
 - **V3（`ep_nvfp4.cu`，40/58/84 regs/0 spill，原生 `F2FP.F16.E2M1.UNPACK_B` + `FFMA2`）**：直击 35B 路由专家（单层 384 MiB → `108 MiB` 驻入 `126.5 MiB` 统一 L2）与 4 对卡 Direct-IPC（17.37 GB → `5.80 GB/卡` 压缩 `2.997×`）。
+
+---
+
+## 迭代 2（版本 V2）：35B 单步解码 Full Attention、原位 DeltaNet 与双路小投影融合（01:46Z–02:19Z，已完成审查与推送）
+
+> 详细实验数据与离线复算入口见 [V2_DECODE_OPT.md](V2_DECODE_OPT.md)，原始 16 MiB SFTP 证据包见 `.lab/exports/2026-12-14-v2-decode-opt/v2_decode_opt.tar.gz`（SHA256 `655be0a50c581fac3ed1585510faade58d2d67954e294593ea647cbb076985bc`）。
+
+### 1. 怎么想到可能出现什么问题 & 从何种 Trace 现象验证
+在 V1 将 35B 训练压至 `238.88 ms` 后，采样端（`299.32 ms`，其中 31 步解码 `283.38 ms`）成为整步最大瓶颈。逐层解剖基线 `sampler.sqlite` 的第 3 层 Full Attention 与第 1 层 Gated DeltaNet 解码时间线，精准锁定三处高杠杆黑洞：
+1. **10 层 Full Attention 退化为 Math FP32 SDPA（`60.64 ms`，8,060 个核）**：`F.scaled_dot_product_attention(..., attn_mask=mask, enable_gqa=True)` 在 `head_dim=256`、`H_q=4`、`H_kv=1`、`CAPACITY=256` 下每层发射 **26 个内部通用核**（KV 4 倍 GQA 复制 `7.62 ms`、KV 转 FP32 `23.65 ms`、缩放 `7.19 ms`、FP32 GEMV `10.34 ms`、掩码与 Softmax `6.80 ms`、KV `index_copy_` `1.92 ms`、门控 `2.07 ms`），而位置 160 时有效 KV 仅 10.55 MB。
+2. **30 层 Gated DeltaNet 5 核串行 + 29.76 GB 冗余状态拷贝（`27.32 ms` Trace / 冷 L2 实测 `31.33–48.13 us/层`）**：`delta_gates`（`2.01 ms`）+ `V` 连续化（`2.74 ms`）+ FLA `fused_recurrent`（`13.96 ms`）+ **`930 × 32 MiB = 29.76 GB` `cache[prefix][1].copy_(state)`（`6.53 ms`）** + `layer_norm_gated`（`2.07 ms`）。
+3. **30 层 `in_proj_a`/`in_proj_b` 小投影触发 `splitKreduce_kernel`（`10.51 ms`，3,720 个核）**：两路各仅 8 行×2048 列（合计 64 KiB 权重），却各发射一次 `nvjet_splitK` + `splitKreduce_kernel`。
+
+### 2. 考虑通过什么方式解决（并行预编译 + B300 特性映射）
+在 V1 运行期间已启动并行子 Agent 预编译并 SASS 验真三大内核，V1 推送后秒级合入并由 Codex 完成全网集成与 8 卡实测：
+1. **V2-A（[decode_attn.cu](../../../01_kernels_cute_ptx/decode_attn.cu) + [b300_decode_attn.py](../../../02_whitebox_engine/b300_decode_attn.py)）**：设备端读 `*position`（100% 兼容 CUDA Graph），唯一命中线程将新 KV 原地写入缓存并直供寄存器；4 个查询头经无 Bank 冲突 SMEM 共享单次 256-bit `LDG.E.ENL2.256` 读取的 KV；采用内联 PTX `ex2.approx.ftz.f32` + `rcp.approx.ftz.f32` 与转置归约在线 Softmax，并融合 `output * sigmoid(gate)` 直出 `[B, 1, 1024]`。同时支持 `single`（64 CTA×512 线程）与 `split2`（128 CTA×512 线程，匹配 148 SM 单波次）等模式。
+2. **V2-B（[decode_delta.cu](../../../01_kernels_cute_ptx/decode_delta.cu) + [b300_decode_delta.py](../../../02_whitebox_engine/b300_decode_delta.py)）**：1 CTA/（样本, V 头）共 512 CTA，半 Warp 覆盖一行 128 FP32，以原生 Blackwell 256-bit `ld.global.v8.f32` / `st.global.v8.f32` 单读单写 **严格原位更新** `[64, 8, 128, 128]` 状态（彻底消灭 `930 × 32 MiB` 拷贝），单核融合 QK L2-norm、`ex2` 衰减、`beta` 更新与非零中心 `rms_norm_gated`。
+3. **V2-C（[decode_ab.cu](../../../01_kernels_cute_ptx/decode_ab.cu) + [b300_decode_ab.py](../../../02_whitebox_engine/b300_decode_ab.py)）**：直接读取实时 IPC 指针 `wa`/`wb`（避免图捕获前拼接权重在第二步刷新后过期！），1,024 CTA 一步完成两路小投影，消灭 `1,860` 次 `splitKreduce_kernel`。
+
+### 3. 尝试解决过程中的真实试错、反例与精度深挖
+1. **`decode_attn.cu` 首测 `pos=1` 精度超标（根因定位与 100× 精度修复）**：GPU 4 首测触发 `single在pos=1精度超标`。定位确认并非索引或 KV 写错，而是 PyTorch `output * gate.sigmoid()` 先将 `output` 与 `sigmoid(gate)` 分别舍入至 BF16 再做 BF16 乘；原核在 FP32 相乘后舍入一次引入了 `3.26e-3` 相对误差底噪（`pos=1` 处 1 ULP = `0.0156 > 1e-2`）。改用 `__hmul2_rn(__floats2bfloat162_rn(o*inv_l), __floats2bfloat162_rn(sig))` 复现双舍入后，`rel_l2` 暴降 **~100×** 至 `4e-6 .. 6.4e-5`（`pos=0` 逐位一致）！
+2. **`decode_attn` `split2` 出现 16 B 栈帧与溢出**：原版 `__launch_bounds__(512, 2)` 迫使 `split2` 产生 16 B spill；放宽为每 SM 1 块后使用 96 寄存器、**0 B 栈帧/溢出**，`pos=159` 从 `9.118 → 9.018 us`（`pos=141..172` 较原生 `196.7 us` 快 **`21.5×–23.8×`**）。
+3. **`decode_delta` 寄存器内 BF16 舍入对齐与基线口径修正**：CPU 模拟及实测发现对 `beta` 与递推输出 `y` 在寄存器内做 `__float2bfloat16_rn` 后，`batch=1` 输出误差归 `0.0`、`batch=64` 仅 `1 ULP`（`state_max=6.7e-8`）。同时修正单卡对照口径：相对未融合分散门控提速 `2.96×`（`48.13 → 16.18 us`），相对 V1 已启用的 `delta_gates` 融合门控实测 **`31.33 → 16.25 us`（`1.93×`，`4,130 GB/s`，`67.7% SOL`）**。
+4. **`in_proj_a/b` 预拼接反例与 8 卡端到端权衡**：单卡实测即使免费预拼 `[16, 2048]` 权重做 1 次 `F.linear` 再切片连续化（`7.64 us`），反慢于两次原生调用（`7.37 us`）；自研双指针核 `decode_ab.cu` 降至 **`1.92 us`（`3.84×`）**。但在 8 卡整步中，`v2_both`（A+B，56 批）整步 `534.40 ms` 略优于 `v2_all`（A+B+C，84 批）`535.87 ms`（后者解码再省 `5.26 ms` 但因样本分叉导致训练批波动），两项独立开关均保留且客观透明记账。
+5. **跨模型精度边界透明披露**：固定前缀 31 步全词表复核显示，全开相对 V1 的 Top1 一致率在 `Qwen3.5-35B` 为 **`99.365%`**（2035/2048，固定 V1 胜出词 logp 最大差 `0.0988`，平均 KL `0.000343`），而在 `Qwen3.6-35B` 为 **`97.607%`**（1999/2048，最大差 `1.4647`，平均 KL `0.005259`）；三个开关保持默认关闭，等待后续 1,024 题独立质量评估。
+6. **GPU 6 并发监控抓拍**：第二轮 `v2_all_r2` 运行中总指挥在 GPU 6 触发的 30 秒 NCU 采集被 `active-pids.log` 精准抓拍（前 5 批 Rollout 升高至 232 ms 后恢复 210 ms），Codex 立即补跑干净的第 3 轮 `v2_all_r3` 并完整保留全部 3 轮原始记录供交叉复核。
+
+### 4. 得到的结果（4 卡整模 + 8 卡配对 + Nsight Systems 闭环）
+- **4 卡独立进程 35B 固定前缀（1 Prefill + 31 Decode）**：
+  - `Qwen3.5-35B`：Decode **`253.61 → 164.47 ms`（`-35.15%`，`-89.14 ms`）**，整批 **`293.12 → 203.97 ms`（`-30.41%`）**。
+  - `Qwen3.6-35B`：Decode **`272.86 → 184.31 ms`（`-32.45%`，`-88.55 ms`）**，整批 **`312.27 → 223.80 ms`（`-28.33%`）**。
+- **8 卡 35B 4+4 GRPO 配对实测（叠加在 V1 `--fast-optim --fast-moe` 之上，第 5–32 批稳态中位数）**：
+
+|配置|Decode ms|Rollout ms|Train ms|IPC ms|整步 ms|相对 V1 整步|相对 `d755a9b` 累计|八卡能耗 J/步|
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+|`d755a9b` 原始基线|284.62|300.34|338.02|31.85|719.50|—|—|2395.29|
+|V1 (`47245e8`)|283.38|299.32|238.88|31.85|619.59|—|-13.89%|2068.52|
+|V2 仅 DeltaNet|263.89|279.62|238.69|31.89|598.99|-3.32%|-16.75%|2013.34|
+|V2 仅 Attention|221.43|237.26|237.31|31.88|555.51|-10.34%|-22.79%|1880.27|
+|**V2-both (A+B，56批)**|**199.98**|**215.88**|**238.06**|**31.94**|**534.40**|**-13.75%**|**-25.73% (-185.1 ms)**|**1806.25**|
+|**V2-all (A+B+C，84批)**|**194.72**|**210.52**|**244.75**|**31.86**|**535.87**|**-13.51%**|**-25.52% (-183.6 ms)**|**1810.56 (-24.4%)**|
+
+- **第 5 批 Nsight Systems Trace 铁证（GPU4 解码）**：
+  - 解码总核数 **`55,056 → 42,036`（精确减少 `13,020` 次发射）**；
+  - `32 MiB` 状态 D2D 拷贝 **`930 次（6.53 ms，29.76 GB）→ 0`**；
+  - Full Attention 内部核 **`8,060 次（60.639 ms）→ 620 次（3.038 ms，19.96× 加速）`**；
+  - DeltaNet 递推+拷贝+归一化 **`27.316 ms → 13.351 ms`（`14.36 us/层`，`4,674.73 GB/s`，`76.63% SOL`）**；
+  - `in_proj_a/b` 小投影 **`10.505 ms → 2.004 ms`（`5.24×`）**；
+  - **门禁**：`check_readability_gate.py` 扫描 153 文件 **违规 0 项**；SFTP 证据包 `.lab/exports/2026-12-14-v2-decode-opt/v2_decode_opt.tar.gz`（16 MiB）SHA256 验证通过。
+
+### 5. 循环迭代：V2 之后的新瓶颈定位（转入版本 V3）
+查看 V2 之后的 GPU4 Trace（`trace-v2`）：
+- **第一大剩余解码瓶颈**：`device_kernel`（40 层 64 路由专家 BF16 `F.grouped_mm` 2,480 次 = **`59.63 ms`** + `prepare_grouped_gemm_data` ~`3.9 ms` + `activate` ~`3.6 ms` = **`~67 ms`**，占剩余解码 **34%**！）；
+- **第二大剩余跨卡同步瓶颈**：`17.37 GB/卡` BF16 Direct-IPC 刷新（**`31.86 ms`**）+ 逐字节 NCCL 核验（**`42.71 ms`**）= **`74.57 ms`**！
+- **并行预研已先期完成 V3 两轮内核演进与 NCU L2 实证**：
+  - **V3-iter1（CUDA 核 `FFMA2`）** 实测 `T=64` 冷 L2 `97.25 us`（`1.23×` vs BF16）、`T=512` `540.84 us`（`0.22×`），标度律诊断命中 **`11.9 TFLOP/s` CUDA 核反量化墙**；
+  - **V3-iter2（`HMMA.16816` W4A16 TensorCore + 原生 `F2FP.F16.E2M1` + 多 CTA 量化）** 突破算力墙：`T=64` 冷 L2 **`119.81 → 46.08 us`（`2.60×`）**、`T=256` 冷 L2 **`136.19 → 82.94 us`（`1.64×`）**、`T=512` 冷 L2 **`135.17 → 92.16 us`（`1.47×`）**，40 层量化从 `10.94 → 6.30 ms`（`1.74×`）；反例实测原生 `F2FP.F16.E2M1`（`37.9 us`）快于软件 `PRMT` LUT（`72.5 us`）`1.91×`；
+  - **NCU 硅片实测**：单层 DRAM 读 `405.15 → 114.12 MB`（**`3.55×`**）、写 `18.21 → 2.58 MB`（**`7.06×`**）；`T=64` 跨波次 Wave 2 `L2_hit` 从 BF16 `14.5%` 跃升至 **`37.98%`**（DRAM 读降至 **`54.69 MB`，`5.89×` 降幅**），同时观测到 B300 双 Die `2 × 63.25 MiB` L2 在工作集增至 64 专家（`108 MiB`）时的跨 Die 逐出边界。
+- 立即合入 V3 全部预验证模块，发起 **8 卡 35B NVFP4 路由专家 + `5.80 GB/卡` 流水线压缩 Direct-IPC** 终极实测！

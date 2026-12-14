@@ -18,6 +18,10 @@ import torch.nn.functional as F
 
 from ablation import DENSE
 from b300_tp import embed, exchange
+from b300_decode import DecodePlan
+from b300_decode_ab import project_ab
+from b300_decode_delta import decode_delta
+from b300_decode_attn import decode_attn
 from b300_attention import Attention, attend
 from b300_fusion import Fusion, gates as delta_gates, phase as head_phase
 from b300_mlp import Plan, mlp
@@ -96,7 +100,8 @@ def rms(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
 
 
 def delta(x: torch.Tensor, w: Weights, prefix: str, cache: Cache | None,
-          decode: bool, projections: Projections | None = None, fusion: Fusion | None = None) -> torch.Tensor:
+          decode: bool, projections: Projections | None = None, fusion: Fusion | None = None,
+          step: DecodePlan | None = None) -> torch.Tensor:
     """背景：1条16个Token的输入投影后每行有8192个通道。
     前因：卷积按通道独立执行，Q与K各占2048个通道，V占4096个。
     过程：先卷积再三段切分，复制QK头匹配32个V头，按FP32衰减系数更新状态。
@@ -115,19 +120,32 @@ def delta(x: torch.Tensor, w: Weights, prefix: str, cache: Cache | None,
     half = heads // 2
     width = half * LINEAR_HEAD
     token_rows = mixed.transpose(1, 2)  # [B,T,C | 1,16,8192 | bf16 | 末维连续]
+    # 背景：卷积在单步返回64行连续通道。前因：提前拆头会产生重复的Q与K。
+    # 过程：直接将原始2048列和两路投影交给递推。后果：只读写一次FP32状态。
+    pair = None
+    if decode and step is not None:
+        if step.ab is not None:
+            pair = project_ab(x, w[prefix + "in_proj_a.weight"], w[prefix + "in_proj_b.weight"], step.ab)
+        if step.delta is not None:
+            if pair is None:
+                pair = F.linear(x, w[prefix + "in_proj_a.weight"]), F.linear(x, w[prefix + "in_proj_b.weight"])
+            z = linear(x, w, prefix + "in_proj_z.weight", projections, common)  # [B,T,V | 64,1,1024 | bf16 | 值头连续]
+            combined = decode_delta(token_rows, pair[0], pair[1], w[prefix + "dt_bias"], w[prefix + "A_log"],
+                                    z, w[prefix + "norm.weight"], cache[prefix][1], step.delta)
+            return linear(combined, w, prefix + "out_proj.weight", projections)
     q, k, v = token_rows.split((width, width, 2 * width), dim=-1)  # [B,T,K或V | 1,16,2048或4096 | bf16 | 三段视图]
     q = q.reshape(batch, tokens, half, LINEAR_HEAD)  # [B,T,N,D | 1,16,16,128 | bf16 | 头维连续]
     k = k.reshape(batch, tokens, half, LINEAR_HEAD)  # [B,T,N,D | 1,16,16,128 | bf16 | 头维连续]
     v = v.reshape(batch, tokens, heads, LINEAR_HEAD)  # [B,T,N,D | 1,16,32,128 | bf16 | 头维连续]
     if fusion is not None and fusion.gates:
-        a = F.linear(x, w[prefix + "in_proj_a.weight"])
-        b = F.linear(x, w[prefix + "in_proj_b.weight"])
+        a = pair[0] if pair is not None else F.linear(x, w[prefix + "in_proj_a.weight"])
+        b = pair[1] if pair is not None else F.linear(x, w[prefix + "in_proj_b.weight"])
         q, k, g, beta = delta_gates(token_rows, a, b, w[prefix + "dt_bias"], w[prefix + "A_log"], fusion)
     else:
         q = q.repeat_interleave(2, dim=2)  # [B,T,N,D | 1,16,32,128 | bf16 | 相邻头复制]
         k = k.repeat_interleave(2, dim=2)  # [B,T,N,D | 1,16,32,128 | bf16 | 相邻头复制]
-        a = F.linear(x, w[prefix + "in_proj_a.weight"])  # [B,T,N | 1,16,32 | bf16 | 头连续]
-        beta = F.linear(x, w[prefix + "in_proj_b.weight"]).sigmoid()  # [B,T,N | 1,16,32 | bf16 | 头连续]
+        a = pair[0] if pair is not None else F.linear(x, w[prefix + "in_proj_a.weight"])  # [B,T,N | 1,16,32 | bf16 | 头连续]
+        beta = (pair[1] if pair is not None else F.linear(x, w[prefix + "in_proj_b.weight"])).sigmoid()  # [B,T,N | 1,16,32 | bf16 | 头连续]
         g = -w[prefix + "A_log"].exp() * F.softplus(a.float() + w[prefix + "dt_bias"])  # [B,T,N | 1,16,32 | fp32 | 头连续]
     if decode:
         out, state = fused_recurrent_gated_delta_rule(q, k, v, g=g, beta=beta, initial_state=cache[prefix][1],
@@ -169,7 +187,8 @@ def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tenso
 def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, sin: torch.Tensor,
                    cache: Cache | None, position: torch.Tensor | None,
                    projections: Projections | None = None, fusion: Fusion | None = None,
-                   prefill: Attention | None = None, gate_first: bool = False) -> torch.Tensor:
+                   prefill: Attention | None = None, gate_first: bool = False,
+                   step: DecodePlan | None = None) -> torch.Tensor:
     """背景：Q投影每头512维，前256维是查询，后256维是输出门。
     前因：先在整行对半切分会把不同头的门与查询混合。
     过程：逐头分离并归一化Q与K，做部分旋转和因果注意力，再乘原始门的Sigmoid。
@@ -202,6 +221,9 @@ def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, 
         if position is None:
             keys[:, :, :tokens].copy_(k)
             values[:, :, :tokens].copy_(v)
+        elif step is not None and step.attn is not None:
+            joined = decode_attn(q, k, v, projected, keys, values, position, step.attn)  # [B,T,ND | 64,1,1024 | bf16 | 头内连续]
+            return linear(joined, w, prefix + "o_proj.weight", projections)
         else:
             keys.index_copy_(2, position, k)
             values.index_copy_(2, position, v)

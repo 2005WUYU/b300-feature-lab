@@ -17,6 +17,7 @@ import torch
 import torch.distributed as dist
 
 from ablation import TP
+import b300_decode
 from b300_fusion import LIB as FUSED, create
 from b300_mesh import Mesh, load_mesh
 from b300_micro_rl import TIMEOUT
@@ -73,6 +74,7 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser()
     cli.add_argument("--reference", type=Path, required=True)
     cli.add_argument("--only", choices=OPTIONS, help="每次只捕获一种配置，用独立进程隔离组图引入的时延变化")
+    b300_decode.arguments(cli)
     args = cli.parse_args()
     if not __debug__ or os.environ.get("TMPDIR") != str(LAB / "tmp"):
         raise RuntimeError("需从run_local.sh启动且保留断言")
@@ -90,8 +92,13 @@ if __name__ == "__main__":
             print(folder, flush=True)
         ref, ids, words = inputs(args.reference, rank)
         cfg, w, wire, mesh = load_mesh(LAB / "models" / Path(ref["model"]).name, dist.group.WORLD)
+        # 背景：同一解码核要单独比较通信和共享专家。前因：改变算术顺序会混入数值偏差。
+        # 过程：基准与各通信组共用选中的解码计划。后果：保留全部252个张量的逐位检查。
+        mesh.decode = b300_decode.build(args)
         info = dict(reference=ref, library=hashlib.sha256(LIB.read_bytes()).hexdigest(),
                     fusion=hashlib.sha256(FUSED.read_bytes()).hexdigest(), variants={args.only: OPTIONS[args.only]} if args.only else OPTIONS)
+        if mesh.decode is not None:
+            info["decode"] = b300_decode.flags(args)
         graphs = check_and_capture(folder, ids, words, w, cfg, mesh, info)
         stats = benchmark(ids, w, cfg, mesh, fusion=True, prepared=graphs)
         if folder:

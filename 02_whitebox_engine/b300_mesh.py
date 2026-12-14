@@ -19,6 +19,7 @@ from ablation import TP
 from b300_ep import Exchange, LOCAL, Shard, WIDTH, allocate, bind, count_layout, local, reduce, select, shared
 from b300_infer import CAPACITY, EPS, HEAD, PREFIX, ROTARY, THETA, VOCAB, Cache, Weights, delta, full_attention, rms
 from b300_ep_grad import fast_routed
+from b300_decode import DecodePlan
 from b300_fusion import Fusion, skip_norm
 from b300_norm_grad import TrainNorm
 from b300_peer import Peer, publish
@@ -47,6 +48,7 @@ class Mesh:
     side: torch.cuda.Stream | None = None
     peer: Peer | None = None
     grad: ct.CDLL | None = None
+    decode: DecodePlan | None = None
 
 
 def load_parts(folder: Path, rank: int) -> tuple[dict, Weights]:
@@ -241,6 +243,7 @@ def mesh_hidden(ids: torch.Tensor, w: Weights, cfg: dict, mesh: Mesh,
     cos, sin = phase.cos().to(x.dtype), phase.sin().to(x.dtype)
     assert mesh.learn_norm is None or mesh.training, "反传融合只用于训练"
     peer = mesh.peer if position is not None else None
+    step = mesh.decode if position is not None else None
     assert peer is None or switch is None and not mesh.training, "对端交换仅用于独立解码"
     fusion = mesh.fusion
     assert fusion is None or not mesh.training and not torch.is_grad_enabled(), "融合仅供无梯度前向"
@@ -249,9 +252,9 @@ def mesh_hidden(ids: torch.Tensor, w: Weights, cfg: dict, mesh: Mesh,
         prefix = f"layers.{i}."
         norm = exchange(norm, group, True)
         if kind == "linear_attention":
-            y = delta(norm, w, prefix + "linear_attn.", cache, position is not None, fusion=fusion)
+            y = delta(norm, w, prefix + "linear_attn.", cache, position is not None, fusion=fusion, step=step)
         else:
-            y = full_attention(norm, w, prefix + "self_attn.", cos, sin, cache, position, fusion=fusion,
+            y = full_attention(norm, w, prefix + "self_attn.", cos, sin, cache, position, fusion=fusion, step=step,
                                prefill=cfg.get("prefill_attention"), gate_first=cfg.get("gate_first", False))
         if peer is not None:
             y = publish(y, peer)
