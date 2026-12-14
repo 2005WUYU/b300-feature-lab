@@ -296,7 +296,7 @@ Qwen3.5-35B-A3B-Base 的 40 层在八张 B300 上按 4+4 运行，使用 BF16、
 
 [8卡配对、全词表复核与Trace](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/V2_DECODE_OPT.md)　·　[离线核验](03_countdown_ablation/audit_decode_opt.py)　·　[长程优化记录](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/OPTIMIZATION_LOG.md)
 
-在V1最优配置上，35B-A3B单步解码通过`--decode-attn split2`、`--decode-delta warp8`与`--decode-ab-fuse`消除Math FP32 SDPA回退（8060核60.64ms降至620核3.04ms）、930次32MiB状态拷贝（29.76GB归零，14.36us/层达4674.73GB/s）及1860次小投影splitK归约。八卡稳态Rollout从299.32ms降至210.52ms（缩短29.67%），A+B整步534.40ms、A+B+C整步535.87ms（较d755a9b累计缩短25.52%至25.73%），能耗降12.47%。
+在V1最优配置上，35B-A3B单步解码通过`--decode-attn split2`、`--decode-delta warp8`与`--decode-ab-fuse`消除Math FP32 SDPA回退（8060核60.64ms降至620核3.04ms）、930次32MiB状态拷贝（29.06GiB归零，14.36us/层达4674.73GB/s）及1860次小投影splitK归约。八卡稳态Rollout从299.32ms降至210.52ms（缩短29.67%），A+B整步534.40ms、A+B+C整步535.87ms（较d755a9b累计缩短25.52%至25.73%），能耗降12.47%。
 
 独立四卡固定前缀对照中，Qwen3.5与Qwen3.6解码分别缩短35.15%和32.45%，Top1一致率99.365%和97.607%。三项开关均默认关闭，长程策略质量需另做独立评估。
 

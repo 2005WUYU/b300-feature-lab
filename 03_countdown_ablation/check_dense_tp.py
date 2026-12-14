@@ -15,7 +15,7 @@ import torch.distributed as dist
 import torch.nn.functional as F
 
 from ablation import DENSE, TP
-from b300_attention import CASES, create as attention_plan
+from b300_attention import MODES as ATTN_MODES, create as attention_plan
 from b300_infer import VOCAB, Weights, dense_hidden, load_text
 from b300_mlp import create, mlp, pack, pack_1d16, pack_decode, product, repack
 from b300_rollout import draw
@@ -149,7 +149,7 @@ if __name__ == "__main__":
             if args.attention:
                 swapped = dense_hidden(ids[:, :141], local, dict(cfg, gate_first=True), group)
                 assert torch.equal(swapped, h), "原生预填充交换门乘数后4B隐藏状态改变"
-                for name in CASES:
+                for name in (m for m in ATTN_MODES if m != "sdpa"):
                     plan = attention_plan(name)
                     plan.sample = []
                     local_cfg, state_cache = dict(cfg, prefill_attention=plan), {}

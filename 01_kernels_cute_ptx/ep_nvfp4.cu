@@ -40,7 +40,9 @@ __device__ __forceinline__ uint32_t cvt_e2m1_scaled(uint32_t word, int byte_idx,
 // 过程：将32位BF16x2无损位扩展为两个FP32，再转为FP16x2打包字写入共享内存。
 // 后果：整块权重循环内无需再次转换激活，且避免共享内存读取冲突。
 __device__ __forceinline__ uint32_t bf16x2_to_f16x2(uint32_t bf2) {
-    const __half2 h2 = __floats2half2_rn(__uint_as_float(bf2 << 16), __uint_as_float(bf2 & 0xffff0000u));
+    const float a = fminf(fmaxf(__uint_as_float(bf2 << 16), -65504.0f), 65504.0f);
+    const float b = fminf(fmaxf(__uint_as_float(bf2 & 0xffff0000u), -65504.0f), 65504.0f);
+    const __half2 h2 = __floats2half2_rn(a, b);
     return *reinterpret_cast<const uint32_t*>(&h2);
 }
 // 背景：NVFP4每16个权重共享一个刻度，恰好对齐m16n8k16张量核指令的K=16维度。

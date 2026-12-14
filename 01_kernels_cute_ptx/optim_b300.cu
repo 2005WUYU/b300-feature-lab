@@ -176,10 +176,11 @@ __global__ void adam_wire(const Param* table, const int* ids, float lr, float nu
         float g[width];
         read_grad(p, i, g);
         if (i + width > p.size) {
-            #pragma unroll
-            for (int k = 0; k < 8; ++k) {
-                const int col = i+k;
-                adam(p.master[col], p.first[col], p.second[col], g[k], step, corr);
+            const float* full = p.bucket ? p.bucket : (p.fp32 ? static_cast<const float*>(p.grad) : nullptr);
+            const BF* low = static_cast<const BF*>(p.grad);
+            for (int col = i; col < p.size; ++col) {
+                const float gv = full ? full[col] : float(low[col]);
+                adam(p.master[col], p.first[col], p.second[col], gv, step, corr);
                 if (p.fp32 == 1) static_cast<float*>(p.wire)[col] = p.master[col];
                 else static_cast<BF*>(p.wire)[col] = __float2bfloat16_rn(p.master[col]);
             }
@@ -207,9 +208,10 @@ __global__ void adam_wire(const Param* table, const int* ids, float lr, float nu
 }
 }  // namespace optim
 
-// 背景：两个桶共享参数表。前因：组大小不同。过程：先并行打包。后果：Python分别归约。
-extern "C" int pack(const optim::Param* table, cudaStream_t stream) {
-    optim::pack_grad<<<dim3(128,573),optim::threads,0,stream>>>(table);
+// 背景：两个桶共享参数表。前因：组大小不同。过程：按实际参数个数并行打包。后果：Python分别归约。
+extern "C" int pack(const optim::Param* table, int count, cudaStream_t stream) {
+    if (!table || count <= 0) return cudaErrorInvalidValue;
+    optim::pack_grad<<<dim3(128,count),optim::threads,0,stream>>>(table);
     return cudaGetLastError();
 }
 

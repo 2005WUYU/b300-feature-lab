@@ -22,7 +22,7 @@ import torch
 from torch.nn.attention import SDPBackend, sdpa_kernel
 import torch.nn.functional as F
 
-from b300_attention import CASES, LIB, attend, create
+from b300_attention import CASES, LIB, MODES, attend, create
 from prepare_assets import LAB, check_storage
 from verify_attention import precision, reference
 
@@ -30,7 +30,8 @@ BACKENDS = {"flash": SDPBackend.FLASH_ATTENTION, "cudnn": SDPBackend.CUDNN_ATTEN
             "efficient": SDPBackend.EFFICIENT_ATTENTION, "flash_expand": SDPBackend.FLASH_ATTENTION,
             "efficient_expand": SDPBackend.EFFICIENT_ATTENTION}
 PACK = {"fa4": None, "fa4_pack": True, "fa4_separate": False}
-NAMES = ("sdpa", *BACKENDS, *PACK, *CASES)
+CUSTOM = tuple(m for m in MODES if m != "sdpa")
+NAMES = ("sdpa", *BACKENDS, *PACK, *CUSTOM)
 
 
 def invoke(items: tuple, name: str, plans: dict) -> torch.Tensor:
@@ -40,7 +41,7 @@ def invoke(items: tuple, name: str, plans: dict) -> torch.Tensor:
     后果：所有候选从相同BF16原件开始，输出均为头在前的逻辑形状。
     """
     q, k, v = items
-    if name in CASES:
+    if name in CUSTOM:
         return attend(q, k, v, plans[name])
     if name in PACK:
         args = [x.transpose(1, 2) for x in items]  # [B,T,H,D | 64,173,4,256 | bf16 | 末维连续]
@@ -163,7 +164,7 @@ if __name__ == "__main__":
     check_storage(LAB / "runs", 1 << 30)
     torch.cuda.set_stream(torch.cuda.Stream())
     torch.set_grad_enabled(False)
-    plans = {name: create(name) for name in CASES}
+    plans = {name: create(name) for name in CUSTOM}
     if args.layout_check:
         print(json.dumps(layout_check(inputs("model64", args.model_input)), allow_nan=False))
     elif args.profile:

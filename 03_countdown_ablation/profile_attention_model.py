@@ -96,11 +96,12 @@ def measure(prompt: torch.Tensor, w: dict, cfg: dict, mesh: Mesh, copies: int, f
         decoder.graph.replay()
         words[step].copy_(decoder.ids[:, 0])
     records, modes = [], list(MODES)
+    span = len(modes)
     rng = random.Random(2026)
     for step in range(args.rounds + 1):
-        if step % 4 == 1:
+        if step % span == 1:
             rng.shuffle(modes)
-        offset = (step - 1) % 4 if step else 0
+        offset = (step - 1) % span if step else 0
         results = {}
         for name in modes[offset:] + modes[:offset]:
             with torch.cuda.nvtx.range(f"attention/{copies}/{name}"):
@@ -124,7 +125,7 @@ if __name__ == "__main__":
     cli.add_argument("--reference", type=Path, required=True)
     cli.add_argument("--reverse", action="store_true")
     cli.add_argument("--gate-first", action="store_true", help="仅交换预填充输出门两个乘数的顺序")
-    cli.add_argument("--rounds", type=int, default=16)
+    cli.add_argument("--rounds", type=int, default=4 * len(MODES))
     cli.add_argument("--trace", action="store_true", help="单独跟踪64个不同提示的预填充图")
     args = cli.parse_args()
     if not __debug__ or os.environ.get("TMPDIR") != str(LAB / "tmp"):
@@ -132,7 +133,7 @@ if __name__ == "__main__":
     check_storage(LAB / "runs", 1 << 30)
     rank = int(os.environ["LOCAL_RANK"])
     assert int(os.environ["WORLD_SIZE"]) == TP and rank == int(os.environ["RANK"]), "单机四卡"
-    assert args.rounds > 0 and args.rounds % 4 == 0, "需按4轮完整轮转"
+    assert args.rounds > 0 and args.rounds % len(MODES) == 0, "需按完整模式数轮转"
     torch.cuda.set_device(rank)
     torch.cuda.set_stream(torch.cuda.Stream())
     torch.set_grad_enabled(False)

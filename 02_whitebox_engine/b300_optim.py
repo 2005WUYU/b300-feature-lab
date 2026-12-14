@@ -8,6 +8,8 @@
 import ctypes as ct
 from dataclasses import dataclass
 import math
+import os
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -48,9 +50,9 @@ def wire_adam(w: Weights, masters: list, lr: float, replicas: int = 4) -> WireAd
     assert replicas in (1, 4), "只支持独立单卡对照与四卡实测"
     assert torch.cuda.get_device_capability() == (10, 3), "融合更新只编译了B300机器码"
     assert len(w) == len(masters) == 573 and w[HEAD] is not w["embed_tokens.weight"], "只接受35B独立输出头"
-    lib = ct.CDLL(str(LAB / "cache/optim_b300.so"))
+    lib = ct.CDLL(str(Path(os.environ.get("B300_KERNEL_DIR", LAB / "cache")) / "optim_b300.so"))
     ptr = ct.c_void_p
-    lib.pack.argtypes = [ptr, ptr]
+    lib.pack.argtypes = [ptr, ct.c_int, ptr]
     lib.check_grad.argtypes = [ptr, ptr, ct.c_int, ptr, ptr, ptr, ptr]
     lib.update_wire.argtypes = [ptr, ptr, ct.c_int, ct.c_float, ct.c_float, ptr]
     params, moments = list(w.items()), []
@@ -114,7 +116,7 @@ def apply_wire(opt: WireAdam, group: dist.ProcessGroup, pair: dist.ProcessGroup,
         assert p.numel() == 8 or addr % 32 == 0, f"{name}梯度未对齐32字节"
         rows[i, 4] = addr
     opt.table.copy_(opt.host, non_blocking=True)
-    packed = opt.lib.pack(table, stream)
+    packed = opt.lib.pack(table, len(opt.params), stream)
     assert packed == 0, "复制梯度打包失败"
     dist.all_reduce(opt.buckets[0], group=group)
     dist.all_reduce(opt.buckets[1], group=pair)

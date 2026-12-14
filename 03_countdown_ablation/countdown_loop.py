@@ -340,8 +340,8 @@ if __name__ == "__main__":
         if isinstance(plan, Projections):
             plan.refresh.reset()
         shard_size = wire.nbytes
-        if args.direct_ipc and training:
-            del mesh, trainer, local, weights, wire, optimizer
+        if args.direct_ipc and training: del mesh, trainer, local, weights, wire, optimizer
+        elif not training and args.compact_ipc == "pipelined": del mesh, plan, local, weights, wire, transfer
         nvfp4.close(rank, source, args.compact_ipc)
         if rank == 0:
             summarize(folder, records, args, shard_size, peaks.tolist(), manifests, start_info)

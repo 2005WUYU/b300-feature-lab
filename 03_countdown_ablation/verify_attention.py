@@ -25,7 +25,7 @@ def instructions() -> list:
     """背景：不同模板均含两次张量核乘法，函数总数无法区分A操作数。
     前因：只在整个库中搜索一次指令会把诊断实例误当成正式路径。
     过程：逐个解析模板维度和布尔值，检查发射次数、TMEM源、指数及访存。
-    后果：18个正式实例及12个诊断实例须各自符合物理开关。
+    后果：24个正式实例及18个诊断实例须各自符合物理开关。
     """
     output = subprocess.check_output(["cuobjdump", "--dump-sass", str(LIB)], text=True)
     data, seen = [], set()

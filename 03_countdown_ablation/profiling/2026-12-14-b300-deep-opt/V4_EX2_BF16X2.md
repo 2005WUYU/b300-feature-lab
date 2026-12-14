@@ -16,7 +16,7 @@ B300（`sm_103a`）相对早期Blackwell架构（`sm_100a`）不仅将每SM的`M
 
 编译产物`.lab/cache/attention.so`（`ptxas -v`与完整反汇编已归档至`.lab/exports/2026-12-14-v4-ex2-bf16x2/v4_ex2_bf16x2.tar.gz`）：
 - **零溢出验证**：全部42个核函数均满足`0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads`，`0 HGMMA`，`0 DFMA/DADD/DMUL`；`D256_N256_r1_e2`仅占**45个寄存器**（多项式版需151个）。
-- **SFU指令减半铁证**：`D256_N256_r1_e2`与`D256_N192_r1_e2`均精确发射**`32× MUFU.EX2.BF16x2`**、`0× MUFU.EX2`、`32× UTCHMMA`（含`16× UTCHMMA tmem[`）、`12× UTMALDG.4D`、`12× LDTM.x16`、`4× STTM.x8`，SFU发射槽精确压缩为标量`ex2`（`64× MUFU.EX2`）的一半。
+- **SFU指令减半铁证**：`D256_N256_r1_e2`精确发射**`32× MUFU.EX2.BF16x2`**、`0× MUFU.EX2`、`32× UTCHMMA`（含`16× UTCHMMA tmem[`），`D256_N192_r1_e2`精确发射**`32× MUFU.EX2.BF16x2`**、`0× MUFU.EX2`、`28× UTCHMMA`（含`12× UTCHMMA tmem[`），二者均含`12× UTMALDG.4D`、`12× LDTM.x16`、`4× STTM.x8`，SFU发射槽精确压缩为标量`ex2`（`64× MUFU.EX2`）的一半。
 - **全边界精度**：[verify_attention.py](../../verify_attention.py)通过全部40组`D∈{128,256}`、`T∈{2,127,128,129,141,173,192,193,255,256}`的紧凑与跨步GQA测试，`ex2_bf16x2`最坏相对L2为`0.002755`，最大概率绝对误差`0.001991`，最大行和误差`5.92e-8`，因果上三角全零。
 
 GPU 0与GPU 6独立运行[test_ex2_bf16x2.py](../../../01_kernels_cute_ptx/tests/test_ex2_bf16x2.py)（32轮正逆序ABBA，8次CUDAGraph重放，单位微秒）：

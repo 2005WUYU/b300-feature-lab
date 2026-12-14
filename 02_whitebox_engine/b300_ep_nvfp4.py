@@ -136,7 +136,8 @@ def project_nvfp4(x: torch.Tensor, layout: object, layer: LayerNvfp4,
         if code:
             raise RuntimeError(f"路由派发发射失败{code}")
     else:
-        rows = x.index_select(0, layout.order // TOP)
+        active = torch.arange(layout.order.numel(), device=x.device) < layout.ends[-1]
+        rows = x.index_select(0, (layout.order // TOP).masked_fill(~active, 0))
     if fused:
         hidden = grouped_gemv(rows, layer.gate_up, layout.ends, layer.lib, fused_silu=True)
     else:
