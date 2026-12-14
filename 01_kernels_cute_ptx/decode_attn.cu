@@ -189,6 +189,12 @@ __device__ __forceinline__ void run_groups(
 // 【片上物理坐标】每组256位宽加载8词KV并拆高低128位消Bank冲突，多组CTA终段复用共享区归约。
 // 【硬件同步不变量】单组用双缓冲与0号屏障，多组用命名屏障1至4；仅命中pos的唯一分片写回缓存。
 // 背景：每个批行可分为多个区间。前因：两分片时强制双块驻留发生16字节溢出。过程：放宽该分支的最小驻留约束。后果：各分片独立保留FP32分子与分母。
+// 【执行线程范围】阶段1全部线程完成KV扫描后触发后继，阶段2单Warp读部分和前等待。
+// 【片上物理坐标】纯SM硬件依赖控制指令，不占额外寄存器与共享内存。
+// 【硬件同步不变量】经cudaLaunchKernelEx的PDL属性启用，保证po/pm/pl可见后继续。
+__device__ __forceinline__ void pdl_trigger() { asm volatile("griddepcontrol.launch_dependents;" ::: "memory"); }
+__device__ __forceinline__ void pdl_wait() { asm volatile("griddepcontrol.wait;" ::: "memory"); }
+
 template<int Groups, int Stages, int FixedSplits, bool WritePartial>
 __global__ __launch_bounds__(Groups * 128, FixedSplits == 2 ? 1 : 8 / Groups) void decode_attn_kernel(
     const uint4* __restrict__ q, const Wide* __restrict__ kn, const Wide* __restrict__ vn,
@@ -214,6 +220,7 @@ __global__ __launch_bounds__(Groups * 128, FixedSplits == 2 ? 1 : 8 / Groups) vo
     const int ts = wid * quo + (wid < rem_w ? wid : rem_w), te = ts + quo + (wid < rem_w ? 1 : 0);
     run_groups<Groups, Stages>(kc, vc, kn, vn, smem.kv.k[grp], smem.kv.v[grp], b, cap, pos,
                                ts, te, ltid >> 4, ltid & 15, lane, blockIdx.z == 0, grp, q_f, o_f, mv, lv);
+    if constexpr (WritePartial) pdl_trigger();
     if constexpr (Groups > 1) {
         __syncthreads();
         if (grp > 0 && h < nh) {
@@ -253,8 +260,8 @@ __global__ __launch_bounds__(Groups * 128, FixedSplits == 2 ? 1 : 8 / Groups) vo
 }
 
 // 【执行线程范围】分片KV阶段2每个CTA为单Warp处理1个样本的1个查询头。
-// 【片上物理坐标】单趟在线合并各有效分片的8个FP32分子并按BF16舍入融合门控写出，零栈帧溢出。
-// 【硬件同步不变量】在阶段1之后于同一CUDA流顺序执行，跳过l为0的空分片避免无效读取。
+// 【片上物理坐标】在ACQBULK前先完成独立proj门控加载与8路Sigmoid，再合并分片写出。
+// 【硬件同步不变量】经PDL属性与阶段1尾端重叠，读po/pm/pl前以griddepcontrol.wait同步。
 __global__ __launch_bounds__(32, 8) void decode_combine_kernel(
     const float4* __restrict__ po, const float* __restrict__ pm, const float* __restrict__ pl,
     const uint4* __restrict__ proj, const int64_t* __restrict__ position, uint4* __restrict__ out,
@@ -262,6 +269,17 @@ __global__ __launch_bounds__(32, 8) void decode_combine_kernel(
     const int64_t pos64 = *position;
     if (pos64 < 0 || pos64 >= cap) return;
     const int idx = blockIdx.x, b = idx / nh, h = idx % nh, lane = threadIdx.x;
+    const int col_u4 = (lane & 15) * 2 + (lane >> 4), hi = b * nh + h;
+    B2 sig_b2[4];
+    const uint4 g_u4 = proj[(hi * 2 + 1) * 32 + col_u4];
+    const uint32_t* gp = reinterpret_cast<const uint32_t*>(&g_u4);
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) {
+        const float s0 = rcp_fast(1.0f + exp2_fast(__uint_as_float(gp[i] << 16) * NEG_LOG2E));
+        const float s1 = rcp_fast(1.0f + exp2_fast(__uint_as_float(gp[i] & 0xffff0000u) * NEG_LOG2E));
+        sig_b2[i] = __floats2bfloat162_rn(s0, s1);
+    }
+    pdl_wait();
     float o_f[8] = {}, m_max = -INFINITY, l_sum = 0.0f;
     for (int s = 0; s < splits; ++s) {
         const int mi = (b * splits + s) * nh + h;
@@ -276,7 +294,12 @@ __global__ __launch_bounds__(32, 8) void decode_combine_kernel(
         o_f[4] = fmaf(bw, p1.x, o_f[4] * a); o_f[5] = fmaf(bw, p1.y, o_f[5] * a);
         o_f[6] = fmaf(bw, p1.z, o_f[6] * a); o_f[7] = fmaf(bw, p1.w, o_f[7] * a);
     }
-    write_gated_out(proj, out, b, h, nh, lane, rcp_fast(l_sum), o_f);
+    const float inv_l = rcp_fast(l_sum);
+    uint4 o_u4;
+    B2* op = reinterpret_cast<B2*>(&o_u4);
+    #pragma unroll
+    for (int i = 0; i < 4; ++i) op[i] = __hmul2_rn(__floats2bfloat162_rn(o_f[2 * i] * inv_l, o_f[2 * i + 1] * inv_l), sig_b2[i]);
+    out[hi * 32 + col_u4] = o_u4;
 }
 
 // 背景：一层有4个查询头。前因：分片需要第二次归约。过程：按主机模式选择实例。后果：位置仍由每次图重放读取。
@@ -313,8 +336,13 @@ extern "C" int decode_attn_launch(
     }
     const cudaError_t err = cudaGetLastError();
     if (err != cudaSuccess) return err;
-    decode_combine_kernel<<<batch * nh, 32, 0, stream>>>((const float4*)po, (const float*)pm,
+    cudaLaunchConfig_t cfg = {};
+    cfg.gridDim = dim3(batch * nh); cfg.blockDim = dim3(32); cfg.stream = stream;
+    cudaLaunchAttribute attr[1];
+    attr[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
+    attr[0].val.programmaticStreamSerializationAllowed = 1;
+    cfg.attrs = attr; cfg.numAttrs = 1;
+    return cudaLaunchKernelEx(&cfg, decode_combine_kernel, (const float4*)po, (const float*)pm,
         (const float*)pl, (const uint4*)proj, (const int64_t*)pos, (uint4*)out, nh, cap, splits);
-    return cudaGetLastError();
 }
 } // namespace decode_attn

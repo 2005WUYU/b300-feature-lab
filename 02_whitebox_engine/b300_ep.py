@@ -21,6 +21,7 @@ import torch.nn.functional as F
 from ablation import TP, v12
 from multimem import BARRIER_MS, LIBRARY, tp4_sum
 from b300_infer import PREFIX, Weights
+from b300_ep_dsmem import route_dsmem
 from b300_ep_nvfp4 import LayerNvfp4, project_nvfp4
 from prepare_assets import LAB
 
@@ -252,8 +253,7 @@ def merge(rows: torch.Tensor, layout: Layout, prob: torch.Tensor, extra: torch.T
     assert all(t.is_contiguous() and t.dtype == torch.bfloat16 and t.device == rows.device for t in operands), "合并布局不符"
     if vector:
         code = lib.combine_ep(rows.data_ptr(), layout.inverse.data_ptr(), prob.data_ptr(),
-                              extra.data_ptr() if extra is not None else None, dest.data_ptr(),
-                              n, torch.cuda.current_stream().cuda_stream)
+                              extra.data_ptr() if extra is not None else None, dest.data_ptr(), n, torch.cuda.current_stream().cuda_stream)
         if code:
             raise RuntimeError(f"本地合并发射失败{code}")
     else:
@@ -269,7 +269,7 @@ def merge(rows: torch.Tensor, layout: Layout, prob: torch.Tensor, extra: torch.T
 
 @torch.no_grad()
 def local(x: torch.Tensor, shard: Shard, mode: str, dest: torch.Tensor,
-          side: torch.cuda.Stream | None = None) -> Layout:
+          side: torch.cuda.Stream | None = None, dsmem: ct.CDLL | None = None) -> Layout:
     """背景：本卡的64个路由专家与轮转共享专家共同构成一份部分和。
     前因：派发表或权重静态化会让后续重放使用上一批路由。
     过程：侧流可提前计算本卡共享分支。主流并行做路由和分组投影，合并前等待侧流。
@@ -283,13 +283,16 @@ def local(x: torch.Tensor, shard: Shard, mode: str, dest: torch.Tensor,
         side.wait_stream(main)
         with torch.cuda.stream(side):
             extra = shared(x, shard)
-    ids, prob = select(x, shard.weights["gate.weight"], shard.lib if mode == "warp" else None)
     use_vector = mode != "torch"
-    layout = count_layout(ids, shard.rank, shard.lib) if mode in ("hist", "warp") else sorted_layout(ids, shard.rank)
+    if dsmem is not None and x.size(0) <= 64 and mode in ("hist", "warp"):
+        prob, _, order, inv, ends = route_dsmem(x, shard.weights["gate.weight"], shard.rank, dsmem)
+        layout = Layout(order, inv, ends)
+    else:
+        ids, prob = select(x, shard.weights["gate.weight"], shard.lib if mode == "warp" else None)
+        layout = count_layout(ids, shard.rank, shard.lib) if mode in ("hist", "warp") else sorted_layout(ids, shard.rank)
     rows = project(x, layout, shard, use_vector)
     if overlap:
-        main.wait_stream(side)
-        extra.record_stream(main)
+        main.wait_stream(side); extra.record_stream(main)
     else:
         extra = shared(x, shard)
     merge(rows, layout, prob, extra, dest, shard.lib, use_vector)
@@ -321,10 +324,8 @@ def allocate(x: torch.Tensor, shard: Shard, group: dist.ProcessGroup) -> Exchang
     assert not mapping.offset and row.nbytes <= mapping.buffer_size, "多播映射范围不足"
     assert row.data_ptr() == mapping.buffer_ptrs[shard.rank], "写回地址与对称区不匹配"
     lib = ct.CDLL(str(LIBRARY))
-    lib.launch_tp4.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_int, ct.c_int, ct.c_void_p]
-    lib.launch_tp4.restype = ct.c_int
-    shard.lib.reduce_ep.argtypes = [ct.c_void_p, ct.c_int, ct.c_int, ct.c_void_p]
-    shard.lib.reduce_ep.restype = ct.c_int
+    lib.launch_tp4.argtypes, lib.launch_tp4.restype = [ct.c_void_p, ct.c_size_t, ct.c_int, ct.c_int, ct.c_void_p], ct.c_int
+    shard.lib.reduce_ep.argtypes, shard.lib.reduce_ep.restype = [ct.c_void_p, ct.c_int, ct.c_int, ct.c_void_p], ct.c_int
     return Exchange(row, group, mapping, lib, shard.lib)
 
 
@@ -342,8 +343,7 @@ def reduce(exchange: Exchange, method: str) -> None:
     else:
         assert method == "mc4" and row.data_ptr() == mapping.buffer_ptrs[group.rank()], "无效归约方式或地址"
         mapping.barrier(timeout_ms=BARRIER_MS)
-        stream = torch.cuda.current_stream(row.device).cuda_stream
-        status = exchange.wide.reduce_ep(mapping.multicast_ptr, row.size(0), group.rank(), stream)
+        status = exchange.wide.reduce_ep(mapping.multicast_ptr, row.size(0), group.rank(), torch.cuda.current_stream(row.device).cuda_stream)
         if status:
             raise RuntimeError(f"四向量多播失败{status}")
         mapping.barrier(timeout_ms=BARRIER_MS)

@@ -136,7 +136,7 @@ def bench_abba(batch: int, layers: int, rounds: int, fusion: Fusion | None) -> d
             for i in range(layers):
                 reference_delta(*slots[i], fusion) if name == "ref" else decode_delta(*slots[i], plans[name], outs[i])
         graphs[name] = graph
-    order = ("ref", "warp16", "warp8", "warp8", "warp16", "ref")
+    order = ("ref", *MODES, *reversed(MODES), "ref")
     records: dict[str, list[float]] = {n: [] for n in names}
     for r in range(rounds + 3):
         for name in order:

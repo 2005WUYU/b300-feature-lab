@@ -51,6 +51,7 @@ class Mesh:
     grad: ct.CDLL | None = None
     decode: DecodePlan | None = None
     route_ends: list | None = None
+    head_lib: ct.CDLL | None = None
 
 
 def load_parts(folder: Path, rank: int) -> tuple[dict, Weights]:
@@ -201,7 +202,8 @@ def experts(x: torch.Tensor, mesh: Mesh, layer: int, switch: Exchange | None,
         out = exchange(contribution, mesh.group, False)
     elif switch is None:
         out = torch.empty_like(flat)
-        layout = local(flat, shard, mesh.route, out, mesh.side)
+        dsmem = mesh.decode.dsmem if (mesh.decode is not None and flat.size(0) <= 64) else None
+        layout = local(flat, shard, mesh.route, out, mesh.side, dsmem)
         if mesh.route_ends is not None:
             mesh.route_ends.append(layout.ends)
         if peer is None:
@@ -209,7 +211,8 @@ def experts(x: torch.Tensor, mesh: Mesh, layer: int, switch: Exchange | None,
         else:
             out = publish(out, peer)
     else:
-        local(flat, shard, mesh.route, switch.row, mesh.side)
+        dsmem = mesh.decode.dsmem if (mesh.decode is not None and flat.size(0) <= 64) else None
+        local(flat, shard, mesh.route, switch.row, mesh.side, dsmem)
         reduce(switch, "mc")
         out = switch.row
     return out.reshape(batch, length, width)  # [B,T,H | 64,141,2048 | bf16 | 连续]

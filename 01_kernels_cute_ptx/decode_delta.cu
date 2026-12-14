@@ -6,8 +6,12 @@
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 #include <cstdint>
+#include "b300_ptx.cuh"
 
 namespace delta_v2 {
+using b300_ptx::l2_evict_first;
+using b300_ptx::mul2;
+using b300_ptx::fma2;
 using B = __nv_bfloat16;
 using B2 = __nv_bfloat162;
 
@@ -35,46 +39,46 @@ __device__ __forceinline__ float fast_exp(float x) {
     return out;
 }
 
-// 背景：单个状态行宽128个FP32即512字节，正好由半Warp16线程各读32字节覆盖。
-// 前因：普通指针逐项加载可能退化为窄访存，增加指令发射与地址寄存器占用。
-// 过程：显式发射全局256位向量加载指令，单次取回连续8个FP32到寄存器组。
-// 后果：整Warp单条指令连续读取1024字节，完全合并且零局部溢出。
+// 背景：30层状态合计960MiB远超L2容量，逐层流式读写会污染同层专家权重缓存。
+// 前因：默认缓存策略会挤出常驻L2的路由权重，且4至7号Warp在同步前长期空转。
+// 过程：创建evict_first描述符配合256字节预取，同时用双路FP32指令降低算术发射数。
+// 后果：与同步前提前加载结合可把long_scoreboard停顿压低近三成，且结果逐位一致。
 // 【执行线程范围】全部线程在状态读取阶段并行执行，每线程负责8个连续V列。
 // 【片上物理坐标】半Warp内lane模16对应8列一组，上下半Warp对应相邻两个K行。
 // 【硬件同步不变量】源地址按32字节对齐，读取期间无其他线程写同一元素。
-__device__ __forceinline__ void load256_f32(const float* src, float (&dst)[8]) {
-    asm volatile("ld.global.v8.f32 {%0,%1,%2,%3,%4,%5,%6,%7}, [%8];"
-        : "=f"(dst[0]), // %0:第0列状态FP32
-          "=f"(dst[1]), // %1:第1列状态FP32
-          "=f"(dst[2]), // %2:第2列状态FP32
-          "=f"(dst[3]), // %3:第3列状态FP32
-          "=f"(dst[4]), // %4:第4列状态FP32
-          "=f"(dst[5]), // %5:第5列状态FP32
-          "=f"(dst[6]), // %6:第6列状态FP32
-          "=f"(dst[7])  // %7:第7列状态FP32
-        : "l"(src)      // %8:32字节对齐的全局状态首地址
-        : "memory");
+template<bool Fast>
+__device__ __forceinline__ void load256_f32(const float* src, float (&dst)[8], uint64_t pol) {
+    if constexpr (Fast) {
+        asm volatile("ld.global.L2::cache_hint.L2::256B.v8.f32 {%0,%1,%2,%3,%4,%5,%6,%7}, [%8], %9;"
+            : "=f"(dst[0]), "=f"(dst[1]), "=f"(dst[2]), "=f"(dst[3]), // %0:第0列 // %1:第1列 // %2:第2列 // %3:第3列
+              "=f"(dst[4]), "=f"(dst[5]), "=f"(dst[6]), "=f"(dst[7])  // %4:第4列 // %5:第5列 // %6:第6列 // %7:第7列
+            : "l"(src), "l"(pol) : "memory" // %8:全局状态首地址 // %9:L2流式策略
+        );
+    } else {
+        asm volatile("ld.global.v8.f32 {%0,%1,%2,%3,%4,%5,%6,%7}, [%8];"
+            : "=f"(dst[0]), "=f"(dst[1]), "=f"(dst[2]), "=f"(dst[3]), // %0:第0列 // %1:第1列 // %2:第2列 // %3:第3列
+              "=f"(dst[4]), "=f"(dst[5]), "=f"(dst[6]), "=f"(dst[7])  // %4:第4列 // %5:第5列 // %6:第6列 // %7:第7列
+            : "l"(src) : "memory" // %8:全局状态首地址
+        );
+    }
 }
 
-// 背景：更新后的状态必须直接覆盖原缓存地址，彻底省去32MiB设备复制。
-// 前因：拆分四次标量或两次128位写回会加倍访存发射并拉高寄存器峰值。
-// 过程：沿用与读取完全一致的256位地址布局，单条指令原位写回8个FP32。
-// 后果：整层状态HBM流量严格等于1次读加1次写，无额外临时状态缓冲。
 // 【执行线程范围】全部线程在状态更新阶段并行执行，与读取线程一一对应。
 // 【片上物理坐标】每线程独占同一批K行与连续8列V，无跨线程写冲突。
 // 【硬件同步不变量】目标地址按32字节对齐，仅在全CTA完成delta归约后写回。
-__device__ __forceinline__ void store256_f32(float* dst, const float (&val)[8]) {
-    asm volatile("st.global.v8.f32 [%0], {%1,%2,%3,%4,%5,%6,%7,%8};"
-        :: "l"(dst),    // %0:32字节对齐的全局状态首地址
-           "f"(val[0]), // %1:第0列更新后状态FP32
-           "f"(val[1]), // %2:第1列更新后状态FP32
-           "f"(val[2]), // %3:第2列更新后状态FP32
-           "f"(val[3]), // %4:第3列更新后状态FP32
-           "f"(val[4]), // %5:第4列更新后状态FP32
-           "f"(val[5]), // %6:第5列更新后状态FP32
-           "f"(val[6]), // %7:第6列更新后状态FP32
-           "f"(val[7])  // %8:第7列更新后状态FP32
-        : "memory");
+template<bool Fast>
+__device__ __forceinline__ void store256_f32(float* dst, const float (&val)[8], uint64_t pol) {
+    if constexpr (Fast) {
+        asm volatile("st.global.L2::cache_hint.v8.f32 [%0], {%1,%2,%3,%4,%5,%6,%7,%8}, %9;"
+            :: "l"(dst), "f"(val[0]), "f"(val[1]), "f"(val[2]), "f"(val[3]), // %0:状态地址 // %1:第0列 // %2:第1列 // %3:第2列 // %4:第3列
+               "f"(val[4]), "f"(val[5]), "f"(val[6]), "f"(val[7]), "l"(pol) : "memory" // %5:第4列 // %6:第5列 // %7:第6列 // %8:第7列 // %9:L2策略
+        );
+    } else {
+        asm volatile("st.global.v8.f32 [%0], {%1,%2,%3,%4,%5,%6,%7,%8};"
+            :: "l"(dst), "f"(val[0]), "f"(val[1]), "f"(val[2]), "f"(val[3]), // %0:状态地址 // %1:第0列 // %2:第1列 // %3:第2列 // %4:第3列
+               "f"(val[4]), "f"(val[5]), "f"(val[6]), "f"(val[7]) : "memory" // %5:第4列 // %6:第5列 // %7:第6列 // %8:第7列
+        );
+    }
 }
 
 __device__ __forceinline__ float warp_sum(float x) {
@@ -178,7 +182,7 @@ __device__ __forceinline__ void publish(float (&acc)[8], float* dest, int vg, in
 // 【执行线程范围】每个CTA含WARPS个Warp对应单条样本单值头，共batch乘8个CTA。
 // 【片上物理坐标】前四Warp准备QKV与门控；全员按半Warp覆盖128列V，每线程驻留K_ITERS乘8个状态元素。
 // 【硬件同步不变量】四次块内屏障依次界定QKV发布、v_pred归约、delta广播与输出y归约，最后Warp0独立写出。
-template<int WARPS>
+template<int WARPS, bool Fast>
 __global__ __launch_bounds__(WARPS * 32, 2)
 void decode_delta_kernel(
     const B* __restrict__ qkv, const B* __restrict__ a, const B* __restrict__ b_in,
@@ -186,44 +190,44 @@ void decode_delta_kernel(
     const B* __restrict__ z, const float* __restrict__ norm_w,
     float* __restrict__ state, B* __restrict__ out) {
     constexpr int kIters = kHeadDim / (WARPS * 2);
-    __shared__ float q_smem[kHeadDim];
-    __shared__ float k_smem[kHeadDim];
-    __shared__ float v_smem[kHeadDim];
-    __shared__ float red[WARPS][kHeadDim];
-    __shared__ float s_decay;
-    __shared__ float s_beta;
-
-    const int tid = threadIdx.x;
-    const int warp = tid >> 5;
-    const int lane = tid & 31;
-    const int cta = blockIdx.x;
-    prepare_head(qkv, a, b_in, dt_bias, a_log, q_smem, k_smem, v_smem, s_decay, s_beta);
-    __syncthreads();
-
-    const int half = lane >> 4;
-    const int vg = lane & 15;
-    const int k_base = warp * (kIters * 2) + half;
+    __shared__ float q_smem[kHeadDim], k_smem[kHeadDim], v_smem[kHeadDim], red[WARPS][kHeadDim], s_decay, s_beta;
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, cta = blockIdx.x;
+    const int half = lane >> 4, vg = lane & 15, k_base = warp * (kIters * 2) + half;
     float* s_row0 = state + static_cast<size_t>(cta) * (kHeadDim * kHeadDim) + k_base * kHeadDim + vg * 8;
-
+    const uint64_t pol = Fast ? l2_evict_first() : 0ull;
     float s_reg[kIters][8];
-    #pragma unroll
-    for (int r = 0; r < kIters; ++r) {
-        load256_f32(s_row0 + r * (2 * kHeadDim), s_reg[r]);
+    prepare_head(qkv, a, b_in, dt_bias, a_log, q_smem, k_smem, v_smem, s_decay, s_beta);
+    if constexpr (Fast) {
+        #pragma unroll
+        for (int r = 0; r < kIters; ++r) load256_f32<true>(s_row0 + r * (2 * kHeadDim), s_reg[r], pol);
+        __syncthreads();
+    } else {
+        __syncthreads();
+        #pragma unroll
+        for (int r = 0; r < kIters; ++r) load256_f32<false>(s_row0 + r * (2 * kHeadDim), s_reg[r], pol);
     }
     const float decay = s_decay;
     float acc[8];
     #pragma unroll
     for (int r = 0; r < kIters; ++r) {
         const float kv = k_smem[k_base + r * 2];
-        #pragma unroll
-        for (int j = 0; j < 8; ++j) {
-            s_reg[r][j] *= decay;
-            acc[j] = (r == 0) ? (s_reg[r][j] * kv) : fmaf(s_reg[r][j], kv, acc[j]);
+        if constexpr (Fast) {
+            #pragma unroll
+            for (int j = 0; j < 8; j += 2) {
+                mul2(s_reg[r][j], s_reg[r][j + 1], decay, decay, s_reg[r][j], s_reg[r][j + 1]);
+                if (r == 0) mul2(s_reg[r][j], s_reg[r][j + 1], kv, kv, acc[j], acc[j + 1]);
+                else fma2(s_reg[r][j], s_reg[r][j + 1], kv, kv, acc[j], acc[j + 1], acc[j], acc[j + 1]);
+            }
+        } else {
+            #pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                s_reg[r][j] *= decay;
+                acc[j] = (r == 0) ? (s_reg[r][j] * kv) : fmaf(s_reg[r][j], kv, acc[j]);
+            }
         }
     }
     publish(acc, red[warp], vg, half);
     __syncthreads();
-
     if (tid < kHeadDim) {
         float pred = 0.0f;
         #pragma unroll
@@ -231,26 +235,34 @@ void decode_delta_kernel(
         v_smem[tid] = s_beta * (v_smem[tid] - pred);
     }
     __syncthreads();
-
     const float4 d0 = reinterpret_cast<const float4*>(&v_smem[vg * 8])[0];
     const float4 d1 = reinterpret_cast<const float4*>(&v_smem[vg * 8])[1];
     const float delta[8] = {d0.x, d0.y, d0.z, d0.w, d1.x, d1.y, d1.z, d1.w};
     #pragma unroll
     for (int r = 0; r < kIters; ++r) {
         const int k_row = k_base + r * 2;
-        const float kv = k_smem[k_row];
-        const float qv = q_smem[k_row];
-        #pragma unroll
-        for (int j = 0; j < 8; ++j) {
-            const float sn = fmaf(kv, delta[j], s_reg[r][j]);
-            s_reg[r][j] = sn;
-            acc[j] = (r == 0) ? (sn * qv) : fmaf(sn, qv, acc[j]);
+        const float kv = k_smem[k_row], qv = q_smem[k_row];
+        if constexpr (Fast) {
+            #pragma unroll
+            for (int j = 0; j < 8; j += 2) {
+                float sn0, sn1;
+                fma2(kv, kv, delta[j], delta[j + 1], s_reg[r][j], s_reg[r][j + 1], sn0, sn1);
+                s_reg[r][j] = sn0; s_reg[r][j + 1] = sn1;
+                if (r == 0) mul2(sn0, sn1, qv, qv, acc[j], acc[j + 1]);
+                else fma2(sn0, sn1, qv, qv, acc[j], acc[j + 1], acc[j], acc[j + 1]);
+            }
+        } else {
+            #pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                const float sn = fmaf(kv, delta[j], s_reg[r][j]);
+                s_reg[r][j] = sn;
+                acc[j] = (r == 0) ? (sn * qv) : fmaf(sn, qv, acc[j]);
+            }
         }
-        store256_f32(s_row0 + r * (2 * kHeadDim), s_reg[r]);
+        store256_f32<Fast>(s_row0 + r * (2 * kHeadDim), s_reg[r], pol);
     }
     publish(acc, red[warp], vg, half);
     __syncthreads();
-
     emit_head<WARPS>(red, z, norm_w, out);
 }
 
@@ -260,31 +272,21 @@ extern "C" int decode_delta(
     const void* z, const void* norm_w,
     void* state, void* out,
     int batch, int mode, cudaStream_t stream) {
-    if (!qkv || !a || !b || !dt_bias || !a_log || !z || !norm_w || !state || !out) {
-        return cudaErrorInvalidValue;
-    }
+    if (!qkv || !a || !b || !dt_bias || !a_log || !z || !norm_w || !state || !out) return cudaErrorInvalidValue;
     if (batch < 1 || batch > 65536) return cudaErrorInvalidValue;
     if ((uintptr_t(qkv) | uintptr_t(z) | uintptr_t(out)) % 8) return cudaErrorInvalidValue;
     if ((uintptr_t(a) | uintptr_t(b) | uintptr_t(dt_bias)) % 2) return cudaErrorInvalidValue;
-    if (uintptr_t(a_log) % 4 || uintptr_t(norm_w) % 16 || uintptr_t(state) % 32) {
-        return cudaErrorInvalidValue;
-    }
+    if (uintptr_t(a_log) % 4 || uintptr_t(norm_w) % 16 || uintptr_t(state) % 32) return cudaErrorInvalidValue;
     const int grid = batch * kValueHeads;
-    if (mode == 0) {
-        decode_delta_kernel<16><<<grid, 512, 0, stream>>>(
-            static_cast<const B*>(qkv), static_cast<const B*>(a), static_cast<const B*>(b),
-            static_cast<const B*>(dt_bias), static_cast<const float*>(a_log),
-            static_cast<const B*>(z), static_cast<const float*>(norm_w),
-            static_cast<float*>(state), static_cast<B*>(out));
-    } else if (mode == 1) {
-        decode_delta_kernel<8><<<grid, 256, 0, stream>>>(
-            static_cast<const B*>(qkv), static_cast<const B*>(a), static_cast<const B*>(b),
-            static_cast<const B*>(dt_bias), static_cast<const float*>(a_log),
-            static_cast<const B*>(z), static_cast<const float*>(norm_w),
-            static_cast<float*>(state), static_cast<B*>(out));
-    } else {
-        return cudaErrorInvalidValue;
-    }
+    auto qk = static_cast<const B*>(qkv), aa = static_cast<const B*>(a), bb = static_cast<const B*>(b);
+    auto db = static_cast<const B*>(dt_bias), zz = static_cast<const B*>(z);
+    auto al = static_cast<const float*>(a_log), nw = static_cast<const float*>(norm_w);
+    auto st = static_cast<float*>(state);
+    auto oo = static_cast<B*>(out);
+    if (mode == 0) decode_delta_kernel<16, false><<<grid, 512, 0, stream>>>(qk, aa, bb, db, al, zz, nw, st, oo);
+    else if (mode == 1) decode_delta_kernel<8, false><<<grid, 256, 0, stream>>>(qk, aa, bb, db, al, zz, nw, st, oo);
+    else if (mode == 2) decode_delta_kernel<8, true><<<grid, 256, 0, stream>>>(qk, aa, bb, db, al, zz, nw, st, oo);
+    else return cudaErrorInvalidValue;
     return cudaGetLastError();
 }
 } // namespace delta_v2

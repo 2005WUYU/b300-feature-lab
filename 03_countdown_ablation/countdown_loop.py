@@ -21,6 +21,7 @@ from b300_infer import load_text
 from b300_attention import MODES as ATTENTIONS, create as create_attention
 from b300_fusion import MODES as FUSIONS, create as create_fusion
 from b300_ep_grad import bind_grad
+from b300_grpo_head import bind_grpo_head
 import b300_decode
 import b300_nvfp4_sync as nvfp4
 from b300_norm_grad import bind_train_norm
@@ -133,12 +134,11 @@ if __name__ == "__main__":
             cfg, weights, wire, mesh, source, transfer = nvfp4.open_mesh(args, rank, group)
             if training:
                 mesh.training, mesh.pair = True, pairs[rank // 2]
-                if args.train_norm:
-                    mesh.learn_norm = bind_train_norm()
+                if args.train_norm: mesh.learn_norm = bind_train_norm()
                 if args.fast_moe:
                     mesh.grad = bind_grad()
-                    if args.parallel_shared:
-                        mesh.side = torch.cuda.Stream()
+                    if args.parallel_shared: mesh.side = torch.cuda.Stream()
+                if args.fast_grpo_head: mesh.head_lib = bind_grpo_head()
                 trainer = mesh
             else:
                 mesh.route, mesh.method = args.route, args.transport
@@ -321,7 +321,8 @@ if __name__ == "__main__":
                                           parallel_shared=args.parallel_shared, decode_reduce=args.decode_reduce,
                                           fast_optim=args.fast_optim, fast_moe=args.fast_moe,
                                           decode_delta=args.decode_delta, decode_attn=args.decode_attn,
-                                          decode_ab_fuse=args.decode_ab_fuse, ep_nvfp4=args.ep_nvfp4,
+                                          decode_ab_fuse=args.decode_ab_fuse, decode_route_dsmem=args.decode_route_dsmem,
+                                          fast_grpo_head=args.fast_grpo_head, ep_nvfp4=args.ep_nvfp4,
                                           compact_ipc=args.compact_ipc, ipc_chunk=args.ipc_chunk)
         peak = torch.tensor([torch.cuda.max_memory_allocated()], device=device)
         peaks = peak.new_empty(WORLD)

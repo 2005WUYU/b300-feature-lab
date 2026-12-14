@@ -9,7 +9,9 @@
 #include <cuda_fp8.h>
 #include <cuda_runtime.h>
 #include <cstdint>
+#include "b300_ptx.cuh"
 namespace ep4 {
+using b300_ptx::pdl_trigger; using b300_ptx::pdl_wait; using b300_ptx::l2_evict_last; using b300_ptx::ld_wt_l2; using b300_ptx::launch_pdl;
 using Vec = ulonglong4_32a;
 constexpr int q_threads = 256;
 constexpr int q_p1_tiles = 8;
@@ -19,18 +21,15 @@ __device__ uint32_t g_peaks[256 * q_p1_tiles];
 // 前因：先升FP32再乘加会触发大量标量转换指令并浪费张量核吞吐。
 // 过程：用PRMT取出目标字节，由硬件E2M1转换指令解包成FP16x2后直接乘以E4M3块刻度。
 // 后果：E2M1与UE4M3乘积在FP16内无舍入无溢出，2条指令即可产出张量核A片段。
+// 【执行线程范围】活跃专家内每个计算线程独立解包自身负责的2个权重。
+// 【片上物理坐标】1个16位源寄存器低字节解码为1个32位FP16x2寄存器。
+// 【硬件同步不变量】纯寄存器算术解码，不访问共享或全局显存。
 __device__ __forceinline__ uint32_t cvt_e2m1_scaled(uint32_t word, int byte_idx, __half2 sf2) {
     const uint32_t b = __byte_perm(word, 0u, byte_idx);
     uint32_t h2;
-    // 【执行线程范围】活跃专家内每个计算线程独立解包自身负责的2个权重。
-    // 【片上物理坐标】1个16位源寄存器低字节解码为1个32位FP16x2寄存器。
-    // 【硬件同步不变量】纯寄存器算术解码，不访问共享或全局显存。
-    asm volatile(
-        "{ .reg .b8 b0, b1;\n"
-        "  mov.b16 {b0, b1}, %1;\n"
-        "  cvt.rn.f16x2.e2m1x2 %0, b0; }\n"
-        : "=r"(h2)            // %0为解包后的FP16x2权重
-        : "h"(uint16_t(b))    // %1低字节为2个E2M1编码
+    asm volatile("{ .reg .b8 b0, b1; mov.b16 {b0, b1}, %1; cvt.rn.f16x2.e2m1x2 %0, b0; }"
+        : "=r"(h2)          // %0:FP16x2权重
+        : "h"(uint16_t(b))  // %1:低字节E2M1x2
     );
     const __half2 res = __hmul2(*reinterpret_cast<const __half2*>(&h2), sf2);
     return *reinterpret_cast<const uint32_t*>(&res);
@@ -92,8 +91,7 @@ __global__ void quant_p1(const Vec* __restrict__ src, uint32_t* __restrict__ pea
     uint32_t pair = 0;
     for (int i = tile * q_threads + tid; i < blocks; i += q_p1_tiles * q_threads) {
         const Vec v = src[base + i];
-        const uint32_t u[8] = {uint32_t(v.x), uint32_t(v.x >> 32), uint32_t(v.y), uint32_t(v.y >> 32),
-                               uint32_t(v.z), uint32_t(v.z >> 32), uint32_t(v.w), uint32_t(v.w >> 32)};
+        const uint32_t u[8] = {uint32_t(v.x), uint32_t(v.x >> 32), uint32_t(v.y), uint32_t(v.y >> 32), uint32_t(v.z), uint32_t(v.z >> 32), uint32_t(v.w), uint32_t(v.w >> 32)};
         #pragma unroll
         for (int j = 0; j < 8; ++j) pair = __vmaxu2(pair, u[j] & 0x7fff7fffu);
     }
@@ -106,15 +104,19 @@ __global__ void quant_p1(const Vec* __restrict__ src, uint32_t* __restrict__ pea
         for (int w = 0; w < 8; ++w) m = max(m, sm[w]);
         peaks[e * q_p1_tiles + tile] = m;
     }
+    pdl_trigger();
 }
 // 背景：阶段1已完成每专家8个局部峰值归约，接下来需生成线性E2M1权重和E4M3刻度。
 // 前因：单独再发一次增益归约核会增加启动开销，而每专家仅8个uint32极易在寄存器合并。
-// 过程：每专家派32个256线程CTA，直接合并8项峰值算增益，并以256位宽读完成1D16打包写回。
+// 过程：每专家派32个256线程CTA，经PDL等待后合并8项峰值算增益，并以256位宽读完成1D16打包写回。
 // 后果：2048个CTA充分饱和全部SM，舍入与标准1D16前向路径逐位一致。
 __global__ void quant_p2(const Vec* __restrict__ src, const uint32_t* __restrict__ peaks,
                          uint64_t* __restrict__ w_fp4, uint8_t* __restrict__ w_sf,
                          float* __restrict__ w_gain, int blocks) {
     const int e = blockIdx.y;
+    const int64_t base = int64_t(e) * blocks;
+    const int stride = q_p2_tiles * q_threads;
+    pdl_wait();
     uint32_t pk = 0;
     #pragma unroll
     for (int t = 0; t < q_p1_tiles; ++t) pk = max(pk, peaks[e * q_p1_tiles + t]);
@@ -122,12 +124,9 @@ __global__ void quant_p2(const Vec* __restrict__ src, const uint32_t* __restrict
     const float gain = isnan(raw) ? raw : fmaxf(raw, 0x1p-126f);
     if (blockIdx.x == 0 && threadIdx.x == 0) w_gain[e] = gain;
     const float denom = 6.0f * gain;
-    const int64_t base = int64_t(e) * blocks;
-    const int stride = q_p2_tiles * q_threads;
     for (int i = blockIdx.x * q_threads + threadIdx.x; i < blocks; i += stride) {
         const Vec v = src[base + i];
-        const uint32_t u[8] = {uint32_t(v.x), uint32_t(v.x >> 32), uint32_t(v.y), uint32_t(v.y >> 32),
-                               uint32_t(v.z), uint32_t(v.z >> 32), uint32_t(v.w), uint32_t(v.w >> 32)};
+        const uint32_t u[8] = {uint32_t(v.x), uint32_t(v.x >> 32), uint32_t(v.y), uint32_t(v.y >> 32), uint32_t(v.z), uint32_t(v.z >> 32), uint32_t(v.w), uint32_t(v.w >> 32)};
         float x[16];
         float peak = 0.0f;
         #pragma unroll
@@ -153,10 +152,8 @@ __global__ void quant_p2(const Vec* __restrict__ src, const uint32_t* __restrict
 // 背景：每个向量有16个BF16。前因：行尾可能含任意比特。过程：仅为有效行转换激活，其余填零。后果：共享内存片完整定义。
 template<int BM, int BK, int K, int NW>
 __device__ __forceinline__ void load_x(const Vec* x_rows, int m0, int m_end, int mc, uint32_t* buf) {
-    constexpr int threads = NW * 32, x_stride_vec = K / 16, stride_u32 = BK / 2 + 4;
+    constexpr int threads = NW * 32, x_stride_vec = K / 16, stride_u32 = BK / 2 + 4, segs = BK / 16, total_vecs = BM * segs;
     const int tid = threadIdx.x;
-    constexpr int segs = BK / 16;
-    constexpr int total_vecs = BM * segs;
     #pragma unroll
     for (int idx = tid; idx < total_vecs; idx += threads) {
         const int tok = idx / segs, seg = idx % segs;
@@ -239,7 +236,7 @@ __global__ void gemv_mma(
     int e = blockIdx.y, extra = e - experts;
     if (extra >= 0) {
         const int target = (extra + 1) * BM;
-        if (target > ends[experts-1]) return;
+        if (target > ends[experts-1]) { if constexpr (Fused) pdl_trigger(); return; }
         int lo = 0, hi = experts - 1;
         while (lo < hi) {
             const int mid = (lo + hi) / 2;
@@ -249,13 +246,15 @@ __global__ void gemv_mma(
     }
     const int start = e ? ends[e-1] : 0, m_end = ends[e];
     const int m0 = extra < 0 ? start : start + (extra + 1 - start/BM)*BM;
-    if (m0 >= m_end) return;
+    if (m0 >= m_end) { if constexpr (Fused) pdl_trigger(); return; }
     const int tid = threadIdx.x, warp = tid / 32, lane = tid % 32, grp = lane / 4, t = lane % 4;
     const int is_up = Fused ? (warp / (NW / 2)) : 0, w_local = Fused ? (warp % (NW / 2)) : warp;
     const int out_n = Fused ? (n / 2) : n, out_base = blockIdx.x * cta_out + w_local * 16;
     const int64_t base_lo = (int64_t(e) * n + out_base + is_up * out_n + grp) * (K / 64);
     const int64_t base_hi = base_lo + int64_t(8) * (K / 64);
     const float gain = w_gain[e];
+    const uint64_t pol_wt = (BM == 32) ? l2_evict_last() : 0ull;
+    if constexpr (!Fused && K == 512) pdl_wait();
     float d0[NT] = {}, d1[NT] = {}, d2[NT] = {}, d3[NT] = {};
     load_x<BM, BK, K, NW>(x_rows, m0, m_end, 0, smem.x);
     __syncthreads();
@@ -266,7 +265,8 @@ __global__ void gemv_mma(
         #pragma unroll
         for (int wc = 0; wc < w_chunks; ++wc) {
             const int w_off = (mc * w_chunks + wc) * 4 + t;
-            const Vec vlo = w_fp4[base_lo + w_off], vhi = w_fp4[base_hi + w_off];
+            const Vec vlo = (BM == 32) ? ld_wt_l2(w_fp4 + base_lo + w_off, pol_wt) : w_fp4[base_lo + w_off];
+            const Vec vhi = (BM == 32) ? ld_wt_l2(w_fp4 + base_hi + w_off, pol_wt) : w_fp4[base_hi + w_off];
             const uint32_t sflo = w_sf[base_lo + w_off], sfhi = w_sf[base_hi + w_off];
             const uint64_t qlo[4] = {vlo.x, vlo.y, vlo.z, vlo.w}, qhi[4] = {vhi.x, vhi.y, vhi.z, vhi.w};
             #pragma unroll
@@ -301,14 +301,14 @@ __global__ void gemv_mma(
         }
         if (mc + 1 < macro_steps) __syncthreads();
     }
-    store_rows<BM, Fused>(smem.up, out, is_up, w_local, grp, t, gain, out_n, out_base,
-                          m0, m_end, d0, d1, d2, d3);
+    if constexpr (Fused) pdl_trigger();
+    store_rows<BM, Fused>(smem.up, out, is_up, w_local, grp, t, gain, out_n, out_base, m0, m_end, d0, d1, d2, d3);
 }
 }  // namespace ep4
 // 背景：训练热同步或初始化阶段需将各层[E,N,K]专家权重压成线性NVFP4。
 // 前因：单CTA每专家仅占43%SM，导致40层量化耗时超过10ms。
-// 过程：校验对齐与维度，在同流顺序发射8CTA峰值归约与32CTA打包核。
-// 后果：无需外部临时缓冲，全程兼容CUDA图捕获并将40层量化压至约6.2ms。
+// 过程：校验对齐与维度，经硬件PDL重叠8CTA峰值归约与32CTA打包核。
+// 后果：无需外部临时缓冲，全程兼容CUDA图捕获并将40层量化压至约6ms。
 extern "C" int quant_ep_nvfp4(const ep4::Vec* src, uint64_t* w_fp4, uint8_t* w_sf, float* w_gain,
                               int experts, int n, int k, cudaStream_t stream) {
     if (!src || !w_fp4 || !w_sf || !w_gain || experts < 1 || experts > 256 || n < 1 || k < 16 || (k % 16) ||
@@ -319,13 +319,12 @@ extern "C" int quant_ep_nvfp4(const ep4::Vec* src, uint64_t* w_fp4, uint8_t* w_s
     if (auto err = cudaGetSymbolAddress(reinterpret_cast<void**>(&peaks), ep4::g_peaks)) return err;
     ep4::quant_p1<<<dim3(ep4::q_p1_tiles, experts), ep4::q_threads, 0, stream>>>(src, peaks, blocks);
     if (auto err = cudaGetLastError()) return err;
-    ep4::quant_p2<<<dim3(ep4::q_p2_tiles, experts), ep4::q_threads, 0, stream>>>(src, peaks, w_fp4, w_sf, w_gain, blocks);
-    return cudaGetLastError();
+    return ep4::launch_pdl(dim3(ep4::q_p2_tiles, experts), ep4::q_threads, stream, ep4::quant_p2, src, peaks, w_fp4, w_sf, w_gain, blocks);
 }
 // 背景：35B路由层含K=2048的合并上投影与K=512的下投影，静态容量cap在捕获期确定。
 // 前因：小容量解码需要低寄存器BM=8路径，中大批量需要BM=32复用权重反量化。
-// 过程：校验指针与对齐，按K、融合标志与容量静态分发到对应HMMA.16816张量核特化。
-// 后果：无需读取CPU标量，吞吐受每层路由分布及激活规模影响。
+// 过程：校验指针与对齐，按K、融合标志与容量静态分发，下投影经PDL重叠二分查找序言。
+// 后果：无需读取CPU标量，零寄存器增涨且吞吐随批次自适应提升。
 extern "C" int ep_nvfp4_gemv_grouped(const ep4::Vec* x_rows, const ep4::Vec* w_fp4, const uint32_t* w_sf,
                                      const float* w_gain, const int* ends, __nv_bfloat16* out,
                                      int experts, int n, int k, int fused_silu, int cap, cudaStream_t stream) {
@@ -335,8 +334,8 @@ extern "C" int ep_nvfp4_gemv_grouped(const ep4::Vec* x_rows, const ep4::Vec* w_f
         return cudaErrorInvalidValue;
     const bool large = cap > 1024 && (n % 128 == 0);
     if (k == 512 && fused_silu == 0 && n >= 64 && (n % 64 == 0)) {
-        if (large) ep4::gemv_mma<32, 512, 8, false><<<dim3(n / 128, experts + cap / 32), 256, 0, stream>>>(x_rows, w_fp4, w_sf, w_gain, ends, out, n, experts);
-        else ep4::gemv_mma<8, 512, 4, false><<<dim3(n / 64, experts + cap / 8), 128, 0, stream>>>(x_rows, w_fp4, w_sf, w_gain, ends, out, n, experts);
+        if (large) return ep4::launch_pdl(dim3(n / 128, experts + cap / 32), 256, stream, ep4::gemv_mma<32, 512, 8, false>, x_rows, w_fp4, w_sf, w_gain, ends, out, n, experts);
+        return ep4::launch_pdl(dim3(n / 64, experts + cap / 8), 128, stream, ep4::gemv_mma<8, 512, 4, false>, x_rows, w_fp4, w_sf, w_gain, ends, out, n, experts);
     } else if (k == 2048 && fused_silu == 0 && n >= 64 && (n % 64 == 0)) {
         if (large) ep4::gemv_mma<32, 2048, 8, false><<<dim3(n / 128, experts + cap / 32), 256, 0, stream>>>(x_rows, w_fp4, w_sf, w_gain, ends, out, n, experts);
         else ep4::gemv_mma<8, 2048, 4, false><<<dim3(n / 64, experts + cap / 8), 128, 0, stream>>>(x_rows, w_fp4, w_sf, w_gain, ends, out, n, experts);

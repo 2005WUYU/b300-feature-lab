@@ -311,3 +311,11 @@ Qwen3.5-35B-A3B-Base 的 40 层在八张 B300 上按 4+4 运行，使用 BF16、
 [SASS与ABBA实证](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/V4_EX2_BF16X2.md)　·　[全边界验证](03_countdown_ablation/verify_attention.py)　·　[十大特性总账与完整长程记录](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/OPTIMIZATION_LOG.md)
 
 在512列TMEM短因果注意力中新增`--prefill-attention ex2_bf16x2`（`mode=3`），通过`ex2.approx.ftz.bf16x2`将每行循环的64条标量`MUFU.EX2`压半为32条打包`MUFU.EX2.BF16x2`（0条标量`MUFU.EX2`、45寄存器、42模板全0溢出）。通过40组FP64边界与因果零泄漏测试，35B短预填充较SDPA快1.57×至1.81×（10.70µs），并客观揭示FP32行和解包使高波次收益受限的微架构边界。至此Blackwell与B300（`sm_103a`）全部10项硬件特性均已实现白盒源码与实机铁证闭环，默认保持SDPA不变。
+
+## 二十五、超越十项清单的Blackwell/B300全栈前沿探索与八卡35B突破430ms
+
+[完整NCU/SASS迭代闭环报告](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/V5_FRONTIER_EXPLORATION.md)　·　[V1–V4独立白盒审计](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/AUDIT_V1_V4.md)　·　[长程优化记录](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/OPTIMIZATION_LOG.md)
+
+在V4.1（`d83f43d`）完成全量白盒校验并清零4项边缘P1缺陷后，V5围绕硬件微架构、PTX 9.0、CUTLASS 4.6.2/CuTe DSL与训推协同完成7项前沿深挖并全部通过NCU/SASS实证：4-CTA硬件簇DSMEM单核解码路由（`--decode-route-dsmem`，6.22µs、2.98× vs V3、100%逐位一致）；248K词表在线Softmax策略头（`--fast-grpo-head`，单卡6.31×达6,060GB/s、四卡含GEMM 2.08×、`dx/dw rel_l2=1e-7`）；NVSwitch4 `.relaxed.sys`+核内单包`REDG`全局屏障（`multimem_fast.cu`，仅8 SM达580.2GB/s BusBW，1.22×–1.23×反超NCCL，翻转V1-C负对照）；NCU驱动`FFMA2/FADD2/FMUL2+MUFU.EX2.BF16x2`使`attention.cu`在`B64_T173`降至31.29µs首次击败PyTorch SDPA；硬件PDL（`PREEXIT`/`ACQBULK`）接入`decode_attn.cu`与`ep_nvfp4.cu`；`decode_delta.cu`新增`warp8_l2`（16.04µs/层、4,183GB/s）；白盒CuTe DSL `moe_tcgen05_nvfp4.py`（`128×256×96 x32`零溢出198 regs）两轮调优提速5.44×–6.81×，在`T=64..9024`全段击败PyTorch原生`F.scaled_grouped_mm`。
+
+八卡35B-A3B 32步真实更新中，V5稳态整步中位数压至**429.13ms**（较`d755a9b` 719.50ms累计缩短**40.36% / 1.677×**，较V3再降25.40ms / 5.59%），Rollout降至**159.86ms**（Decode 142.63ms），八卡能耗**1464.93J/步**（-38.84%），采样NVML **26.31GiB**，Nsight Trace证实单步采样核数从40,053暴降至**28,893**（-27.9%）。全部新增开关默认保持关闭，证据归档于`.lab/exports/2026-12-14-v5-frontier/v5_frontier.tar.gz`与总包`.lab/exports/2026-12-14-all-evidence/b300_2026-12-14_v1_to_v5_evidence.tar`。

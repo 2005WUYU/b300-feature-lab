@@ -82,7 +82,8 @@ def profile_stage(db: sqlite3.Connection, stage: str) -> dict:
         union += max(0, stop - max(start, end))
         end = max(stop, end)
         in_graph += int(bool(node))
-        if short in ("decode_attn_kernel", "decode_combine_kernel", "decode_delta_kernel", "decode_ab_kernel"):
+        if short in ("decode_attn_kernel", "decode_combine_kernel", "decode_delta_kernel", "decode_ab_kernel",
+                     "route_decode_dsmem", "online_row_stats", "fused_grad_bf16"):
             label = short
         elif short in EP_KERNELS + ("gemv_mma", "quant_p1", "quant_p2") + ("warp_norm", "tile_norm", "head_phase", "delta_gates", "rms_grad", "tagged_sum", "parallel_sum"):
             label = short
@@ -156,9 +157,16 @@ def check_experts(meta: dict, info: dict, sample: dict, train: dict) -> None:
     """
     mesh = meta["mesh"]
     packed = mesh.get("ep_nvfp4", False)
+    dsmem = mesh.get("decode_route_dsmem", False)
     for symbol in EP_KERNELS[:6]:
-        count = 0 if packed and symbol == "activate" else 1280
+        if packed and symbol == "activate":
+            count = 0
+        elif dsmem and symbol in ("select_ep8", "histogram", "place"):
+            count = 40
+        else:
+            count = 1280
         assert sample.get(symbol, 0) == count, f"{symbol}发射数量错误"
+    assert sample.get("route_decode_dsmem", 0) == 1240 * int(dsmem), "DSMEM解码路由发射数错误"
     assert sample.get("gemv_mma", 0) == 2560*packed and not train.get("gemv_mma"), "专家核角色或次数错误"
     for key, n in (("grouped_1sm", 2480), ("grouped_2sm", 80), ("grouped_setup", 2560)):
         assert sample.get(key, 0) == n*int(not packed), "采样分组乘法未按模式发射"
@@ -234,6 +242,8 @@ def analyze(folder: Path, backend: str) -> dict:
             for op in ("select_ep8", "ordered_merge", "combine_bwd", "activate_bwd", "dispatch_bwd"):
                 assert train[op] == 40, "训练路由前反向次数错误"
             assert not train.get("gatherTopK"), "快速路由意外回退"
+        if meta["mesh"].get("fast_grpo_head"):
+            assert train.get("online_row_stats", 0) > 0 and train.get("online_row_stats") == train.get("fused_grad_bf16"), "策略头核发射数错误"
         return info
     expected = 200 if meta["projections"] == "rht" else 0
     rotated = {k: n for k, n in train.items() if k.startswith("train_pair<") and k.endswith("(int)2>")}

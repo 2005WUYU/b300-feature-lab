@@ -15,7 +15,7 @@ import torch
 from prepare_assets import LAB
 
 LIB = Path(os.environ.get("B300_DELTA_LIB", str(Path(os.environ.get("B300_KERNEL_DIR", LAB / "cache")) / "decode_delta.so")))
-MODES = ("warp16", "warp8")
+MODES = ("warp16", "warp8", "warp8_l2")
 
 
 @dataclass

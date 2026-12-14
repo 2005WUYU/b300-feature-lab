@@ -18,6 +18,7 @@ import torch.nn.functional as F
 
 from ablation import AblationConfig, DENSE, TP, v0, v8, v9
 from b300_infer import Weights
+from b300_grpo_head import policy_head_fast
 from b300_mesh import KV, Mesh
 from b300_optim import WireAdam, apply_wire, wire_adam
 from b300_prefill import forward
@@ -200,7 +201,12 @@ def train_tp(w: Weights, cfg: dict, group: dist.ProcessGroup, optimizer: torch.o
     with torch.set_grad_enabled(update):
         hidden = forward(inputs, w, cfg, group, plan=projections)[:, -words.size(1):][valid]  # [E,H | 896,2560 | bf16 | 行连续]
     with torch.no_grad():
-        current, dx, dw = policy_head(hidden, w["lm_head.weight"], words[valid], old, adv, group, v9 if tis else v0)
+        head_lib = projections.head_lib if isinstance(projections, Mesh) else None
+        head_cfg = v9 if tis else v0
+        if head_lib is not None:
+            current, dx, dw = policy_head_fast(hidden, w["lm_head.weight"], words[valid], old, adv, group, head_cfg, head_lib)
+        else:
+            current, dx, dw = policy_head(hidden, w["lm_head.weight"], words[valid], old, adv, group, head_cfg)
         drift = (current - old).abs()  # [E | 896 | fp32 | 每个有效词]
         assert torch.isfinite(current).all().item(), "训练概率必须有限"
         log_ratio = current - old

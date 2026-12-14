@@ -12,6 +12,7 @@
 #include <cutlass/arch/barrier.h>
 #include <cuda.h>
 #include <cute/arch/copy_sm90_tma.hpp>
+#include "b300_ptx.cuh"
 
 namespace U = cute::UMMA;
 namespace A = cutlass::arch;
@@ -75,19 +76,7 @@ __device__ __forceinline__ float exponent(float x) {
     return x < -126.0f ? 0.0f : fmaf(dx, r, 1.0f) * __uint_as_float(scale);
 }
 
-// 【执行线程范围】各线程将两路非正行内差值打包为BF16x2并执行单条打包指数指令。
-// 【片上物理坐标】输入输出各占单个32位寄存器，低高16位分别对应偶奇两列概率。
-// 【硬件同步不变量】在STTM写入TMEM第256列前完成，屏蔽列以负128经ftz刷零。
-__device__ __forceinline__ Word exponent2(float a, float b) {
-    __nv_bfloat162 packed = __floats2bfloat162_rn(a, b);
-    Word src, dst;
-    __builtin_memcpy(&src, &packed, sizeof(Word));
-    asm volatile("ex2.approx.ftz.bf16x2 %0, %1;"
-                 : "=r"(dst) // %0为打包BF16x2概率分子
-                 : "r"(src)  // %1为打包BF16x2行内差值
-    );
-    return dst;
-}
+using b300_ptx::pack_bf2; using b300_ptx::ex2_bf2; using b300_ptx::fma2; using b300_ptx::add2; using b300_ptx::mul2;
 
 // 【执行线程范围】Warp内32个线程各写16个BF16概率分子。
 // 【片上物理坐标】每线程打包成8个32位字，TMEM从第256列开始，共享版复用已消费的Q区。
@@ -107,74 +96,81 @@ __device__ __forceinline__ void put(Word* x, Word addr, BF* shared, int col) {
     }
 }
 
-// 【执行线程范围】每线程处理完整的一行，按16列读取两遍，第一遍求行最大值，第二遍生成概率。
-// 【片上物理坐标】分数与输出复用TMEM低256列。打包指数直接产出BF16x2并解包为FP32求和。
-// 【硬件同步不变量】因果边界包含当前词。先计算概率分子，第二级乘法后统一除以行和。
+// 【执行线程范围】每线程处理完整的一行，按16列读取两遍；打包模式额外跳全遮蔽块并免内块掩码。
+// 【片上物理坐标】分数与输出复用TMEM低256列。打包指数结合FFMA2/FADD2保持FP32行和精度。
+// 【硬件同步不变量】因果边界包含当前词。全遮蔽列显式向TMEM写0后跳过加载，保证下级乘加精确。
 template<int D, int N, bool resident, int exp_mode, bool inspect>
-__device__ __forceinline__ float softmax(Word addr, BF* shared, int last, float* sample) {
+__device__ __forceinline__ float softmax(Word addr, BF* shared, int last, int wmin, int wmax, float* sample) {
     Word s[16];
     float high[8], total[8] = {};
+    const float scale = 1.44269504089f / sqrtf(float(D));
     #pragma unroll
     for (int i = 0; i < 8; ++i) high[i] = -__int_as_float(0x7f800000);
     #pragma unroll 4
     for (int j = 0; j < N; j += 16) {
+        if constexpr (exp_mode == 2) { if (j > wmax) continue; }
         load16(addr + j, s);
-        #pragma unroll
-        for (int i = 0; i < 16; ++i) {
-            float a = j + i <= last ? __uint_as_float(s[i]) : -__int_as_float(0x7f800000);
-            high[i%8] = fmaxf(high[i%8], a);
+        if constexpr (exp_mode == 2) {
+            if (j + 15 <= wmin) { for (int i = 0; i < 16; ++i) high[i & 7] = fmaxf(high[i & 7], __uint_as_float(s[i])); continue; }
         }
-    }
-    const float scale = 1.44269504089f / sqrtf(float(D));
-    #pragma unroll
-    for (int step = 4; step; step /= 2) {
         #pragma unroll
-        for (int i = 0; i < step; ++i) high[i] = fmaxf(high[i], high[i+step]);
+        for (int i = 0; i < 16; ++i) high[i & 7] = fmaxf(high[i & 7], j + i <= last ? __uint_as_float(s[i]) : -__int_as_float(0x7f800000));
     }
+    #pragma unroll
+    for (int step = 4; step; step /= 2) for (int i = 0; i < step; ++i) high[i] = fmaxf(high[i], high[i+step]);
     float peak = high[0], neg = -peak * scale;
     #pragma unroll 4
     for (int j = 0; j < N; j += 16) {
-        load16(addr + j, s);
-        float p[16];
         Word pair[8];
         if constexpr (exp_mode == 2) {
+            if (j > wmax) {
+                #pragma unroll
+                for (int i = 0; i < 8; ++i) pair[i] = 0u;
+                if constexpr (inspect) for (int i = 0; i < 16; ++i) sample[j + i] = 0.0f;
+                put<resident>(pair, addr, shared, j);
+                continue;
+            }
+            load16(addr + j, s);
+            if (j + 15 <= wmin) {
+                #pragma unroll
+                for (int i = 0; i < 8; ++i) {
+                    float a, b;
+                    fma2(__uint_as_float(s[2*i]), __uint_as_float(s[2*i+1]), scale, scale, neg, neg, a, b);
+                    pair[i] = ex2_bf2(pack_bf2(a, b));
+                }
+            } else {
+                #pragma unroll
+                for (int i = 0; i < 8; ++i) {
+                    float a, b;
+                    fma2(__uint_as_float(s[2*i]), __uint_as_float(s[2*i+1]), scale, scale, neg, neg, a, b);
+                    Word x = pack_bf2(a, b);
+                    int col0 = j + 2 * i;
+                    if (col0 > last) x = 0xc300c300u; else if (col0 == last) x = (x & 0x0000ffffu) | 0xc3000000u;
+                    pair[i] = ex2_bf2(x);
+                }
+            }
             #pragma unroll
-            for (int i = 0; i < 8; ++i) {
-                float a = j + 2*i <= last ? fmaxf(fmaf(__uint_as_float(s[2*i]), scale, neg), -128.0f) : -128.0f;
-                float b = j + 2*i+1 <= last ? fmaxf(fmaf(__uint_as_float(s[2*i+1]), scale, neg), -128.0f) : -128.0f;
-                pair[i] = exponent2(a, b);
-                p[2*i] = __uint_as_float(pair[i] << 16);
-                p[2*i+1] = __uint_as_float(pair[i] & 0xffff0000u);
-                total[i] += p[2*i] + p[2*i+1];
+            for (int i = 0; i < 4; ++i) {
+                float a0 = __uint_as_float(pair[2*i] << 16), a1 = __uint_as_float(pair[2*i] & 0xffff0000u);
+                float b0 = __uint_as_float(pair[2*i+1] << 16), b1 = __uint_as_float(pair[2*i+1] & 0xffff0000u);
+                float s0, s1;
+                add2(a0, a1, b0, b1, s0, s1); add2(total[2*i], total[2*i+1], s0, s1, total[2*i], total[2*i+1]);
+                if constexpr (inspect) { sample[j+4*i]=a0; sample[j+4*i+1]=a1; sample[j+4*i+2]=b0; sample[j+4*i+3]=b1; }
             }
         } else {
+            load16(addr + j, s);
+            float p[16];
             #pragma unroll
-            for (int i = 0; i < 16; ++i) {
-                float x = (__uint_as_float(s[i]) - peak) * scale;
-                p[i] = exponent<exp_mode == 1>(j + i <= last ? x : -128.0f);
-            }
+            for (int i = 0; i < 16; ++i) p[i] = exponent<exp_mode == 1>(j + i <= last ? (__uint_as_float(s[i]) - peak) * scale : -128.0f);
             #pragma unroll
-            for (int i = 0; i < 8; ++i) {
-                total[i] += p[2*i] + p[2*i+1];
-                __nv_bfloat162_raw v = __floats2bfloat162_rn(p[2*i], p[2*i+1]);
-                pair[i] = Word(v.x) | (Word(v.y) << 16);
-            }
-        }
-        if constexpr (inspect) {
-            #pragma unroll
-            for (int i = 0; i < 16; ++i) sample[j+i] = p[i];
+            for (int i = 0; i < 8; ++i) { total[i] += p[2*i] + p[2*i+1]; pair[i] = pack_bf2(p[2*i], p[2*i+1]); }
+            if constexpr (inspect) for (int i = 0; i < 16; ++i) sample[j+i] = p[i];
         }
         put<resident>(pair, addr, shared, j);
     }
-    if constexpr (resident) A::fence_view_async_tmem_store();
-    else A::fence_view_async_shared();
-    #pragma unroll
-    for (int step = 4; step; step /= 2) {
-        #pragma unroll
-        for (int i = 0; i < step; ++i) total[i] += total[i+step];
-    }
-    float inv = 1.0f / total[0];
-    if constexpr (inspect) sample[256] = inv;
+    if constexpr (resident) A::fence_view_async_tmem_store(); else A::fence_view_async_shared();
+    for (int step = 4; step; step /= 2) for (int i = 0; i < step; ++i) total[i] += total[i+step];
+    float inv = 1.0f / total[0]; if constexpr (inspect) sample[256] = inv;
     return inv;
 }
 
@@ -233,7 +229,9 @@ __global__ void attention(const __grid_constant__ CUtensorMap q, const __grid_co
     }
     // 诊断缓冲按查询块补齐到128行，不影响正式实例的指令。
     if constexpr (inspect) probe += (((blockIdx.z * gridDim.y + h) * gridDim.x + blockIdx.x) * Rows + t) * 257;
-    float inv = softmax<D, N, resident, exp_mode, inspect>(addr, tile, min(start + t, length - 1), probe);
+    int wb = t & ~31;
+    float inv = softmax<D, N, resident, exp_mode, inspect>(addr, tile, min(start + t, length - 1),
+        min(start + wb, length - 1), min(start + wb + 31, length - 1), probe);
     A::ClusterBarrier::wait(&copies, 1);
     A::fence_view_async_shared();
     before_sync();
@@ -264,8 +262,13 @@ __global__ void attention(const __grid_constant__ CUtensorMap q, const __grid_co
             Word pack[8];
             #pragma unroll
             for (int i = 0; i < 8; ++i) {
-                __nv_bfloat162_raw v = __floats2bfloat162_rn(__uint_as_float(s[2*i]) * inv, __uint_as_float(s[2*i+1]) * inv);
-                pack[i] = Word(v.x) | (Word(v.y) << 16);
+                if constexpr (exp_mode == 2) {
+                    float o0, o1;
+                    mul2(__uint_as_float(s[2*i]), __uint_as_float(s[2*i+1]), inv, inv, o0, o1);
+                    pack[i] = pack_bf2(o0, o1);
+                } else {
+                    pack[i] = pack_bf2(__uint_as_float(s[2*i]) * inv, __uint_as_float(s[2*i+1]) * inv);
+                }
             }
             *reinterpret_cast<ulonglong4_32a*>(out+off) = {Wide(pack[0]) | Wide(pack[1]) << 32,
                 Wide(pack[2]) | Wide(pack[3]) << 32, Wide(pack[4]) | Wide(pack[5]) << 32, Wide(pack[6]) | Wide(pack[7]) << 32};

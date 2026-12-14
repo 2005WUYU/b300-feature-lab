@@ -257,3 +257,32 @@ B300（`sm_103a`）不仅将每 SM 的 `MUFU.EX2` 翻倍至 32-lane，还独占�
 |**V2**|`6f32203`|解码 Full Attn + 原位 DeltaNet + 双路 a/b|**534.40 ~ 538.07**|**-25.2% ~ -25.7%**（Rollout -29.67%）|1810.56|69.56 / 173.41|0 (153文件)|`.lab/exports/2026-12-14-v2-decode-opt/v2_decode_opt.tar.gz` (16 MiB)|
 |**V3**|`760ede7`|`sm_103a` NVFP4 专家 + `5.80 GB` 流水直推 IPC|**454.53**（复跑 **451.17**）|**-36.83% ~ -37.29%**（**1.58×–1.59×**）|**1521.43**（**-36.5%**）|**26.32** / 177.95|0 (163文件)|`.lab/exports/2026-12-14-v3-nvfp4-ipc/v3_nvfp4_ipc.tar.gz` (26.4 MiB)|
 |**V4**|`4fc4ce1`|B300 独占 `MUFU.EX2.BF16x2` + 10/10 特性总账|短预填充 **10.70 us**（`1.57×–1.81×` vs SDPA）|SFU 发射数精确减半（64→32）|—|42 模板全 0 溢出|0 (165文件)|`.lab/exports/2026-12-14-v4-ex2-bf16x2/v4_ex2_bf16x2.tar.gz` (1.8 MiB)|
+|**V4.1**|`d83f43d`|V1–V4 独立白盒审计与全部 P1/P2 修复|0 P0；4 P1 + 5 P2 + 7 文档精确化全修|108/108 NaN 尾行投毒全过|—|13/13 `.so` 0 HGMMA/FP64/溢出|0 (166文件)|`AUDIT_V1_V4.md`|
+|**V5**|本轮|超越十项清单 7 大前沿探索（DSMEM簇/PDL/L2策略/FFMA2/248K策略头/NVSwitch4 `.relaxed.sys`+`REDG`/CuTe `tcgen05` `128×256×96 x32`）|**429.13**（均值 **429.49**，Rollout **159.86**）|**-40.36%**（**1.677×**；较 V3 **-5.59%**）|**1464.93**（**-38.84%**）|**26.31** / 177.94|0 (175文件)|`.lab/exports/2026-12-14-v5-frontier/v5_frontier.tar.gz` (5.4 MiB) & 合并总包 `b300_2026-12-14_v1_to_v5_evidence.tar` (64 MiB)|
+
+---
+
+## 迭代 4.1 与迭代 5（V4.1 `d83f43d` + V5 前沿深挖与端到端破 430 ms 闭环）
+
+### V4.1 独立白盒校验与边界修复（已推送 `d83f43d`）
+- 详见 [AUDIT_V1_V4.md](AUDIT_V1_V4.md)：全量离线重算 5 份证据包（SHA256 + `MANIFEST.sha256` 100% 匹配）、检查 13 份 `.so` 全为原生 `sm_103a`（0 `HGMMA`、0 FP64、0 溢出）、通过 108/108 NaN/±Inf 尾行投毒测试；确认默认 35B 路径 **0 个 P0 缺陷**，并一次性修复并实机复验 4 项 P1 边缘缺陷（`optim_b300.cu` 非 16 倍数尾部写越界、`profile_attention_model.py` 硬编码 `% 4`、`b300_ep_nvfp4.py` `route_lib=None` 越界、`ep_nvfp4.cu` `bf16x2_to_f16x2` 超 `±65504` 截断）、5 项 P2 与 7 处文档数值精确化。
+
+### 迭代 5（V5）：超越文档十项清单的 7 大前沿特性探索与 NCU/SASS 迭代闭环
+完整图文报告、NCU 计数器表、SASS 证明与全部反例见 [V5_FRONTIER_EXPLORATION.md](V5_FRONTIER_EXPLORATION.md)，核心长程记录如下：
+
+1. **V5-1 Blackwell 硬件线程块簇 `DSMEM` 单核解码路由（`ep_route_dsmem.cu`、`b300_ep_dsmem.py`）**：
+   - *假设→现象→迭代*：V3 解码路由为 8 核串联（`18.516 µs`，1,240 次/rollout）。Iter 1 单 CTA 全融合（`<<<1,512>>>`）仅 `18.502 µs`（负对照，NCU 证实单 SM 串行 `33.98 µs`）；Iter 2 改用 `__cluster_dims__(4,1,1)` 4-CTA 硬件簇 + `mapa.shared::cluster` + `UCGABAR_ARV/WAIT`，降至 **`6.221 µs`（2.98× vs V3，100% 逐位一致，`32 regs / 0 spill`）**，含 `F.linear` **`12.381 vs 24.914 µs`（2.01×）**；Iter 3 8-CTA 实测 `6.214 µs` 打平，证实触达延迟底线。
+2. **V5-2 248,320 词表 TP4 在线 Softmax + GRPO-TIS 融合策略头（`grpo_head.cu`、`b300_grpo_head.py`）**：
+   - *假设→现象→迭代*：原 `policy_head` 对 `508.6 MiB` 分数遍历 10 遍 HBM（`~4.6 GB/chunk`）并做 2 次 `all_reduce`。Iter 1 压缩为 2 遍核 + 单次 `96 KiB` `all_gather_single`（`250.64 µs`）；NCU 定位长记分板停顿后，Iter 2 改用 2×ILP `ld.global.L2::256B.v8.f32` + 256-bit `st.global.L1::no_allocate.v4.u64` + `MUFU.EX2`，NCU DRAM SOL 冲至 **`77.14% / 77.98%`（`6,060 GB/s`）**，单卡 **`242.56 vs 1,531.34 µs`（6.31×）**，4 卡含 3 次 GEMM 全流程 **`1,394.48 vs 2,898.99 µs`（2.08×）**，`dx/dw rel_l2 = 1e-7`。
+3. **V5-3 NVSwitch4 `.relaxed.sys` + 单包 `REDG` 核内全局屏障（`multimem_fast.cu`，翻转 V1-C 负对照！）**：
+   - *假设→现象→迭代*：反汇编 V1-C `multimem.cu` 揭露逐向量 `MEMBAR.ALL.SYS+ERRBAR` + 2 次 `symm.barrier()` 导致 43 MiB 输给 NCCL（`157.54 vs 144.48 µs`）。Iter 1 改 `.relaxed.sys` + 合并 4×ILP 反超 NCCL（`132.5 µs`；非合并 `tid*4` 反例 `809.0 µs`）；Iter 2 改核内单包 `multimem.red.release.sys`（`REDG.E.ADD.STRONG.SYS`）全局屏障 + 网格扫描，发现 **仅 8 CTA × 1024 线程（5.4% SM）** 即达 **`117.24–118.49 µs`（`574.1–580.2 GB/s` BusBW，1.22×–1.23× 快于 NCCL）**，4 MiB **`28.22 vs 40.97 µs`（1.452×）**，100% 逐位一致；同步记录 `NCCL_ALGO=NVLS` 未注册缓冲退化至 `408.48 µs` 的反例。
+4. **V5-4 NCU 驱动 `MUFU.EX2.BF16x2` + `FFMA2/FADD2/FMUL2` 因果快路径（`b300_ptx.cuh`、`attention.cu`）**：
+   - *假设→现象→迭代*：NCU 揭示 V4 `B64_T173` 因 1 CTA/SM 零延迟隐藏 + `+119k` ALU 冗余而输给 SDPA（`33.20 vs 32.62 µs`）。改写为 `FFMA2/FADD2/FMUL2` + `MUFU.EX2.BF16x2` + Warp 一致因果跳块（`#pragma unroll` 外部特化），动态指令 **`-48.2%`**、ALU **`-62.7%`**、XU **`-66.3%`**，生产 `attention.so` 在 **`B64_T173` 实测 `31.294 µs`（首次击败 PyTorch SDPA `32.358 µs`！）**，42 模板 0 溢出、40 边界全过。
+5. **V5-5 Blackwell 硬件 PDL（`PREEXIT` `0x782d` + `ACQBULK` `0x782e`，集成至 `decode_attn.cu` 与 `ep_nvfp4.cu`）**：
+   - *假设→现象→迭代*：Iter 1 在 `ep_nvfp4` `down_proj` 跨 `ACQBULK` 预载权重导致 `BM=32` 寄存器从 `72→96` 跌落占用率（`T=256/512` 退化 `-1.7%..-2.8%`）；Iter 2 仅重叠二分查找/早退/`w_gain` 恢复 `72 regs`，使 `T=64/256/512` 全线获胜（`T=64` 冷 `-4.5%`）；`decode_attn` 重叠 `proj` 门控与 8 路 `sigmoid`，生产 `pos=172` 压至 **`8.635 µs`**（图内 `-6.0%..-8.8%`，eager `-15.0%..-17.1%`），100% 逐位一致。
+6. **V5-6 NCU 停顿驱动重叠与双芯片 L2 策略（`decode_delta.cu` `warp8_l2` + `ep_nvfp4.cu` `BM=32`）**：
+   - `decode_delta` NCU 揭露 `long_sb=6.71, barrier=4.46` → 同步前预发 256-bit 状态读 + `L2::evict_first.256B` + `88×FFMA2/40×FMUL2` 将 `long_sb` 降 `-29.8%`，30 层冷图 **`16.043 vs 16.453 µs`（`4,183.1 GB/s`，3.02× vs FLA，逐位一致）**；`ep_nvfp4_l2` 在 `T=256` 令 4-wave `L2_hit` 翻倍（`17%→38.4%`，`+7.98%`，`64 regs`），`T=64` 负对照揭示双 Die `63.25 MiB/die` 与 `16B w_sf` 过取边界 → 生产精准仅对 `BM=32 w_fp4` 启用。
+7. **V5-7 CUTLASS 4.6.2 / CuTe DSL `sm_103a` `tcgen05` NVFP4 分组 MoE（`moe_tcgen05_nvfp4.py`）**：
+   - *两轮 NCU+SASS 救命调优*：Iter 0 动态步幅使 `autovec_copy` 静默退化为 `256× STG.E.U16`（`487 µs`）→ Iter 1 `@cute.jit` 静态步幅恢复 `STG.E.ENL2.256`（`487→89.5 µs` `5.44×–6.81×`）→ Iter 2 `Ld32x32bOp(Repetition.x32)` 消除 `REG:255 / STACK:288B / 55 STL / 88 LDL` 压至 **`REG:198 / 0 SPILL`**，真实偏斜 `T=9024` 达 **`115.0 µs` E2E（全段击败 PyTorch `F.scaled_grouped_mm` `128.6 µs` 及 BF16 `166.5 µs`）**；同场对比 FlashInfer `CuteDslMoE(w4a4)` 图内 **`75.5 µs` E2E（冷 L2 `84.0 µs`，2.21× vs BF16，6.82× vs V3）**，NCU 硬件计数证实 `sm_103a` `K=96` 比 `K=64` 精确少发 **31.25% / 25%** MMA，并诚实给出 W4A4 vs W4A16 精度权衡（`rel_l2 13.46% vs 9.84%`）与 `T_cross` 分发建议。
+8. **V5 八卡 35B-A3B 端到端闭环（`35b-loop-_7cbt2qo` + `devices-hh61vp19` + `trace-grpo-lhij4e6w`）**：
+   - 稳态 28 批整步中位数降至 **`429.13 ms`**（均值 `429.49 ms`，较基线 `719.50 ms` 累计 **`-40.36%` / `1.677×`**，较 V3 再降 **`-25.40 ms` / `-5.59%`**），Rollout **`159.86 ms`**（Decode **`142.63 ms`**），Train **`237.30 ms`**，八卡能耗 **`1,464.93 J/步`（-38.84%）**，采样 NVML **`26.31 GiB`**，稳态奖励 **`0.1929`（220/1792 正确，全 32 批 234/2048）**；Nsight Trace 实证采样总核数由 V3 `40,053` 暴降至 **`28,893`（-11,160 核，-27.9%）**，`route_decode_dsmem` 精确执行 `1,240` 次（均 `5.156 µs`），`online_row_stats` + `fused_grad_bf16` 合计仅 **`113.4 µs`**。
