@@ -17,6 +17,8 @@
 #   MODE=disagg44|colocate8  (default disagg44)
 #   NUM_ROLLOUT=32           (32 for throughput showdown; 350 for 300-update convergence showdown)
 #   EVAL_INTERVAL=0          (0 disables eval for pure 32-step timing; set 100 for held-out 1024 eval)
+#   SGLANG_MOE_BACKEND=flashinfer_trtllm_routed (workaround for SGLang 0.5.21 unquant.py:921 B300 hot-update bug)
+#   SGLANG_QUANT=""          (set nvfp4_online for Blackwell online BF16->NVFP4 MoE rollout comparison)
 set -euo pipefail
 
 ROOT="/workspace/b300-feature-lab/main-lab"
@@ -26,6 +28,8 @@ MODE="${MODE:-disagg44}"
 NUM_ROLLOUT="${NUM_ROLLOUT:-32}"
 EVAL_INTERVAL="${EVAL_INTERVAL:-0}"
 SEED="${SEED:-2026}"
+SGLANG_MOE_BACKEND="${SGLANG_MOE_BACKEND:-flashinfer_trtllm_routed}"
+SGLANG_QUANT="${SGLANG_QUANT:-}"
 DATA_DIR="${ROOT}/.lab/tmp/slime_countdown"
 MODEL_DIR="${ROOT}/.lab/models/Qwen3.5-35B-A3B-Base"
 TRAIN_JSONL="${DATA_DIR}/countdown_train_1024b_seed${SEED}.jsonl"
@@ -36,7 +40,11 @@ if [ ! -f "${TRAIN_JSONL}" ] || [ ! -f "${TEST_JSONL}" ]; then
     python3 "${ROOT}/03_countdown_ablation/prepare_slime_countdown.py" --seed "${SEED}"
 fi
 
-OUT_DIR=$(mktemp -d -p "${ROOT}/.lab/runs" "slime-${MODE}-XXXXXX")
+TAG="${MODE}"
+if [ -n "${SGLANG_QUANT}" ]; then
+  TAG="${MODE}-${SGLANG_QUANT}"
+fi
+OUT_DIR=$(mktemp -d -p "${ROOT}/.lab/runs" "slime-${TAG}-XXXXXX")
 echo "[SLIME_BENCH] Output directory: ${OUT_DIR}"
 
 # 20 Hz NVML monitor matching watch_mesh.py
@@ -176,9 +184,13 @@ fi
 SGLANG_ARGS=(
   --sglang-mem-fraction-static 0.75
   --sglang-ep-size 4
+  --sglang-moe-runner-backend "${SGLANG_MOE_BACKEND}"
   --sglang-cuda-graph-bs 1 2 4 8 16 32 64
   --sglang-max-running-requests 128
 )
+if [ -n "${SGLANG_QUANT}" ]; then
+  SGLANG_ARGS+=(--sglang-quantization "${SGLANG_QUANT}")
+fi
 
 MISC_ARGS=(
   --update-weight-buffer-size 2147483648
