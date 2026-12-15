@@ -45,3 +45,27 @@ async def countdown_rm(args: object, sample_or_samples: object) -> float | list[
     if isinstance(sample_or_samples, list):
         return [_score_one(item) for item in sample_or_samples]
     return _score_one(sample_or_samples)
+
+
+def _no_processor(name_or_path: str, trust_remote_code: bool = False) -> None:
+    """背景：纯文本Countdown提示无需加载视觉处理器。
+    前因：Qwen3.5目录附带多模态配置，slime默认会强制要求对话列表格式。
+    过程：接收路径与远程代码标志后直接返回空值，走纯文本Tokenizer直通路径。
+    后果：确保原始字符串提示在训练与评估两侧逐字节一致。
+    """
+    assert isinstance(name_or_path, str) and isinstance(trust_remote_code, bool), "纯文本处理器桩仅接受路径与布尔标志"
+    return None
+
+
+def text_only_data_source(args: object) -> object:
+    """背景：Qwen3.5-35B-A3B-Base目录含多模态处理器配置，但Countdown是纯文本基础模型提示。
+    前因：slime默认load_processor非空时会强制断言prompt必须为对话列表，导致原始字符串提示崩溃。
+    过程：在创建RolloutDataSourceWithBuffer前置空数据源与评估路径的processor加载器并返回原生实例。
+    后果：零修改slime源码即可用逐字节一致的原始字符串提示完成训练与1024题评估。
+    """
+    import slime.data.data_source as ds_mod
+    import slime.rollout.sglang_rollout as sr_mod
+
+    ds_mod.load_processor = _no_processor
+    sr_mod.load_processor = _no_processor
+    return ds_mod.RolloutDataSourceWithBuffer(args)

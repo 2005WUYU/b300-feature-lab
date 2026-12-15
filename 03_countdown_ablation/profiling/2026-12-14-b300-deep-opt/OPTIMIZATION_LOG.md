@@ -305,3 +305,16 @@ B300（`sm_103a`）不仅将每 SM 的 `MUFU.EX2` 翻倍至 32-lane，还独占�
    - Part B 打造白盒 CuTe DSL 寄存器内 SwiGLU+NVFP4 量化（`198→127 regs / 0 spill`，`up` 降 **`51.9→32.16 µs` 1.61×**，NCU `55.2 vs FI 58.0 µs`）+ 双缓冲 TMEM `128×128`（`down` 降 **`38.24→27.38 µs` 1.40×**，`Bar% 5.63%→2.52%`），在真实 `T=9024` 偏斜路由以 **`81.2 µs` 热 / `88.1 µs` 冷 E2E 正面击败 FlashInfer `CuteDslMoE(w4a4)`（`85.1 / 92.2 µs`）**，且完整 Finalize 版在 `T=64..4096` 全段领先 FlashInfer（`cos = 0.999999`）！
 5. **V6 八卡 35B-A3B 端到端闭环与 Trace 二次调优（`35b-loop-3nqbvrki` → `trace-grpo-4sojt7jp` → `35b-loop-yozw1bxs`）**：
    - 首轮集成运行（`35b-loop-3nqbvrki`）将稳态整步从 `429.13 ms` 降至 **`412.18 ms`**（Decode 直降 `-9.31 ms` 至 **`133.32 ms`**，Train 降 `-7.63 ms` 至 `229.67 ms`），Nsight Trace（`trace-grpo-4sojt7jp`）零断言违规通过（采样核数再降 **-25.7%** 至 **`21,453`**，硬件 PDL 在 1,240 对路由核实测重叠 **`1.82 µs`**，训练 D2D 拷贝降 `-3.69 GB`），并精准揪出 `b300_train_ar.py` 每次发射重查 `buffer_ptrs` 的 Python 空隙 → 5 行指针缓存修复后复测 **`35b-loop-yozw1bxs`（`devices-mhq2o2af`）**，`train_ms` 再降 **-10.48 ms** 至 **`219.19 ms`（`min 217.60 ms`）**，稳态 28 批整步中位数压至 **`403.26 ms`（均值 `403.18 ms`，最低单步 `399.79 ms` 实破 400 ms！较基线 `719.50 ms` 累计 `-43.95%` / `1.784×`）**，八卡能耗 **`1,403.06 J/步`（-41.42%）**，采样 NVML **`26.31 GiB`**，Step 0 `loss = -0.222393` 与 V5 逐位一致；另附纯单播无别名对照 `35b-loop-wkfy_4om`（Decode `135.29 ms`）。
+
+---
+
+## 迭代 6.1（V6.1）：八卡 35B 300-update + 4×1,024 题留出集收敛实证与 `slime 0.4.0` 纯文本适配闭环
+
+完整 300-update 逐项对比表与 `slime` 首跑排障见 [V6_1_LONG_EVAL_CONVERGENCE.md](V6_1_LONG_EVAL_CONVERGENCE.md)，核心长程推理与实证链路如下：
+
+1. **V6.1-1 八卡 35B-A3B 300-update + 4×1,024 题留出集收敛实证（`35b-loop-qjrx49nt` / `devices-jqgvl6i2`）**：
+   - *假设→实验→结论*：针对 V3–V6 NVFP4 采样偏移（32 步 `drift_mean` `0.022→0.042`）是否会在百步以上发散的质疑，在 8 卡全空闲窗口以与 BF16 基线 `35b-loop-jk_40zjd` 严格一致的协议（`--steps 1024 --updates 300 --eval-every 100 --evaluate 1024 --lr 2e-7 --seed 2026`）跑满 353 批 / 300 次更新 + 4 次 1,024 题评估。
+   - **实测结果**：全流程含模型加载仅用 **`3m 20s`**（训练+评估段 **`161.07 s` vs BF16 `278.95 s`**，**`-42.26%` / `1.732×`**），`completed = true`、`ipc_verified = true`、`dirty = false`；完整更新步稳态中位数 **`402.20 ms`（`min 398.15 ms` vs BF16 `712.14 ms`，`-43.52%` / `1.771×`）**，全批中位数/均值 **`401.55 / 382.22 ms`**，Decode **`133.41 ms`（2.11×）**，Train **`219.92 ms`（1.52×）**，权同步 **`11.73 ms`（`-63.16%`）**，八卡稳态能耗 **`1,388.03 J/step`**，采样显存 **`27.31 GiB`**。
+   - **留出集收敛（零发散）**：1,024 题 Pass@1 **`220 → 372 → 382 → 387 / 1024`（`37.79%`）**（对比 BF16 基线 `217 → 359 → 382 → 391 / 1024`：`u100` 反超 `+13` 题、`u200` 持平、`u300` 仅差 `4` 题 `-0.39 pp`）；917 题 novel 去重集 **`175 → 304 → 317 → 322 / 917`（`35.11%`）**（对比 BF16 `174 → 292 → 314 → 325`，`u300` 仅差 `3` 题 `-0.33 pp`）；训练平均 Reward `0.1824 → 0.4001` 与 BF16 `0.1844 → 0.4022` 逐段重合，诚实记录 `drift_mean = 0.0362`（vs `0.0139`）未造成任何收敛退化。
+2. **V6.1-2 `slime 0.4.0`（Megatron-LM + SGLang 0.5.21）首跑定位与纯文本插件修复**：
+   - *现象→诊断→修复*：公平零削弱 `MODE=disagg44` 首跑成功拉起 Megatron 4 卡 Actor 与 SGLang 4 卡 Engine（仅冷启动就耗时 **`~4m 15s`**），但因 `Qwen3.5-35B-A3B-Base` 含多模态 `preprocessor_config.json`，`slime` 的 `load_processor` 非空触发 `data.py:262 AssertionError: prompt must be a list`。纯 CPU 实证删配置会导致 SGLang `get_processor` 抛 `OSError`，故在 `slime_countdown_rm.py` 实现官方 `--data-source-path` 钩子 `text_only_data_source`（不改 `/root/slime` 与模型目录），纯 CPU 加载全量 `8,192` 条原始字符串样本通过、187 文件门禁 0 违规。复测前宿主机隔壁容器于 `02:49Z` 重占全部 8 卡（`186 GiB/卡`），`gpu_guard.sh` 即时安全拦截；已挂只读定时巡检待空窗一键补跑 V7 横评。

@@ -85,6 +85,7 @@ ROLLOUT_ARGS=(
   --input-key prompt
   --label-key label
   --metadata-key metadata
+  --data-source-path slime_countdown_rm.text_only_data_source
   --custom-rm-path slime_countdown_rm.countdown_rm
   --num-rollout "${NUM_ROLLOUT}"
   --rollout-batch-size 8
