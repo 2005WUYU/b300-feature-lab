@@ -17,7 +17,7 @@
 #   MODE=disagg44|colocate8  (default disagg44)
 #   NUM_ROLLOUT=32           (32 for throughput showdown; 350 for 300-update convergence showdown)
 #   EVAL_INTERVAL=0          (0 disables eval for pure 32-step timing; set 100 for held-out 1024 eval)
-#   SGLANG_MOE_BACKEND=flashinfer_trtllm_routed (workaround for SGLang 0.5.21 unquant.py:921 B300 hot-update bug)
+#   SGLANG_MOE_BACKEND=flashinfer_cutlass (canonical BF16 layout for exact hot weight updates on B300)
 #   SGLANG_QUANT=""          (set nvfp4_online for Blackwell online BF16->NVFP4 MoE rollout comparison)
 set -euo pipefail
 
@@ -28,7 +28,7 @@ MODE="${MODE:-disagg44}"
 NUM_ROLLOUT="${NUM_ROLLOUT:-32}"
 EVAL_INTERVAL="${EVAL_INTERVAL:-0}"
 SEED="${SEED:-2026}"
-SGLANG_MOE_BACKEND="${SGLANG_MOE_BACKEND:-flashinfer_trtllm_routed}"
+SGLANG_MOE_BACKEND="${SGLANG_MOE_BACKEND:-flashinfer_cutlass}"
 SGLANG_QUANT="${SGLANG_QUANT:-}"
 DATA_DIR="${ROOT}/.lab/tmp/slime_countdown"
 MODEL_DIR="${ROOT}/.lab/models/Qwen3.5-35B-A3B-Base"
@@ -147,6 +147,13 @@ if [ "${MODE}" = "disagg44" ]; then
     --rollout-num-gpus 4
     --rollout-num-gpus-per-engine 4
   )
+  # 4-GPU EP=4 has 40*64*2=5120 local expert params (x4=20480 > TE 20321 NVTETensor cap);
+  # offload 10% with overlapped D2H/H2D so GPU FusedAdam stays safely below 20321.
+  OPTIMIZER_ARGS+=(
+    --optimizer-cpu-offload
+    --optimizer-offload-fraction 0.1
+    --overlap-cpu-optimizer-d2h-h2d
+  )
   PERF_ARGS=(
     --tensor-model-parallel-size 2
     --sequence-parallel
@@ -158,6 +165,7 @@ if [ "${MODE}" = "disagg44" ]; then
     --log-probs-chunk-size 1024
     --max-tokens-per-gpu 16384
   )
+  SGLANG_MEM_FRAC="${SGLANG_MEM_FRAC:-0.75}"
 elif [ "${MODE}" = "colocate8" ]; then
   TOPO_ARGS=(
     --actor-num-nodes 1
@@ -176,13 +184,14 @@ elif [ "${MODE}" = "colocate8" ]; then
     --log-probs-chunk-size 1024
     --max-tokens-per-gpu 16384
   )
+  SGLANG_MEM_FRAC="${SGLANG_MEM_FRAC:-0.55}"
 else
   echo "Unknown MODE=${MODE} (expected disagg44 or colocate8)" >&2
   exit 1
 fi
 
 SGLANG_ARGS=(
-  --sglang-mem-fraction-static 0.75
+  --sglang-mem-fraction-static "${SGLANG_MEM_FRAC}"
   --sglang-ep-size 4
   --sglang-moe-runner-backend "${SGLANG_MOE_BACKEND}"
   --sglang-cuda-graph-bs 1 2 4 8 16 32 64
