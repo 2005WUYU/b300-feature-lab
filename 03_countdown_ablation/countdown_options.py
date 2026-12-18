@@ -16,12 +16,39 @@ from prepare_assets import LAB
 from rewards import COUNTDOWN, GSM8K, TEST, TRAIN
 
 
+def publish_arguments(parser: argparse.ArgumentParser) -> None:
+    """背景：训练与采集共用发布规则。前因：分段更新与跳过未变版本相互独立。
+    过程：分别注册调度与跳过开关。后果：默认仍逐批串行刷新。
+    """
+    parser.add_argument("--publish-schedule", choices=("serial", "adam-chunk8"), default="serial",
+                        help="串行发布或在AdamW写回期间按八层直推")
+    parser.add_argument("--skip-unchanged", action="store_true", help="八卡确认同分跳步后复用已核验版本")
+
+
+def publish_flags(args: argparse.Namespace) -> list[str]:
+    """背景：分段更新依赖采样卡反向导出。前因：原精度或其他分段无法共用六段事件。
+    过程：启动前校验融合优化器、专家量化、流水方向与层数。后果：采集进程传递相同的有效选项。
+    """
+    flags = ["--skip-unchanged"] if args.skip_unchanged else []
+    if args.publish_schedule == "adam-chunk8":
+        assert args.fast_optim and args.ep_nvfp4 and args.compact_ipc == "pipelined" and args.ipc_chunk == 8, (
+            "分段发布需要--fast-optim --ep-nvfp4 --compact-ipc pipelined --ipc-chunk 8")
+        flags.extend(["--publish-schedule", args.publish_schedule])
+    return flags
+
+
 def arguments(parser: argparse.ArgumentParser, lr: float) -> None:
     """背景：默认闭环使用短答Countdown和恒定学习率。
     前因：多个选项共享一个提示或一条更新序列。
     过程：互斥注册两种长提示，单独声明训练、评估与保存控制项。
     后果：旧命令不启用新的优化规则或文件写入。
     """
+    publish_arguments(parser)
+    parser.add_argument("--direct-ipc", action="store_true", help="35B训练分片直接驻留在独立导出区")
+    parser.add_argument("--compare-ipc", action="store_true", help="训练前对同一分片交替计时两种IPC路径")
+    parser.add_argument("--fast-optim", action="store_true", help="35B直读梯度融合AdamW与原位写回")
+    parser.add_argument("--fast-moe", action="store_true", help="35B训练以设备端偏移和逆表计算专家梯度")
+    parser.add_argument("--train-norm", action="store_true", help="35B训练的残差归一化前反向融合")
     parser.add_argument("--model", choices=(DENSE, MOE), default=DENSE)
     parser.add_argument("--model-dir", type=Path)
     parser.add_argument("--task", choices=("countdown", "gsm8k"), default="countdown")
@@ -84,6 +111,7 @@ def validate_engine(args: argparse.Namespace) -> None:
     过程：在训练选项核验之后逐项检查旧开关的使用范围。
     后果：新的训练模式沿用原本的硬件限制。
     """
+    publish_flags(args)
     custom = args.fused_pack or args.decode_pack != "plain" or args.join_gate_up or args.inline_gain
     assert not custom or args.mlp_step, "解码优化和融合打包需要开启采样侧NVFP4投影"
     assert not args.batch_repack or args.fused_pack, "批量权重刷新需要融合打包"

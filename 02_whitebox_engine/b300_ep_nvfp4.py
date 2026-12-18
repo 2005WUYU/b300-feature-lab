@@ -179,3 +179,67 @@ def ipc_budget(layers: int = LAYERS, local_experts: int = LOCAL,
                 shard_bf16_gb=shard_bf16_bytes / gb, shard_nvfp4_gb=shard_nvfp4 / gb,
                 total4_bf16_gb=4.0 * shard_bf16_bytes / gb, total4_nvfp4_gb=4.0 * shard_nvfp4 / gb,
                 ipc_compression_x=shard_bf16_bytes / shard_nvfp4)
+
+
+def bind_ep_v9(gemm: bool) -> ct.CDLL:
+    """背景：解码候选与原库独立编译。前因：图捕获后不能再设置动态共享内存上限。
+    过程：绑定片表路由、两次投影和合并。后果：关闭时不加载新库，旧符号保持可用。
+    """
+    path = Path(os.environ.get("B300_EP_V9_LIB", LIB.with_name("ep_nvfp4_v9.so")))
+    lib = ct.CDLL(str(path))
+    ptr, num = ct.c_void_p, ct.c_int
+    lib.launch_route_v9.argtypes = [ptr] * 3 + [num] + [ptr] * 7
+    lib.project_ep_v9.argtypes = [ptr] * 12 + [num, ptr]
+    lib.combine_ep_v9.argtypes = [ptr] * 5 + [num, ptr]
+    lib.launch_route_v9.restype = lib.project_ep_v9.restype = lib.combine_ep_v9.restype = num
+    if gemm:
+        lib.init_route_gemm.argtypes, lib.init_route_gemm.restype = [], num
+        code = lib.init_route_gemm()
+        if code:
+            raise RuntimeError(f"V9有序路由投影共享内存初始化失败{code}")
+    return lib
+
+
+def project_v9(x: torch.Tensor, order: torch.Tensor, ends: torch.Tensor, layer: LayerNvfp4,
+               work: torch.Tensor, ready: bool, lib: ct.CDLL) -> torch.Tensor:
+    """背景：仅对64词压缩采样启用片表。前因：上投影直接读取原始输入和正向索引。
+    过程：检查6段权重视图和布局，簇内已有片表时传空的结束表地址。
+    后果：隐藏区与下投影仅写有效行，两个投影之间保持PDL依赖。
+    """
+    assert x.shape == (64, WIDTH) and x.dtype == torch.bfloat16 and x.is_contiguous(), "V9需要连续64词输入"
+    assert x.is_cuda and x.get_device() == torch.cuda.current_device(), "解码输入须在当前卡"
+    assert order.shape == (64 * TOP,) and ends.shape == (LOCAL,) and work.shape == (120,), "路由表长度不符"
+    assert all(a.is_contiguous() and a.device == x.device and a.dtype == torch.int32 for a in (order, ends, work)), "片表须为本卡连续整数"
+    up, down = layer.gate_up, layer.down
+    for q, n, k in ((up, 2 * INNER, WIDTH), (down, WIDTH, INNER)):
+        assert (q.n, q.k) == (n, k) and q.gain.shape == (LOCAL,) and q.gain.dtype == torch.float32, "权重或增益不符"
+        assert q.fp4.shape == (LOCAL, n, k // 2) and q.sf.shape == (LOCAL, n, k // 16), "权重或刻度形状不符"
+        assert q.fp4.dtype == q.sf.dtype == torch.uint8, "仅支持线性E2M1与E4M3字节"
+        assert all(a.is_contiguous() and a.device == x.device for a in (q.fp4, q.sf, q.gain)), "权重须在本卡且连续"
+    hidden = x.new_empty((64 * TOP, INNER))  # [A,I | 512,512 | bf16 | 专家行门控结果]
+    rows = x.new_empty((64 * TOP, WIDTH))  # [A,H | 512,2048 | bf16 | 专家行下投影]
+    code = lib.project_ep_v9(x.data_ptr(), order.data_ptr(), None if ready else ends.data_ptr(), work.data_ptr(),
+                             up.fp4.data_ptr(), up.sf.data_ptr(), up.gain.data_ptr(),
+                             down.fp4.data_ptr(), down.sf.data_ptr(), down.gain.data_ptr(),
+                             hidden.data_ptr(), rows.data_ptr(), 0, torch.cuda.current_stream().cuda_stream)
+    if code:
+        raise RuntimeError(f"V9路由投影发射失败{code}")
+    return rows
+
+
+def merge_v9(rows: torch.Tensor, inv: torch.Tensor, prob: torch.Tensor, extra: torch.Tensor | None,
+             dest: torch.Tensor, lib: ct.CDLL) -> None:
+    """背景：每词分4块各自累计8槽。前因：单独的共享专家值须在合并前可见。
+    过程：仅在主流已等待后传入共享结果，否则按空指针选择PDL路径。
+    后果：保留原对称缓冲区和归约边界，每个输出位置仅写一次。
+    """
+    assert dest.shape == (64, WIDTH) and rows.shape == (64 * TOP, WIDTH), "V9合并行数错误"
+    assert inv.shape == (64 * TOP,) and inv.is_contiguous() and inv.dtype == torch.int32, "逆表须为512个连续整数"
+    assert inv.device == rows.device and prob.shape == (64, TOP), "概率或逆表布局不符"
+    assert extra is None or extra.shape == dest.shape, "共享分支形状不符"
+    operands = (rows, prob, dest) if extra is None else (rows, prob, dest, extra)
+    assert all(a.device == rows.device and a.dtype == torch.bfloat16 and a.is_contiguous() for a in operands), "合并布局不符"
+    code = lib.combine_ep_v9(rows.data_ptr(), inv.data_ptr(), prob.data_ptr(), None if extra is None else extra.data_ptr(),
+                             dest.data_ptr(), 64, torch.cuda.current_stream().cuda_stream)
+    if code:
+        raise RuntimeError(f"V9本地合并发射失败{code}")

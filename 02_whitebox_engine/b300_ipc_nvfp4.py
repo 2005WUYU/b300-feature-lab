@@ -145,15 +145,78 @@ def copy_non_experts(compact: CompactWire, bf16_weights: dict[str, torch.Tensor]
 
 
 def quant_range(compact: CompactWire, bf16_weights: dict[str, torch.Tensor], ep_lib: ct.CDLL,
-                l0: int, l1: int, stream: torch.cuda.Stream) -> torch.cuda.Event:
+                l0: int, l1: int, stream: torch.cuda.Stream,
+                event: torch.cuda.Event | None = None) -> torch.cuda.Event:
     """背景：每层路由专家含上投影与下投影两个三维BF16张量。前因：整块与分块流水共用层段量化逻辑。
     过程：在compute_stream上原位量化第l0到l1层并记录完成事件。后果：输出直接落入导出区并返回轻量事件。"""
     with torch.cuda.stream(stream):
         for layer in range(l0, l1):
             pack_layer(bf16_weights[f"layers.{layer}.mlp.experts.gate_up_proj"],
                        bf16_weights[f"layers.{layer}.mlp.experts.down_proj"], ep_lib, compact.layers[layer])
-    ev = torch.cuda.Event(); ev.record(stream)
+    ev = torch.cuda.Event() if event is None else event
+    ev.record(stream)
     return ev
+
+
+class AdamPush:
+    """背景：训练卡导入采样卡导出的IPC地址。前因：整片更新结束再量化会暴露全部刷新延迟。
+    过程：六个段尾事件依次放行前缀复制和五段量化，复制流串行向同号采样卡直推。
+    后果：最后一个复制事件覆盖整片，训练流在返回训练统计后才等待它。
+    """
+
+    def __init__(self, rank: int, compact: CompactWire, weights: dict[str, torch.Tensor],
+                 compute: torch.cuda.Stream, copy: torch.cuda.Stream) -> None:
+        """背景：单机八进程的本地编号等于设备号。前因：反向导出时本地与远端地址不能相同。
+        过程：核对分片、设备与指针，预建各段同步事件。后果：训练期间只复用固定地址和事件。
+        """
+        wire = compact.wire
+        assert wire is not None and wire.is_cuda and wire.nbytes == COMPACT_BYTES, "压缩分片未绑定"
+        assert 0 <= rank < TP and rank == compact.group_rank == wire.get_device(), "训练卡与压缩分片号不符"
+        assert compact.source and compact.source != wire.data_ptr() and compute != copy, "直推地址或侧流无效"
+        assert len(compact.layers) == LAYERS and compact.layers[0].lib is not None, "量化视图未就绪"
+        self.rank, self.compact, self.weights = rank, compact, weights
+        self.compute, self.copy = compute, copy
+        self.adam = [torch.cuda.Event() for _ in range(6)]
+        self.quant = [torch.cuda.Event() for _ in range(5)]
+        self.done = torch.cuda.Event()
+        self.next_chunk = 0
+
+    def enqueue(self, chunk: int, train: torch.cuda.Stream) -> None:
+        """背景：前缀包含固定的96字节零填充，专家每段八层。前因：同段读者必须等待更新写完。
+        过程：前缀直接等训练事件，专家先在同一量化流复用峰值区，复制流再等量化事件。
+        后果：每个字节只直推一次，末段事件同时覆盖本轮全部量化和复制。
+        """
+        assert chunk == self.next_chunk and 0 <= chunk < 6, "更新段号重复或跳段"
+        assert train != self.copy and train != self.compute, "训练流不能与两条侧流共用"
+        compact = self.compact
+        self.adam[chunk].record(train)
+        if chunk == 0:
+            self.copy.wait_event(self.adam[0])
+            offset, size = 0, compact.expert_offset
+        else:
+            first = (chunk - 1) * 8
+            self.compute.wait_event(self.adam[chunk])
+            ready = quant_range(compact, self.weights, compact.layers[0].lib, first, first + 8,
+                                self.compute, self.quant[chunk - 1])
+            self.copy.wait_event(ready)
+            offset = compact.spans[first].offset
+            size = compact.spans[first + 7].offset + compact.spans[first + 7].nbytes - offset
+        cuda_result(rt.cudaMemcpyPeerAsync(compact.source + offset, self.rank + TP,
+                                           compact.wire.data_ptr() + offset, self.rank, size,
+                                           rt.cudaStream_t(self.copy.cuda_stream)))
+        self.next_chunk += 1
+        if chunk == 5:
+            self.done.record(self.copy)
+
+    def join(self) -> None:
+        """背景：训练统计会在当前流回读标量。前因：提前等待复制会把尾部延迟计入训练。
+        过程：训练返回后将复制尾事件接回原训练流并同步。后果：全局屏障前本卡的远端写入已结束。
+        """
+        assert self.next_chunk == 6, "六段更新必须全部发射后才能提交"
+        train = torch.cuda.current_stream()
+        train.wait_event(self.done)
+        train.synchronize()
+        self.next_chunk = 0
 
 
 @torch.no_grad()
@@ -209,15 +272,24 @@ def publish_compact_nvfp4(rank: int, source: int, compact_wire: CompactWire,
     dist.barrier(); torch.cuda.synchronize()
     elapsed = (time.perf_counter() - start) * 1000.0
     if verify:
-        check_start = time.perf_counter()
-        expected = None if rank < TP else torch.empty_like(wire)
-        op = dist.P2POp(dist.isend, wire, rank + TP) if rank < TP else dist.P2POp(dist.irecv, expected, rank - TP)
-        for work in dist.batch_isend_irecv([op]): work.wait()
-        assert rank < TP or torch.equal(wire, expected), f"第{rank}卡的5.796GB压缩IPC副本与独立校验不一致"
-        dist.barrier()
-        torch.cuda.synchronize()
-        compact_wire.verify_ms = (time.perf_counter()-check_start)*1000
+        verify_compact(rank, compact_wire)
     return elapsed
+
+
+def verify_compact(rank: int, compact_wire: CompactWire) -> None:
+    """背景：整片和分段直推使用同一字节布局。前因：二次传输必须在直推完成后独立进行。
+    过程：经NCCL发送训练片并逐字节比较采样片。后果：只记录完整核对及其屏障的时间。
+    """
+    wire = compact_wire.wire
+    assert wire is not None, "校验前必须绑定压缩分片"
+    check_start = time.perf_counter()
+    expected = None if rank < TP else torch.empty_like(wire)
+    op = dist.P2POp(dist.isend, wire, rank + TP) if rank < TP else dist.P2POp(dist.irecv, expected, rank - TP)
+    for work in dist.batch_isend_irecv([op]): work.wait()
+    assert rank < TP or torch.equal(wire, expected), f"第{rank}卡的5.796GB压缩IPC副本与独立校验不一致"
+    dist.barrier()
+    torch.cuda.synchronize()
+    compact_wire.verify_ms = (time.perf_counter()-check_start)*1000
 
 
 def compare_compact_ipc(rank: int, source: int, compact_wire: CompactWire,

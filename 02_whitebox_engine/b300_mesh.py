@@ -200,7 +200,7 @@ def experts(x: torch.Tensor, mesh: Mesh, layer: int, switch: Exchange | None,
         layout = local(flat, shard, mesh.route, out, mesh.side,
                        None if dec is None else dec.dsmem,
                        False if dec is None else dec.route_gemm,
-                       None if dec is None else dec.shared)
+                       None if dec is None else dec.shared, None if dec is None else dec.ep_v9)
         if mesh.route_ends is not None:
             mesh.route_ends.append(layout.ends)
         if peer is None:
@@ -212,7 +212,7 @@ def experts(x: torch.Tensor, mesh: Mesh, layer: int, switch: Exchange | None,
         local(flat, shard, mesh.route, switch.row, mesh.side,
               None if dec is None else dec.dsmem,
               False if dec is None else dec.route_gemm,
-              None if dec is None else dec.shared)
+              None if dec is None else dec.shared, None if dec is None else dec.ep_v9)
         reduce(switch, "mc")
         out = switch.row
     return out.reshape(batch, length, width)  # [B,T,H | 64,141,2048 | bf16 | 连续]

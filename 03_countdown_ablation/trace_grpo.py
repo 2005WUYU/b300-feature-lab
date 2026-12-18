@@ -18,6 +18,7 @@ import tempfile
 
 from ablation import MOE
 import b300_decode
+from countdown_options import publish_arguments, publish_flags
 import b300_nvfp4_sync as nvfp4
 from b300_ipc_nvfp4 import COMPACT_BYTES, EXPERT_OFFSET, LAYER_NVFP4_BYTES
 from b300_peer import MODES as PEER_MODES
@@ -28,9 +29,7 @@ ROLES = {0: "trainer", 4: "sampler"}
 EP_KERNELS = ("select_ep8", "histogram", "place", "dispatch", "activate", "combine", "reduce_tp4")
 
 
-def launch(folder: Path, rank: int, backend: str, reuse: bool, direct: bool, fusion: str,
-           train_norm: bool, parallel_shared: bool, decode_reduce: str, rht: bool,
-           fast_optim: bool, fast_moe: bool, decode: list[str]) -> None:
+def launch(folder: Path, rank: int, backend: str, rht: bool, flags: list[str]) -> None:
     """背景：常规采集每组保留一张卡的时间线。定位晚到时保留全部采样卡的时间线。
     前因：直接把启动器放进分析器将收集所有卡，重复追踪还会放大时间线。
     过程：各进程透传相同参数，仅在指定卡启用Nsight的CUDA图节点追踪。
@@ -39,25 +38,11 @@ def launch(folder: Path, rank: int, backend: str, reuse: bool, direct: bool, fus
     assert folder.resolve().parent == LAB / "runs" and int(os.environ["WORLD_SIZE"]) == 8, "需本仓库独立目录和8卡"
     cmd = [sys.executable, "-u", str(LOOP), "--steps", "6", "--trace-batch", "5", "--prefill", "shared",
            "--lr", "2e-7", "--seed", "2026"]
+    cmd.extend(flags)
     if backend == "mesh":
-        cmd.extend(decode)
-        cmd.extend(["--model", MOE, "--fusion", fusion, "--decode-reduce", decode_reduce])
-        if fast_optim:
-            cmd.append("--fast-optim")
-        if fast_moe:
-            cmd.append("--fast-moe")
-        if parallel_shared:
-            cmd.append("--parallel-shared")
-        if train_norm:
-            cmd.append("--train-norm")
-        if direct:
-            cmd.append("--direct-ipc")
+        cmd.extend(["--model", MOE])
     else:
         cmd.extend(["--projections", "rht" if rht else "sr", "--backend", backend])
-    if reuse:
-        cmd.append("--reuse-pack")
-    if len(ROLES) > 2:
-        cmd.append("--trace-group")
     if rank in ROLES:
         cmd = ["nsys", "profile", "--trace=cuda,nvtx", "--cuda-graph-trace=node", "--capture-range=cudaProfilerApi",
                "--capture-range-end=stop", "--sample=none", "--cpuctxsw=none", "-o", str(folder / ROLES[rank]), *cmd]
@@ -70,9 +55,11 @@ def profile_stage(db: sqlite3.Connection, stage: str) -> dict:
     过程：按NVTX时间窗筛出核、复制与主机API，计算核区间并集，按符号归类。
     后果：指令级信息另由对应cubin的反汇编核对。
     """
-    spans = list(db.execute("SELECT start,end FROM NVTX_EVENTS WHERE text=?", (stage,)))
-    assert len(spans) == 1, f"{stage}区间缺失或重复"
-    left, right = spans[0]
+    # 末段量化或复制可跨越两个主机区间，按首尾时间一次查询，避免漏计或重复。
+    phases = ("train", "ipc") if stage == "train_ipc" else (stage,)
+    spans = [list(db.execute("SELECT start,end FROM NVTX_EVENTS WHERE text=?", (p,))) for p in phases]
+    assert all(len(rows) == 1 for rows in spans), f"{stage}区间缺失或重复"
+    left, right = spans[0][0][0], spans[-1][0][1]
     rows = list(db.execute("""SELECT k.start,k.end,s.value,k.clusterX,k.graphNodeId,t.value FROM CUPTI_ACTIVITY_KIND_KERNEL k
         JOIN StringIds s ON k.demangledName=s.id JOIN StringIds t ON k.shortName=t.id WHERE k.start>=? AND k.end<=? ORDER BY k.start""", (left, right)))
     names = Counter()
@@ -88,7 +75,7 @@ def profile_stage(db: sqlite3.Connection, stage: str) -> dict:
                      "decode_ar_norm_tagged", "fused_conv1d_decode_delta", "router_ordered_pdl",
                      "shared_up_swiglu_ordered", "shared_down_gate_ordered"):
             label = short
-        elif short in EP_KERNELS + ("gemv_mma", "quant_p1", "quant_p2") + ("warp_norm", "tile_norm", "head_phase", "delta_gates", "rms_grad", "tagged_sum", "parallel_sum"):
+        elif short in EP_KERNELS + ("project_v9", "combine_v9", "prepare_v9", "gemv_mma", "quant_p1", "quant_p2") + ("warp_norm", "tile_norm", "head_phase", "delta_gates", "rms_grad", "tagged_sum", "parallel_sum"):
             label = short
         elif "prepare_grouped_gemm_data" in symbol:
             label = "grouped_setup"
@@ -105,7 +92,7 @@ def profile_stage(db: sqlite3.Connection, stage: str) -> dict:
         elif short in ("elementwise_kernel", "vectorized_elementwise_kernel", "unrolled_elementwise_kernel"):
             label = "elementwise"
         elif short in ("gatherTopK", "indexFuncLargeIndex", "dispatch_bwd", "activate_bwd", "combine_bwd",
-                       "pack_grad", "norm_sq", "adam_wire", "ordered_merge"):
+                       "pack_grad", "norm_sq", "adam_wire", "adam_wire_range", "ordered_merge"):
             label = short
         elif "kernel_cutlass_blackwell" in symbol:
             label = f"white-cta{cluster or 1}"
@@ -161,30 +148,31 @@ def check_decode(mesh: dict, sample: dict, train: dict, steps: int) -> None:
 
 
 def check_experts(meta: dict, info: dict, sample: dict, train: dict) -> None:
-    """背景：每次单步图有80次路由投影，另有一次预填充的80次投影。
-    前因：采样与训练路径不同，流水复制也由采样拉取变为训练直推。
+    """背景：每轮单步和预填充各80次路由投影。前因：V9仅替换单步。
     过程：分别核对两卡分组核次数、原始复制长度、量化次数与单次传输总量。
     后果：仅在模型图真正使用压缩权重且训练保持BF16时通过。
     """
     mesh, steps = meta["mesh"], meta["generated"]
     packed = mesh.get("ep_nvfp4", False)
     dsmem = mesh.get("decode_route_dsmem", False) or mesh.get("decode_route_gemm", False)
-    for symbol in EP_KERNELS[:6]:
-        if packed and symbol == "activate":
-            count = 0
-        elif dsmem and symbol in ("select_ep8", "histogram", "place"):
-            count = 40
-        else:
-            count = 40*steps
+    decode = 40 * (steps - 1)
+    v9 = decode if mesh.get("decode_ep_v9", False) else 0
+    assert not v9 or packed, "V9仅允许压缩采样"
+    routed, legacy = (40 if dsmem else 40 * steps), 40 * steps - v9
+    expected_ep = dict(select_ep8=routed, histogram=routed, place=routed, dispatch=legacy, combine=legacy,
+                       activate=0 if packed else legacy, route_decode_dsmem=decode * dsmem, gemv_mma=2 * legacy * packed,
+                       project_v9=2 * v9, combine_v9=v9, prepare_v9=0 if dsmem else v9)
+    for symbol, count in expected_ep.items():
         assert sample.get(symbol, 0) == count, f"{symbol}发射数量错误"
-    assert sample.get("route_decode_dsmem", 0) == 40*(steps-1)*int(dsmem), "DSMEM解码路由发射数错误"
-    assert sample.get("gemv_mma", 0) == 80*steps*packed and not train.get("gemv_mma"), "专家核角色或次数错误"
+        if symbol.endswith("_v9") or symbol == "gemv_mma":
+            assert not train.get(symbol), f"{symbol}误入训练"
     for key, n in (("grouped_1sm", 80*(steps-1)), ("grouped_2sm", 80), ("grouped_setup", 80*steps)):
         assert sample.get(key, 0) == n*int(not packed), "采样分组乘法未按模式发射"
     assert train["grouped_2sm"] == train["grouped_setup"] == 240*info["microbatches"], "训练乘法或指针准备数错误"
     mode = mesh.get("compact_ipc", "off")
     for role in ROLES.values():
-        ipc = info[role]["ipc"]
+        overlap = role == "trainer" and mesh.get("publish_schedule") == "adam-chunk8"
+        ipc = info[role]["train_ipc" if overlap else "ipc"]
         if mode == "off":
             expected = int(role.startswith("sampler") or not mesh["direct_ipc"])
             assert sum(n for _, size, n in ipc["copies"] if size == meta["shard_bytes"]) == expected, "IPC整片复制次数不符"
@@ -196,10 +184,25 @@ def check_experts(meta: dict, info: dict, sample: dict, train: dict) -> None:
         expected = Counter({EXPERT_OFFSET: 1, chunk*LAYER_NVFP4_BYTES: 40//chunk}) if mode == "pipelined" else Counter({COMPACT_BYTES: 1})
         actual = Counter()
         for kind, size, count in ipc["copies"]:
-            if size >= LAYER_NVFP4_BYTES:
+            # 跨训练区间时仅统计CUPTI编号10的对等复制。
+            if size >= LAYER_NVFP4_BYTES and (not overlap or kind == 10):
                 actual[size] += count
         copier = (role == "trainer") == (mode == "pipelined")
         assert actual == (expected if copier else Counter()), f"{role}压缩传输记录不符{actual}"
+
+
+def check_optimizer(mesh: dict, train: dict) -> None:
+    """背景：分段更新只替换P4。前因：按一次写回核判断会误报六段更新。
+    过程：独立核对P3与两类写回核的次数。后果：重复发射或回退均会失败。
+    """
+    if mesh.get("fast_optim"):
+        overlap = mesh.get("publish_schedule") == "adam-chunk8"
+        assert train["pack_grad"] == train["norm_sq"] == 1, "梯度检查应只执行一次"
+        actual = (train.get("adam_wire", 0), train.get("adam_wire_range", 0))
+        assert actual == ((0, 6) if overlap else (1, 0)), "更新分段发射次数错误"
+        assert not train.get("optimizer"), "融合优化器意外回退"
+    else:
+        assert train.get("optimizer"), "缺少原生优化器"
 
 
 def analyze(folder: Path, backend: str) -> dict:
@@ -225,6 +228,8 @@ def analyze(folder: Path, backend: str) -> dict:
         db = sqlite3.connect((folder / f"{role}.sqlite").as_uri() + "?mode=ro", uri=True)
         try:
             phases = ("rollout", "train", "ipc", "repack") if role == "trainer" else ("rollout", "ipc", "repack")
+            if role == "trainer" and meta.get("mesh", {}).get("publish_schedule") == "adam-chunk8":
+                phases += ("train_ipc",)
             info[role] = {s: profile_stage(db, s) for s in phases}
         finally:
             db.close()
@@ -251,11 +256,7 @@ def analyze(folder: Path, backend: str) -> dict:
         assert train.get("tile_norm", 0) == train.get("rms_grad", 0) == 81*m*learned, "训练残差归一化次数错误"
         assert "head_phase" not in train and "delta_gates" not in train and "rms_grad" not in sample, "核角色错位"
         assert train["histogram"] == train["place"] == 40*m, "训练路由缺失"
-        if meta["mesh"].get("fast_optim"):
-            assert train["pack_grad"] == train["norm_sq"] == train["adam_wire"] == 1, "更新应只执行一次"
-            assert not train.get("optimizer"), "融合优化器意外回退"
-        else:
-            assert train.get("optimizer"), "缺少原生优化器"
+        check_optimizer(meta["mesh"], train)
         if meta["mesh"].get("fast_moe"):
             for op in ("select_ep8", "ordered_merge", "combine_bwd", "activate_bwd", "dispatch_bwd"):
                 assert train[op] == 40*m, "训练路由前反向次数错误"
@@ -294,6 +295,7 @@ if __name__ == "__main__":
     cli.add_argument("--fusion", choices=("off", "all"), default="off")
     b300_decode.arguments(cli)
     nvfp4.arguments(cli)
+    publish_arguments(cli)
     cli.add_argument("--decode-reduce", choices=PEER_MODES, default="nccl")
     cli.add_argument("--parallel-shared", action="store_true")
     cli.add_argument("--trace-group", action="store_true", help="同时记录四卡采样的到达时间")
@@ -312,35 +314,24 @@ if __name__ == "__main__":
     assert args.backend != "mesh" or not (args.reuse_pack or args.rht), "35B本轮使用BF16"
     assert args.backend == "mesh" or not args.parallel_shared and args.decode_reduce == "nccl", "通信选项仅用于35B"
     assert args.backend == "mesh" or (args.response, args.capacity) == (32, 256), "仅35B支持变长采集"
+    flags = decode + publish_flags(args)
     if args.backend == "mesh":
-        decode.extend(["--response", str(args.response), "--capacity", str(args.capacity)])
+        flags.extend(["--response", str(args.response), "--capacity", str(args.capacity)])
     if args.trace_group:
         assert args.backend == "mesh", "四卡时间线仅用于35B"
         ROLES.update({5: "sampler1", 6: "sampler2", 7: "sampler3"})
+    flags.extend(["--fusion", args.fusion, "--decode-reduce", args.decode_reduce])
+    for key in ("fast_optim", "fast_moe", "parallel_shared", "trace_group", "train_norm", "direct_ipc", "reuse_pack"):
+        if vars(args)[key]:
+            flags.append("--" + key.replace("_", "-"))
     if args.worker:
-        launch(args.worker, int(os.environ["LOCAL_RANK"]), args.backend, args.reuse_pack, args.direct_ipc,
-               args.fusion, args.train_norm, args.parallel_shared, args.decode_reduce, args.rht, args.fast_optim, args.fast_moe, decode)
+        launch(args.worker, int(os.environ["LOCAL_RANK"]), args.backend, args.rht, flags)
     folder = Path(tempfile.mkdtemp(prefix="trace-grpo-", dir=LAB / "runs"))
     print(folder, flush=True)
     cmd = ["torchrun", "--standalone", "--nproc-per-node=8", __file__, "--worker", str(folder), "--backend", args.backend]
-    cmd.extend(decode)
-    cmd.extend(["--fusion", args.fusion, "--decode-reduce", args.decode_reduce])
-    if args.fast_optim:
-        cmd.append("--fast-optim")
-    if args.fast_moe:
-        cmd.append("--fast-moe")
-    if args.parallel_shared:
-        cmd.append("--parallel-shared")
-    if args.trace_group:
-        cmd.append("--trace-group")
-    if args.train_norm:
-        cmd.append("--train-norm")
-    if args.direct_ipc:
-        cmd.append("--direct-ipc")
+    cmd.extend(flags)
     if args.rht:
         cmd.append("--rht")
-    if args.reuse_pack:
-        cmd.append("--reuse-pack")
     with (folder / "profiler.log").open("x") as log:
         subprocess.run(cmd, check=True, stdout=log, stderr=subprocess.STDOUT, timeout=900)
         for role in ROLES.values():

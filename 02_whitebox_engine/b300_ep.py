@@ -23,7 +23,7 @@ from multimem import BARRIER_MS, LIBRARY, tp4_sum
 from b300_infer import PREFIX, Weights
 from b300_decode_shared import shared_decode_fused
 from b300_ep_dsmem import route_dsmem
-from b300_ep_nvfp4 import LayerNvfp4, project_nvfp4
+from b300_ep_nvfp4 import LayerNvfp4, merge_v9, project_nvfp4, project_v9
 from prepare_assets import LAB
 
 LOCAL, WIDTH, INNER, TOP = 64, 2048, 512, 8
@@ -177,8 +177,7 @@ def count_layout(ids: torch.Tensor, rank: int, lib: ct.CDLL) -> Layout:
 
 
 def shared(x: torch.Tensor, shard: Shard, fused: ct.CDLL | None = None) -> torch.Tensor | None:
-    """背景：完整MLP有一个独立的共享专家。
-    前因：4卡各自加入共享结果再做归约会把贡献放大4倍。
+    """背景：共享专家结果要归约。前因：4卡都加入会将贡献放大4倍。
     过程：只在指定卡计算共享分支，单步解码开启融合时改走两核零SplitK路径。
     后果：每词共享贡献恰好加入一次且与原生逐位一致。
     """
@@ -216,10 +215,8 @@ def move(source: torch.Tensor, layout: Layout, lib: ct.CDLL, dispatch: bool,
 
 
 def project(x: torch.Tensor, layout: Layout, shard: Shard, vector: bool) -> torch.Tensor:
-    """背景：两次原生分组乘法使用同一64段结束位置。
-    前因：通用张量路径需要显式屏蔽容量尾部，向量路径直接跳过无效行。
-    过程：先派发，做合并上投影和SiLU，再按同一顺序做下投影。
-    后果：训练沿用原BF16分组乘，压缩采样只读取固定地址的NVFP4专家。
+    """背景：两次乘法共用64段结束位置。前因：尾行必须屏蔽。
+    过程：依次派发、上投影、激活和下投影。后果：仅压缩采样读取NVFP4专家。
     """
     if shard.packed is not None:
         assert not torch.is_grad_enabled(), "压缩路由仅支持采样"
@@ -243,10 +240,8 @@ def project(x: torch.Tensor, layout: Layout, shard: Shard, vector: bool) -> torc
 
 def merge(rows: torch.Tensor, layout: Layout, prob: torch.Tensor, extra: torch.Tensor | None,
           dest: torch.Tensor, lib: ct.CDLL, vector: bool) -> None:
-    """背景：只在本卡命中的专家输出需要按Top8权重还原。
-    前因：顺序表是专家到槽位，合并需要槽位到专家行，负号表示无本地行。
-    过程：框架参考先收集再屏蔽，融合路径用逆表跳过无效行。均在FP32累加。
-    后果：直接写入本地归约缓冲区，未命中且无共享专家的行等于零。
+    """背景：合并按Top8逆表还原本卡行。前因：负号表示无贡献。
+    过程：按槽位以FP32累加。后果：未命中且无共享专家的行等于零。
     """
     n = prob.size(0)
     assert dest.shape == (n, WIDTH) and rows.shape == (n * TOP, WIDTH), "需要原始词数的输出和8倍行容量"
@@ -273,11 +268,9 @@ def merge(rows: torch.Tensor, layout: Layout, prob: torch.Tensor, extra: torch.T
 @torch.no_grad()
 def local(x: torch.Tensor, shard: Shard, mode: str, dest: torch.Tensor,
           side: torch.cuda.Stream | None = None, dsmem: ct.CDLL | None = None,
-          route_gemm: bool = False, shared_lib: ct.CDLL | None = None) -> Layout:
-    """背景：本卡的64个路由专家与轮转共享专家共同构成一份部分和。
-    前因：派发表或权重静态化会让后续重放使用上一批路由。
-    过程：侧流可提前计算本卡共享分支。主流并行做路由和分组投影，合并前等待侧流。
-    后果：调用者再选择NCCL或NVSwitch归约，输入和输出必须分离。
+          route_gemm: bool = False, shared_lib: ct.CDLL | None = None, ep_v9: ct.CDLL | None = None) -> Layout:
+    """背景：路由每步变化。前因：64词压缩采样可在路由时直接生成片表。
+    过程：两条路径均在合并前等待共享侧流。后果：调用者仍只归约一次。
     """
     assert mode in MODES and dest.data_ptr() != x.data_ptr(), "不允许未知路径或覆盖输入"
     main = torch.cuda.current_stream()
@@ -287,16 +280,23 @@ def local(x: torch.Tensor, shard: Shard, mode: str, dest: torch.Tensor,
         side.wait_stream(main)
         with torch.cuda.stream(side): extra = shared(x, shard, shared_lib)
     use_vector = mode != "torch"
-    if dsmem is not None and x.size(0) <= 64 and mode in ("hist", "warp"):
-        prob, _, order, inv, ends = route_dsmem(x, shard.weights["gate.weight"], shard.rank, dsmem, route_gemm)
+    v9 = ep_v9 if shard.packed is not None and use_vector and x.size(0) == 64 else None
+    work = x.new_empty((120,), dtype=torch.int32) if v9 is not None else None  # [J | 120 | i32 | 有效片表]
+    clustered = dsmem is not None and x.size(0) <= 64 and mode in ("hist", "warp")
+    if clustered:
+        prob, _, order, inv, ends = route_dsmem(x, shard.weights["gate.weight"], shard.rank, dsmem, route_gemm, v9, work)
         layout = Layout(order, inv, ends)
     else:
         ids, prob = select(x, shard.weights["gate.weight"], shard.lib if mode == "warp" else None)
         layout = count_layout(ids, shard.rank, shard.lib) if mode in ("hist", "warp") else sorted_layout(ids, shard.rank)
-    rows = project(x, layout, shard, use_vector)
+    rows = (project(x, layout, shard, use_vector) if v9 is None else
+            project_v9(x, layout.order, layout.ends, shard.packed, work, clustered, v9))
     if overlap: main.wait_stream(side); extra.record_stream(main)
     else: extra = shared(x, shard, shared_lib)
-    merge(rows, layout, prob, extra, dest, shard.lib, use_vector)
+    if v9 is None:
+        merge(rows, layout, prob, extra, dest, shard.lib, use_vector)
+    else:
+        merge_v9(rows, layout.inverse, prob, extra, dest, v9)
     return layout
 
 

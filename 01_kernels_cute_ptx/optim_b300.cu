@@ -206,6 +206,55 @@ __global__ void adam_wire(const Param* table, const int* ids, float lr, float nu
         if (p.fp32 != 1) store256(static_cast<BF*>(p.wire)+i, packed.bits);
     }
 }
+
+// 背景：P4按压缩分片的传输顺序更新，P3仍按原参数表归约。
+// 前因：分段发射的块号从零重新计数，不能再减去全局起点。
+// 过程：每块读取参数号和局部分块号，步长、更新及短尾与原核逐行一致。
+// 后果：不同分段独占各自的状态，完成事件只放行本段读者。
+// 【执行线程范围】每CTA独占16384个标量以内的一个局部分块。
+// 【片上物理坐标】两个32位整数依次为参数号与局部分块号。
+// 【硬件同步不变量】全局检查在同一流先完成，量化和直推等待本段结束。
+__global__ void adam_wire_range(const Param* table, const int2* worklist, float lr, float number) {
+    const float step = lr / (1.f - powf(0.9f, number));
+    const float corr = sqrtf(1.f - powf(0.999f, number));
+    const int2 tile = worklist[blockIdx.x];
+    const Param p = table[tile.x];
+    const int start = tile.y * span;
+    #pragma unroll 1
+    for (int i = start + threadIdx.x * width; i < min(start + span, p.size); i += threads * width) {
+        float g[width];
+        read_grad(p, i, g);
+        if (i + width > p.size) {
+            const float* full = p.bucket ? p.bucket : (p.fp32 ? static_cast<const float*>(p.grad) : nullptr);
+            const BF* low = static_cast<const BF*>(p.grad);
+            for (int col = i; col < p.size; ++col) {
+                const float gv = full ? full[col] : float(low[col]);
+                adam(p.master[col], p.first[col], p.second[col], gv, step, corr);
+                if (p.fp32 == 1) static_cast<float*>(p.wire)[col] = p.master[col];
+                else static_cast<BF*>(p.wire)[col] = __float2bfloat16_rn(p.master[col]);
+            }
+            continue;
+        }
+        Half packed;
+        #pragma unroll
+        for (int j = 0; j < width; j += 8) {
+            auto wm = reinterpret_cast<Vec*>(p.master+i+j);
+            auto am = reinterpret_cast<Vec*>(p.first+i+j);
+            auto bm = reinterpret_cast<Vec*>(p.second+i+j);
+            Wide w{load256(wm)}, a{load256(am)}, b{load256(bm)};
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                adam(w.f[k], a.f[k], b.f[k], g[j+k], step, corr);
+                packed.b[j+k] = __float2bfloat16_rn(w.f[k]);
+            }
+            store256(wm, w.bits);
+            store256(am, a.bits);
+            store256(bm, b.bits);
+            if (p.fp32 == 1) store256(static_cast<float*>(p.wire)+i+j, w.bits);
+        }
+        if (p.fp32 != 1) store256(static_cast<BF*>(p.wire)+i, packed.bits);
+    }
+}
 }  // namespace optim
 
 // 背景：两个桶共享参数表。前因：组大小不同。过程：按实际参数个数并行打包。后果：Python分别归约。
@@ -225,5 +274,13 @@ extern "C" int check_grad(const optim::Param* table, const int* ids, int n, floa
 // 背景：状态原位常驻。前因：偏差修正随步数变化。过程：逐块写回。后果：导出地址不变。
 extern "C" int update_wire(const optim::Param* table, const int* ids, int n, float lr, float number, cudaStream_t stream) {
     optim::adam_wire<<<n,optim::threads,0,stream>>>(table, ids, lr, number);
+    return cudaGetLastError();
+}
+
+// 背景：工作表常驻设备。前因：每次只发布一段。过程：按二元组偏移只读基址。后果：原参数表及归约顺序不变。
+extern "C" int update_wire_range(const optim::Param* table, const int2* worklist, int start_tile, int count,
+                                 float lr, float number, cudaStream_t stream) {
+    if (!table || !worklist || start_tile < 0 || count <= 0) return cudaErrorInvalidValue;
+    optim::adam_wire_range<<<count,optim::threads,0,stream>>>(table, worklist + start_tile, lr, number);
     return cudaGetLastError();
 }

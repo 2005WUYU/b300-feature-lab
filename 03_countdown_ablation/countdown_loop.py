@@ -39,6 +39,7 @@ from b300_rollout import capture, rollout
 from b300_tp import partition, switch_buffer
 from b300_train import optimizer_tp, train_tp
 import countdown_options
+from countdown_publish import Publications
 from countdown_data import batches, judge, prompt_batch
 from countdown_step import GROUP, LEARNING_RATE
 from prepare_assets import LAB, check_storage
@@ -62,11 +63,6 @@ if __name__ == "__main__":
     parser.add_argument("--prefill", choices=("eager", "graph", "shared"), default="eager",
                         help="训练采样提示使用逐层发射、全批图或每题一行图。缩批会改变浮点结果")
     parser.add_argument("--batch-repack", action="store_true", help="IPC后批量原位刷新96个采样权重")
-    parser.add_argument("--direct-ipc", action="store_true", help="35B训练分片直接驻留在独立导出区")
-    parser.add_argument("--compare-ipc", action="store_true", help="训练前对同一分片交替计时两种IPC路径")
-    parser.add_argument("--fast-optim", action="store_true", help="35B直读梯度融合AdamW与原位写回")
-    parser.add_argument("--fast-moe", action="store_true", help="35B训练以设备端偏移和逆表计算专家梯度")
-    parser.add_argument("--train-norm", action="store_true", help="35B训练的残差归一化前反向融合")
     parser.add_argument("--gate-first", action="store_true", help="仅采样预填充时将连续输出门放在乘法左侧")
     parser.add_argument("--prefill-attention", choices=ATTENTIONS, default="sdpa", help="仅采样侧多词因果注意力")
     parser.add_argument("--fusion", choices=FUSIONS, default="off", help="35B采样侧的残差、头部和线性门控融合")
@@ -136,9 +132,12 @@ if __name__ == "__main__":
         cfg.update(capacity=args.capacity, temperature=args.temperature)
         checkpoints = Checkpoints(args) if training and args.save_dir is not None else None
         scheduled = args.lr_schedule != "constant" or args.warmup_updates > 0
+        publications = Publications(args.publish_schedule == "adam-chunk8", args.skip_unchanged)
         completed, pending = 0, []
         if training:
             optimizer = optimizer_tp(weights, args.lr, args.fast_optim)
+            if publications.overlap:
+                publications.attach(rank, optimizer, transfer, weights)
         else:
             cfg.update(prefill_attention=create_attention(args.prefill_attention), gate_first=args.gate_first)
         if rank == 0:
@@ -240,6 +239,10 @@ if __name__ == "__main__":
                            decode_ms=decode_ms, rollout_ms=(generated - start) * 1000,
                            width=prompt.size(1), reward=sum(x["reward"] for x in items) / len(items))
             if not greedy:
+                stats, trained = None, time.perf_counter()
+                if publications.overlap:
+                    # 八卡均已广播词号和概率并同步本卡，确认所有采样流退出后才允许P4改写远端。
+                    dist.barrier()
                 if training:
                     if rank != 0:
                         lengths = torch.empty(BATCH, dtype=torch.long, device=device)
@@ -257,23 +260,20 @@ if __name__ == "__main__":
                     completed = stats["optimizer_step"]
                     if scheduled:
                         stats["learning_rate"] = lr if stats["updated"] else None
-                    torch.cuda.synchronize()
+                    if not publications.overlap:
+                        torch.cuda.synchronize()
                     trained = time.perf_counter()
                     if trace:
                         torch.cuda.nvtx.range_pop()
-                dist.barrier()
-                if trace:
-                    torch.cuda.synchronize()
-                    torch.cuda.nvtx.range_push("ipc")
-                copied = nvfp4.update(rank, source, wire, weights, transfer, args.direct_ipc, batch_id)
-                verified = time.perf_counter()
+                sent, copied, verified = publications.finish(rank, source, wire, weights, transfer, args.direct_ipc,
+                                                            stats, trained, trace)
                 if trace:
                     torch.cuda.synchronize()
                     torch.cuda.nvtx.range_pop()
                     torch.cuda.nvtx.range_push("repack")
-                if local_pack:
+                if sent and local_pack:
                     nvfp4.repack(transfer)
-                if args.mlp_step or args.projections != "off":
+                if sent and (args.mlp_step or args.projections != "off"):
                     if isinstance(plan, Projections):
                         refresh_projections(plan, weights)
                     elif plan is not None:
@@ -292,6 +292,10 @@ if __name__ == "__main__":
                                refresh_ms=copied, verify_ms=(verified - trained) * 1000 - copied,
                                repack_ms=total - (verified - start) * 1000, total_ms=total)
                     row.update(nvfp4.measurements(transfer))
+                    if publications.overlap or publications.skip:
+                        row.update(published=sent, publication=publications.count)
+                        if not sent:
+                            row["verify_kind"] = "skipped_unchanged"
                     print(json.dumps({k: v for k, v in row.items() if k != "items"}), flush=True)
             if rank == 0:
                 row.update(start_ns=start_ns, end_ns=time.monotonic_ns())
@@ -334,6 +338,7 @@ if __name__ == "__main__":
             decoder.graph.reset()
         if isinstance(plan, Projections):
             plan.refresh.reset()
+        del publications
         shard_size = wire.nbytes
         if args.direct_ipc and training: del mesh, trainer, local, weights, wire, optimizer
         elif not training and args.compact_ipc == "pipelined": del mesh, plan, local, weights, wire, transfer

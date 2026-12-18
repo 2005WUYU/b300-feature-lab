@@ -13,6 +13,7 @@ from b300_decode_attn import DecodeAttn, MODES as ATTENTION, create as attention
 from b300_decode_delta import DecodeDelta, ALL_MODES as DELTA, create as recurrent
 from b300_decode_shared import bind_shared_moe
 from b300_ep_dsmem import bind_route_dsmem
+from b300_ep_nvfp4 import bind_ep_v9
 
 TRAIN_AR_MODES = ("off", "borrow", "direct")
 
@@ -26,6 +27,7 @@ class DecodePlan:
     dsmem: ct.CDLL | None = None
     route_gemm: bool = False
     shared: ct.CDLL | None = None
+    ep_v9: ct.CDLL | None = None
 
 
 def arguments(parser: ArgumentParser) -> None:
@@ -38,6 +40,7 @@ def arguments(parser: ArgumentParser) -> None:
     parser.add_argument("--decode-route-dsmem", action="store_true", help="35B解码启用4CTA硬件簇DSMEM单核路由")
     parser.add_argument("--decode-route-gemm", action="store_true", help="35B解码启用128块有序PDL路由投影")
     parser.add_argument("--decode-shared-fuse", action="store_true", help="35B解码启用零SplitK两核共享专家")
+    parser.add_argument("--decode-ep-v9", action="store_true", help="仅64词NVFP4解码使用片表、直接取词与保序合并")
     parser.add_argument("--fast-grpo-head", action="store_true", help="35B训练启用248K在线Softmax融合策略头")
     parser.add_argument("--train-allreduce", choices=TRAIN_AR_MODES, default="off", help="35B训练保序NVLink5全归约")
 
@@ -59,6 +62,9 @@ def flags(args: Namespace) -> list[str]:
         result.append("--decode-route-gemm")
     if args.decode_shared_fuse:
         result.append("--decode-shared-fuse")
+    if args.decode_ep_v9:
+        assert vars(args).get("ep_nvfp4", False), "V9解码须先启用--ep-nvfp4"
+        result.append("--decode-ep-v9")
     if args.fast_grpo_head:
         result.append("--fast-grpo-head")
     if args.train_allreduce != "off":
@@ -72,7 +78,9 @@ def build(args: Namespace) -> DecodePlan | None:
     """
     route_gemm = bool(args.decode_route_gemm)
     need_dsmem = bool(args.decode_route_dsmem) or route_gemm
-    has_decode = (args.decode_delta != "off" or args.decode_attn != "off" or
+    if args.decode_ep_v9:
+        assert vars(args).get("ep_nvfp4", False), "V9仅支持已打包的采样专家"
+    has_decode = (args.decode_ep_v9 or args.decode_delta != "off" or args.decode_attn != "off" or
                   args.decode_ab_fuse or need_dsmem or args.decode_shared_fuse)
     if not has_decode:
         return None
@@ -83,4 +91,5 @@ def build(args: Namespace) -> DecodePlan | None:
         bind_route_dsmem(route_gemm) if need_dsmem else None,
         route_gemm,
         bind_shared_moe() if args.decode_shared_fuse else None,
+        bind_ep_v9(route_gemm) if args.decode_ep_v9 else None,
     )

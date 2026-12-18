@@ -47,8 +47,10 @@ def evaluate(args: argparse.Namespace, rank: int) -> None:
     loader = load_inference if args.ep_nvfp4 else load_mesh
     cfg, weights, wire, mesh = loader(folder, group)
     configure(mesh, args)
-    info = dict(reference=meta, common=b300_decode.flags(args), wire_bytes=wire.nbytes,
+    info = dict(reference=meta, common=[s for s in b300_decode.flags(args) if s != "--decode-ep-v9"], wire_bytes=wire.nbytes,
                 flags=["--ep-nvfp4"] if args.ep_nvfp4 else [])
+    if args.decode_ep_v9:
+        info["flags"].append("--decode-ep-v9")
     if args.baseline:
         ref = json.loads(args.baseline.read_text())
         assert ref["common"] == info["common"], "V2解码开关不一致"

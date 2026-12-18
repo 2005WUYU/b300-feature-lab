@@ -10,6 +10,7 @@
 #include <cuda_runtime.h>
 #include <cstdint>
 #include "b300_ptx.cuh"
+#include "ep_nvfp4_math.cuh"
 namespace ep4 {
 using b300_ptx::pdl_trigger; using b300_ptx::pdl_wait; using b300_ptx::l2_evict_last; using b300_ptx::ld_wt_l2; using b300_ptx::launch_pdl;
 using Vec = ulonglong4_32a;
@@ -17,69 +18,6 @@ constexpr int q_threads = 256;
 constexpr int q_p1_tiles = 8;
 constexpr int q_p2_tiles = 32;
 __device__ uint32_t g_peaks[256 * q_p1_tiles];
-// 背景：单个32位字含4字节即8个E2M1权重，m16n8k16每线程仅需其中第byte_idx字节。
-// 前因：先升FP32再乘加会触发大量标量转换指令并浪费张量核吞吐。
-// 过程：用PRMT取出目标字节，由硬件E2M1转换指令解包成FP16x2后直接乘以E4M3块刻度。
-// 后果：E2M1与UE4M3乘积在FP16内无舍入无溢出，2条指令即可产出张量核A片段。
-// 【执行线程范围】活跃专家内每个计算线程独立解包自身负责的2个权重。
-// 【片上物理坐标】1个16位源寄存器低字节解码为1个32位FP16x2寄存器。
-// 【硬件同步不变量】纯寄存器算术解码，不访问共享或全局显存。
-__device__ __forceinline__ uint32_t cvt_e2m1_scaled(uint32_t word, int byte_idx, __half2 sf2) {
-    const uint32_t b = __byte_perm(word, 0u, byte_idx);
-    uint32_t h2;
-    asm volatile("{ .reg .b8 b0, b1; mov.b16 {b0, b1}, %1; cvt.rn.f16x2.e2m1x2 %0, b0; }"
-        : "=r"(h2)          // %0:FP16x2权重
-        : "h"(uint16_t(b))  // %1:低字节E2M1x2
-    );
-    const __half2 res = __hmul2(*reinterpret_cast<const __half2*>(&h2), sf2);
-    return *reinterpret_cast<const uint32_t*>(&res);
-}
-// 背景：激活以BF16存放于全局显存，共享内存暂存区为HMMA提供FP16x2片段。
-// 前因：按128线程共享一次转换可把激活转换成本平摊到64至128个输出通道。
-// 过程：将32位BF16x2无损位扩展为两个FP32，再转为FP16x2打包字写入共享内存。
-// 后果：整块权重循环内无需再次转换激活，且避免共享内存读取冲突。
-__device__ __forceinline__ uint32_t bf16x2_to_f16x2(uint32_t bf2) {
-    const float a = fminf(fmaxf(__uint_as_float(bf2 << 16), -65504.0f), 65504.0f);
-    const float b = fminf(fmaxf(__uint_as_float(bf2 & 0xffff0000u), -65504.0f), 65504.0f);
-    const __half2 h2 = __floats2half2_rn(a, b);
-    return *reinterpret_cast<const uint32_t*>(&h2);
-}
-// 背景：NVFP4每16个权重共享一个刻度，恰好对齐m16n8k16张量核指令的K=16维度。
-// 前因：逐元素CUDA核乘加在多词及单步解码下均易受标量指令发射瓶颈限制。
-// 过程：以行主序16×16已缩放权重为A、列主序16×8激活为B，执行FP32累加张量核乘加。
-// 后果：单条HMMA完成2048次乘加，同一权重片段可在BM个词分块间直接复用。
-__device__ __forceinline__ void mma_f16(
-    float& d0, float& d1, float& d2, float& d3,
-    uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
-    uint32_t b0, uint32_t b1) {
-    // 【执行线程范围】整Warp32线程协作完成16个输出通道与8个词的16步内积。
-    // 【片上物理坐标】4个A寄存器存放16×16权重，2个B寄存器存放8×16激活，4个FP32寄存器就地累加。
-    // 【硬件同步不变量】调用前已通过块屏障确保共享内存B片段可见，同Warp全员同步执行。
-    asm volatile(
-        "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
-        "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
-        : "+f"(d0),  // %0为行group、词2t的FP32累加器
-          "+f"(d1),  // %1为行group、词2t+1的FP32累加器
-          "+f"(d2),  // %2为行group+8、词2t的FP32累加器
-          "+f"(d3)   // %3为行group+8、词2t+1的FP32累加器
-        : "r"(a0),   // %4为行group前8列FP16x2权重
-          "r"(a1),   // %5为行group+8前8列FP16x2权重
-          "r"(a2),   // %6为行group后8列FP16x2权重
-          "r"(a3),   // %7为行group+8后8列FP16x2权重
-          "r"(b0),   // %8为词group前8列FP16x2激活
-          "r"(b1)    // %9为词group后8列FP16x2激活
-    );
-}
-// 背景：融合门控需先将门控与上投影各自舍入为BF16，再计算SiLU并相乘。
-// 前因：在FP32直接算SiLU再舍入会与原生BF16激活核产生末尾位偏差。
-// 过程：按BF16舍入顺序在寄存器内完成门控激活与乘法。
-// 后果：与分步上投影加BF16激活核逐位一致。
-__device__ __forceinline__ __nv_bfloat16 fuse_silu_bf16(float g, float u) {
-    const auto g_bf = __float2bfloat16_rn(g);
-    const auto u_bf = __float2bfloat16_rn(u);
-    const float gv = float(g_bf);
-    return __hmul(__float2bfloat16_rn(gv / (1.0f + expf(-gv))), u_bf);
-}
 // 背景：64个专家若各仅派1个CTA则只能占用B300上43%的SM，量化显存带宽受限。
 // 前因：单CTA模式难以跑满8TB/s显存带宽，导致40层量化耗时超过10ms。
 // 过程：阶段1为每个专家派8个256线程CTA以256位宽加载并发归约峰值并写入静态峰值表。
@@ -150,8 +88,8 @@ __global__ void quant_p2(const Vec* __restrict__ src, const uint32_t* __restrict
     }
 }
 // 背景：每个向量有16个BF16。前因：行尾可能含任意比特。过程：仅为有效行转换激活，其余填零。后果：共享内存片完整定义。
-template<int BM, int BK, int K, int NW>
-__device__ __forceinline__ void load_x(const Vec* x_rows, int m0, int m_end, int mc, uint32_t* buf) {
+template<int BM, int BK, int K, int NW, class Input>
+__device__ __forceinline__ void load_x(Input x_rows, int m0, int m_end, int mc, uint32_t* buf) {
     constexpr int threads = NW * 32, x_stride_vec = K / 16, stride_u32 = BK / 2 + 4, segs = BK / 16, total_vecs = BM * segs;
     const int tid = threadIdx.x;
     #pragma unroll
@@ -221,9 +159,9 @@ __device__ __forceinline__ void store_rows(float* up, __nv_bfloat16* out, int is
 // 前因：按2词标量循环会反复解包权重且受限于FP32发射带宽，而动态大分支会推高寄存器占用。
 // 过程：将激活按BM词双缓冲暂存为无冲突FP16共享内存，每Warp以256位读权重并经HMMA.16816完成乘加，融合模式由前后半Warp经共享内存合并SiLU。
 // 后果：活跃专家仅按BM分块读一次权重，零溢出且绝不读写无效尾部行。
-template<int BM, int K, int NW, bool Fused>
+template<int BM, int K, int NW, bool Fused, class Input = const Vec*>
 __global__ void gemv_mma(
-    const Vec* __restrict__ x_rows, const Vec* __restrict__ w_fp4,
+    Input __restrict__ x_rows, const Vec* __restrict__ w_fp4,
     const uint32_t* __restrict__ w_sf, const float* __restrict__ w_gain,
     const int* __restrict__ ends, __nv_bfloat16* __restrict__ out, int n, int experts) {
     constexpr int NT = BM / 8, BK = (BM == 8 && K == 512) ? 512 : 256, stride_u32 = (BK / 2) + 4;
@@ -347,3 +285,29 @@ extern "C" int ep_nvfp4_gemv_grouped(const ep4::Vec* x_rows, const ep4::Vec* w_f
     }
     return cudaGetLastError();
 }
+
+#ifdef EP9_PREFILL_BENCH
+// 背景：共享预填充的每行有128个向量。前因：解码8行片表不适用32行片。
+// 过程：沿用原BM32网格和有效行判断，仅将读入行号换成正向表中的词号。
+// 后果：独立微测可检查1160词的派发融合，不切换引擎的预填充路径。
+struct PrefillRows {
+    const ep4::Vec* x;
+    const int* order;
+    __device__ __forceinline__ ep4::Vec operator[](int64_t i) const {
+        constexpr int row = 2048 / 16;
+        return x[(order[i / row] / 8) * row + i % row];
+    }
+};
+
+// 背景：8个提示各145词。前因：固定网格须覆盖全部9280个槽。
+// 过程：只测当前尺寸并检查各向量地址。后果：下投影仍用基准库原有PDL入口。
+extern "C" int gather_prefill_v9(const ep4::Vec* x, const int* order, const ep4::Vec* w,
+        const uint32_t* sf, const float* gain, const int* ends, __nv_bfloat16* out, cudaStream_t stream) {
+    if (!x || !order || !w || !sf || !gain || !ends || !out || ((uintptr_t(x) | uintptr_t(w) | uintptr_t(out)) % 32) ||
+        ((uintptr_t(order) | uintptr_t(sf) | uintptr_t(gain) | uintptr_t(ends)) % 4)) return cudaErrorInvalidValue;
+    constexpr int experts = 64, cap = 1160 * 8, n = 1024;
+    ep4::gemv_mma<32, 2048, 8, true, PrefillRows><<<dim3(n / 128, experts + cap / 32), 256, 0, stream>>>(
+        PrefillRows{x, order}, w, sf, gain, ends, out, n, experts);
+    return cudaGetLastError();
+}
+#endif

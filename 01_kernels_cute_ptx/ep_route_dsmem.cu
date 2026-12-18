@@ -7,6 +7,7 @@
 #include <cuda_bf16.h>
 #include <cstdint>
 #include "decode_hmma.cuh"
+#include "ep_tiles_v9.cuh"
 
 namespace dsmem_route {
 constexpr int EXPERTS = 256;
@@ -137,11 +138,12 @@ __device__ __forceinline__ void warp_top8_norm(
 // 前因：全局前缀和与跨块落位原本需要计数、两次CUB扫描和落位四核串行。
 // 过程：先块内match_any统计，再经DSMEM直读四块直方图做片上扫描，最后并发确定性落位。
 // 后果：单核产出prob、ids、order、inverse与ends，与原8核流水逐位相同。
-template<bool Wait>
+template<bool Wait, bool Tiles = false>
 __global__ void __cluster_dims__(4, 1, 1) route_decode_dsmem(
     const __nv_bfloat16* __restrict__ logits, int rank, int tokens,
     __nv_bfloat16* __restrict__ prob_out, int64_t* __restrict__ ids_out,
-    int* __restrict__ order_out, int* __restrict__ inv_out, int* __restrict__ ends_out) {
+    int* __restrict__ order_out, int* __restrict__ inv_out, int* __restrict__ ends_out,
+    int* __restrict__ work) {
     __shared__ int s_cta_hist[LOCAL], s_warp_prefix[4][LOCAL];
     __shared__ int s_scan[LOCAL], s_cta_base[LOCAL], s_my_before[LOCAL], s_tot[LOCAL];
     __shared__ uint8_t s_slot_key[128], s_slot_in_warp[128];
@@ -174,12 +176,15 @@ __global__ void __cluster_dims__(4, 1, 1) route_decode_dsmem(
         s_cta_hist[tid] = base;
     }
     cluster_sync();
+    // 背景：4块已见直方图。前因：下游可先做地址计算。
+    // 过程：仅在有片表时发射PDL。后果：下游须等整簇结束才可读表。
+    if constexpr (Tiles) b300_ptx::pdl_trigger();
     if (tid < LOCAL) {
         const int c0 = ld_dsmem_s32(s_cta_hist + tid, 0u), c1 = ld_dsmem_s32(s_cta_hist + tid, 1u);
         const int c2 = ld_dsmem_s32(s_cta_hist + tid, 2u), c3 = ld_dsmem_s32(s_cta_hist + tid, 3u);
         const int tot = c0 + c1 + c2 + c3;
         const int before_me = (cta == 0u) ? 0 : (cta == 1u) ? c0 : (cta == 2u) ? (c0 + c1) : (c0 + c1 + c2);
-        int inc = tot;
+        int inc = Tiles ? ep_tiles::term(tot) : tot;
         #pragma unroll
         for (int off = 1; off < 32; off <<= 1) { int n = __shfl_up_sync(0xffffffffu, inc, off); if (lane >= off) inc += n; }
         s_scan[tid] = inc;
@@ -188,7 +193,11 @@ __global__ void __cluster_dims__(4, 1, 1) route_decode_dsmem(
     }
     __syncthreads();
     if (tid < LOCAL) {
-        const int inc = s_scan[tid] + (tid >= 32 ? s_scan[31] : 0);
+        const int packed = s_scan[tid] + (tid >= 32 ? s_scan[31] : 0);
+        const int inc = Tiles ? (packed & 65535) : packed;
+        if constexpr (Tiles) {
+            if (cta == 0u) ep_tiles::emit(work, tid, s_tot[tid], packed, (s_scan[31] + s_scan[63]) >> 16);
+        }
         if (cta == 0u) ends_out[tid] = inc;
         s_cta_base[tid] = (inc - s_tot[tid]) + s_my_before[tid];
     }
@@ -242,7 +251,7 @@ extern "C" int launch_route_dsmem(
         return cudaErrorInvalidValue;
     }
     dsmem_route::route_decode_dsmem<false><<<4, 512, 0, stream>>>(
-        logits, rank, tokens, prob_out, ids_out, order_out, inv_out, ends_out);
+        logits, rank, tokens, prob_out, ids_out, order_out, inv_out, ends_out, static_cast<int*>(nullptr));
     return cudaGetLastError();
 }
 
@@ -260,5 +269,27 @@ extern "C" int launch_route_gemm_dsmem(
     }
     dsmem_route::router_ordered_pdl<<<128, 512, 98304, stream>>>(x, gate_w, logits);
     return b300_ptx::launch_pdl(4, 512, stream, dsmem_route::route_decode_dsmem<true>,
-                                logits, rank, 64, prob_out, ids_out, order_out, inv_out, ends_out);
+                                logits, rank, 64, prob_out, ids_out, order_out, inv_out, ends_out, static_cast<int*>(nullptr));
+}
+
+// 背景：V9单步解码固定64词，work独立于512个正向槽位。
+// 前因：旧库没有片表参数，不能复用旧符号传递第9个设备地址。
+// 过程：x与gate同时为空则沿用已算好的logits，否则调用原有序投影。
+// 后果：保留原路由数值，簇内多写最多120个int32，发射错误直接返回。
+extern "C" int launch_route_v9(
+    const __nv_bfloat16* x, const __nv_bfloat16* gate, __nv_bfloat16* logits, int rank,
+    __nv_bfloat16* prob, int64_t* ids, int* order, int* inv, int* ends, int* work, cudaStream_t stream) {
+    if (!logits || !prob || !ids || !order || !inv || !ends || !work || rank < 0 || rank >= 4 ||
+        bool(x) != bool(gate) || ((uintptr_t(x) | uintptr_t(gate) | uintptr_t(logits) | uintptr_t(prob)) % 16) ||
+        uintptr_t(ids) % 8 || uintptr_t(inv) % 32 || ((uintptr_t(order) | uintptr_t(ends) | uintptr_t(work)) % 4))
+        return cudaErrorInvalidValue;
+    if (x) {
+        dsmem_route::router_ordered_pdl<<<128, 512, 98304, stream>>>(x, gate, logits);
+        if (auto err = cudaGetLastError()) return err;
+        return b300_ptx::launch_pdl(4, 512, stream, dsmem_route::route_decode_dsmem<true, true>,
+                                    logits, rank, 64, prob, ids, order, inv, ends, work);
+    }
+    dsmem_route::route_decode_dsmem<false, true><<<4, 512, 0, stream>>>(
+        logits, rank, 64, prob, ids, order, inv, ends, work);
+    return cudaGetLastError();
 }

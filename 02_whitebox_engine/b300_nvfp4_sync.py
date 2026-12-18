@@ -7,6 +7,7 @@
 from argparse import ArgumentParser, Namespace
 from dataclasses import dataclass
 from pathlib import Path
+import time
 
 import torch
 import torch.distributed as dist
@@ -14,7 +15,7 @@ import torch.distributed as dist
 from ablation import TP
 from b300_ep_nvfp4 import LAYERS, bind_nvfp4, pack_layer
 from b300_ipc_nvfp4 import COMPACT_BYTES, CompactWire, bind_compact_views, build_compact_layout
-from b300_ipc_nvfp4 import close_compact_pair, open_compact_pair, publish_compact_nvfp4
+from b300_ipc_nvfp4 import close_compact_pair, open_compact_pair, publish_compact_nvfp4, verify_compact
 from b300_mesh import SHARD_BYTES, assemble_mesh, load_mesh, load_parts
 from b300_micro_rl import close_pair, exported, open_pair, refresh
 
@@ -159,35 +160,49 @@ def local_pack(data: torch.Tensor, transfer: Transfer) -> None:
 
 @torch.no_grad()
 def update(rank: int, source: int, wire: torch.Tensor, weights: dict, transfer: Transfer | None, direct: bool,
-           publication: int = 0) -> float:
+           publication: int = 0, tail_start: float | None = None) -> float:
     """背景：原精度和压缩传输均需独立NCCL逐字节复核。
     前因：原精度传输后才量化时，采样端重新打包不能算作链路耗时。
     过程：原版直接刷新，临时全量对照在采样卡另行打包，压缩路径按块发布。
     后果：压缩刷新包括训练侧40层量化以及全部流和设备间等待，返回值排除独立校验。
     """
+    # 新开关将版本核对计入刷新。原精度路径仍由refresh内部拆分传输与校验。
+    control = (time.perf_counter() - tail_start) * 1000 if tail_start is not None else 0.0
     if transfer is None:
-        return refresh(rank, source, wire, True, direct)
+        return control + refresh(rank, source, wire, True, direct)
     if transfer.mode == "off":
         assert rank >= TP, "仅采样卡需要临时接收区"
         received = wire.new_empty(SHARD_BYTES)  # [B | 17372518816 | u8 | 原精度临时接收区]
         elapsed = refresh(rank, source, received, True, direct)
         transfer.received = received
-        return elapsed
+        return control + elapsed
     compact = transfer.compact
     assert compact.wire is wire and compact.source == source, "压缩分片地址发生变化"
-    checker = transfer.checker
     elapsed = publish_compact_nvfp4(rank, source, compact, weights if rank < TP else None,
-                                 compact.layers[0].lib, transfer.compute, transfer.copy,
-                                 source if transfer.mode == "pipelined" else 0, transfer.chunk, checker is None)
-    if checker is not None:
-        assert checker.wire is wire, "快验地址已失效"
-        compact.verify_ms = 0.0
-        transfer.digest_ms = 0.0
-        if publication == 0:
-            checker.full()
-        else:
-            transfer.digest_ms = checker.check(publication)
+                                   compact.layers[0].lib, transfer.compute, transfer.copy,
+                                   source if transfer.mode == "pipelined" else 0, transfer.chunk)
+    if tail_start is not None:
+        elapsed = (time.perf_counter() - tail_start) * 1000
+    verify(rank, transfer, publication)
     return elapsed
+
+
+def verify(rank: int, transfer: Transfer, publication: int) -> None:
+    """背景：串行和分段路径均在复制结束且八卡会合后调用。
+    前因：重复发布会消耗新的指纹密钥，版本不变的跳过批不应进入核验。
+    过程：按配置做独立整片核验或首轮全检与后续指纹核验。后果：两条路径共用发布序号语义。
+    """
+    compact, checker = transfer.compact, transfer.checker
+    if checker is None:
+        verify_compact(rank, compact)
+        return
+    assert checker.wire is compact.wire, "快验地址已失效"
+    compact.verify_ms = 0.0
+    transfer.digest_ms = 0.0
+    if publication == 0:
+        checker.full()
+    else:
+        transfer.digest_ms = checker.check(publication)
 
 
 def close(rank: int, source: int, mode: str) -> None:
@@ -229,7 +244,6 @@ def verify_end(transfer: Transfer | None, info: dict | None) -> None:
     过程：全部进程在主循环外再核对整片。后果：释放映射前确认最终版本。'''
     if transfer is None or transfer.checker is None:
         return
-    import time
     start = time.perf_counter()
     transfer.checker.full()
     if info is not None:

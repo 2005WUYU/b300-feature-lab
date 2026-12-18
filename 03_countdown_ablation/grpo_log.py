@@ -115,6 +115,10 @@ def mesh_info(args: argparse.Namespace, replicas: dict) -> dict:
             "compact_ipc", "ipc_chunk")
     result = dict(route=args.route, transport=args.transport, end_replicas=replicas)
     result.update({key: vars(args)[key] for key in keys})
+    if args.decode_ep_v9:
+        result["decode_ep_v9"] = True
+    if args.publish_schedule != "serial" or args.skip_unchanged:
+        result.update(publish_schedule=args.publish_schedule, skip_unchanged=args.skip_unchanged)
     return result
 
 
@@ -172,9 +176,14 @@ def summarize(folder: Path, rows: list[dict], args: argparse.Namespace, size: in
     info.update(extra)
     info["completed"] = args.updates == 0 or args.updates == info["updates"]
     info.update(start_info)
+    if args.publish_schedule != "serial" or args.skip_unchanged:
+        sent = sum(row["published"] for row in train)
+        assert sent == (info["updates"] if args.skip_unchanged else len(train)), "实际发布次数异常"
+        assert info.get("fingerprint_publications", sent) == sent, "快验次数与发布次数不一致"
+        info.update(publish_schedule=args.publish_schedule, skip_unchanged=args.skip_unchanged, publications=sent)
     for rank, hits in enumerate(info["projection_counts"]):
         if rank >= 4 and args.projections != "off":
-            assert hits == {"refresh": 1 + len(train), "verified": 2}, "采样权重刷新次数不符"
+            assert hits == {"refresh": 1 + info.get("publications", len(train)), "verified": 2}, "采样权重刷新次数不符"
         elif rank < 4 and args.projections not in ("off", "sampler"):
             assert hits.get("y") == 200 * len(train), "训练前向投影数不符"
             expected = 200 * info["updates"] if args.projections == "rht" else 0

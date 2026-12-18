@@ -5,6 +5,7 @@
 后果：主权重和动量始终为FP32，只有输出头与两个小桶需要额外FP32梯度。
 """
 
+from collections.abc import Callable
 import ctypes as ct
 from dataclasses import dataclass
 import math
@@ -21,6 +22,16 @@ from prepare_assets import LAB
 
 HEAD = "lm_head.weight"
 TILE, BLOCKS = 16384, 2368
+
+
+@dataclass(frozen=True)
+class WireRanges:
+    """背景：P4顺序按压缩分片划分。前因：原块号还供P3定序归约。
+    过程：另存只读二元组、六段起点和长度及段尾通知。后果：默认路径无需加载新符号。
+    """
+    worklist: torch.Tensor
+    spans: tuple[tuple[int, int], ...]
+    ready: Callable[[int, torch.cuda.Stream], None]
 
 
 @dataclass
@@ -41,6 +52,50 @@ class WireAdam:
     sums: torch.Tensor
     lr: float
     step: int = 0
+    ranges: WireRanges | None = None
+
+
+def wire_worklist(params: list[tuple[str, torch.Tensor]], prefix: Weights) -> tuple[np.ndarray, tuple[tuple[int, int], ...]]:
+    """背景：原表中专家与非专家按名字交错。前因：分段发射后块号重新从零开始。
+    过程：依次枚举压缩前缀和五组专家，用原参数号与局部分块号描述每个CTA。
+    后果：每个分块只出现一次，原表的起点和两个梯度桶不变。
+    """
+    index = {name: i for i, (name, _) in enumerate(params)}
+    groups = [list(prefix)]
+    for first in range(0, 40, 8):
+        groups.append([f"layers.{layer}.mlp.experts.{proj}" for layer in range(first, first + 8)
+                       for proj in ("gate_up_proj", "down_proj")])
+    assert len(index) == len(params) == 573 and len(prefix) == 493, "需要573个独立参数及493个前缀视图"
+    assert {name for group in groups for name in group} == set(index), "前缀与路由专家必须恰好覆盖原表"
+    sizes = [(p.numel() + TILE - 1) // TILE for _, p in params]
+    work = np.empty((sum(sizes), 2), dtype=np.int32)  # [D,F | 约530000,2 | int32 | 参数号与局部分块号]
+    spans, pos = [], 0
+    for group in groups:
+        start = pos
+        for name in group:
+            i = index[name]
+            stop = pos + sizes[i]
+            work[pos:stop, 0] = i
+            work[pos:stop, 1] = np.arange(sizes[i], dtype=np.int32)
+            pos = stop
+        spans.append((start, pos - start))
+    assert pos == len(work) and all(n > 0 for _, n in spans), "工作表分段长度错误"
+    return work, tuple(spans)
+
+
+def bind_ranges(opt: WireAdam, prefix: Weights, ready: Callable[[int, torch.cuda.Stream], None]) -> None:
+    """背景：训练视图必须与压缩前缀同址。前因：段尾直推没有额外的前缀打包。
+    过程：启动时核对别名与分块总数，一次上传二元组并声明新入口的参数类型。
+    后果：每步只传起点和长度，设备工作表与优化器同寿命。
+    """
+    assert opt.ranges is None and opt.step == 0, "只允许初始化一次分段更新"
+    work, spans = wire_worklist(opt.params, prefix)
+    assert len(work) == opt.ids.numel(), "分段工作表与原表块数不同"
+    assert all(p.data_ptr() == prefix[k].data_ptr() for k, p in opt.params if k in prefix), "前缀必须原位写回"
+    ptr = ct.c_void_p
+    opt.lib.update_wire_range.argtypes = [ptr, ptr, ct.c_int, ct.c_int, ct.c_float, ct.c_float, ptr]
+    opt.lib.update_wire_range.restype = ct.c_int
+    opt.ranges = WireRanges(torch.from_numpy(work).to(opt.ids.device), spans, ready)
 
 
 def wire_adam(w: Weights, masters: list, lr: float, replicas: int = 4) -> WireAdam:
@@ -137,8 +192,18 @@ def apply_wire(opt: WireAdam, group: dist.ProcessGroup, pair: dist.ProcessGroup,
         torch.cuda.nvtx.range_pop()
         torch.cuda.nvtx.range_push("P4")
     step = opt.step + 1
-    status = opt.lib.update_wire(table, ids, n, opt.lr, step, stream)
-    assert status == 0, "AdamW融合写回失败"
+    if opt.ranges is None:
+        status = opt.lib.update_wire(table, ids, n, opt.lr, step, stream)
+        assert status == 0, "AdamW融合写回失败"
+    else:
+        current = torch.cuda.current_stream()
+        work = opt.ranges.worklist.data_ptr()
+        for chunk, (start, count) in enumerate(opt.ranges.spans):
+            status = opt.lib.update_wire_range(table, work, start, count, opt.lr, step, stream)
+            assert status == 0, f"第{chunk}段AdamW写回失败"
+            opt.ranges.ready(chunk, current)
+        # 六段裸指针的梯度只由训练流读取，侧流此后只读常驻权重。
+        current.synchronize()
     opt.step = step
     for _, p in opt.params:
         p.grad = None

@@ -38,7 +38,8 @@ def bind_route_dsmem(gemm: bool = False) -> ct.CDLL:
     return lib
 
 
-def route_dsmem(x: torch.Tensor, gate: torch.Tensor, rank: int, lib: ct.CDLL, fused_gemm: bool = False) -> tuple:
+def route_dsmem(x: torch.Tensor, gate: torch.Tensor, rank: int, lib: ct.CDLL, fused_gemm: bool = False,
+                v9: ct.CDLL | None = None, work: torch.Tensor | None = None) -> tuple:
     """背景：单步解码输入为64词隐藏状态，路由器权重为256×2048的BF16矩阵。
     前因：超过64词会超出4CTA×16Warp的单簇映射容量。
     过程：按开关选择cuBLAS或128块有序PDL投影，再以4CTA硬件簇核产出全部路由布局。
@@ -55,7 +56,15 @@ def route_dsmem(x: torch.Tensor, gate: torch.Tensor, rank: int, lib: ct.CDLL, fu
     inverse = x.new_empty(items, dtype=torch.int32)  # [A | 512 | int32 | 逆向槽位映射]
     ends = x.new_empty(LOCAL, dtype=torch.int32)  # [E | 64 | int32 | 局部专家结束偏移]
     stream = torch.cuda.current_stream(x.device).cuda_stream
-    if fused_gemm and tokens == 64:
+    if v9 is not None:
+        assert tokens == 64 and work is not None and work.shape == (120,), "V9片表固定64词和120片"
+        assert work.device == x.device and work.dtype == torch.int32 and work.is_contiguous(), "片表须为本卡连续整数"
+        assert gate.is_contiguous() and gate.device == x.device, "路由权重须连续且位于本卡"
+        logits = x.new_empty((tokens, 256)) if fused_gemm else F.linear(x, gate)  # [T,E | 64,256 | bf16 | 全局分数]
+        code = v9.launch_route_v9(x.data_ptr() if fused_gemm else None, gate.data_ptr() if fused_gemm else None,
+                                  logits.data_ptr(), rank, prob.data_ptr(), ids.data_ptr(), order.data_ptr(),
+                                  inverse.data_ptr(), ends.data_ptr(), work.data_ptr(), stream)
+    elif fused_gemm and tokens == 64:
         assert gate.is_contiguous() and x.data_ptr() % 16 == 0 and gate.data_ptr() % 16 == 0, "PDL路由投影须16字节对齐"
         logits = x.new_empty((tokens, 256))  # [T,E | 64,256 | bf16 | 路由原始分数]
         code = lib.launch_route_gemm_dsmem(
