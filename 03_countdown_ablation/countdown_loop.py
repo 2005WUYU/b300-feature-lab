@@ -265,7 +265,7 @@ if __name__ == "__main__":
                 if trace:
                     torch.cuda.synchronize()
                     torch.cuda.nvtx.range_push("ipc")
-                copied = nvfp4.update(rank, source, wire, weights, transfer, args.direct_ipc)
+                copied = nvfp4.update(rank, source, wire, weights, transfer, args.direct_ipc, batch_id)
                 verified = time.perf_counter()
                 if trace:
                     torch.cuda.synchronize()
@@ -291,8 +291,7 @@ if __name__ == "__main__":
                     row.update(stats, judge_ms=(scored - generated) * 1000, train_ms=(trained - scored) * 1000,
                                refresh_ms=copied, verify_ms=(verified - trained) * 1000 - copied,
                                repack_ms=total - (verified - start) * 1000, total_ms=total)
-                    if transfer is not None:
-                        row["nccl_verify_ms"] = transfer.compact.verify_ms
+                    row.update(nvfp4.measurements(transfer))
                     print(json.dumps({k: v for k, v in row.items() if k != "items"}), flush=True)
             if rank == 0:
                 row.update(start_ns=start_ns, end_ns=time.monotonic_ns())
@@ -314,6 +313,7 @@ if __name__ == "__main__":
             checkpoints.save(weights, group, meta)
         if isinstance(plan, Projections):
             verify_refresh(plan, weights)
+        nvfp4.verify_end(transfer, start_info if rank == 0 else None)
         if sparse and training:
             replicas = check_replicas(weights, trainer)
             if rank == 0:

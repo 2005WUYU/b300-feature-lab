@@ -133,8 +133,8 @@ def profile_stage(db: sqlite3.Connection, stage: str) -> dict:
                 counts=dict(names), sum_ns=dict(durations), copies=copies, api=api, grouped=grouped)
 
 
-def check_decode(mesh: dict, sample: dict, train: dict) -> None:
-    """背景：35B的首词由多词预填充给出，其余31个词各需30层递推与10层完整注意力。
+def check_decode(mesh: dict, sample: dict, train: dict, steps: int) -> None:
+    """背景：35B的首词由多词预填充给出，其余每个词各需30层递推与10层完整注意力。
     前因：解码核未执行或误入训练都会改变工作量。
     过程：按实际开关核对门控、更新、分片归约与小投影的发射数。
     后果：即使训练或预填充保持原路径也能发现解码回退。
@@ -145,14 +145,15 @@ def check_decode(mesh: dict, sample: dict, train: dict) -> None:
     delta = delta_mode != "off" and not conv_delta
     mode = mesh.get("decode_attn", "off")
     fused_peer = mesh.get("decode_reduce", "nccl") in ("fused_mc", "fused_uc")
-    expected = dict(tile_norm=(112 if fused_peer else 2592) * fused, head_phase=320 * fused,
-                    delta_gates=(30 if (delta or conv_delta) else 960) * fused,
-                    decode_delta_kernel=930 * delta, fused_conv1d_decode_delta=930 * conv_delta,
-                    decode_attn_kernel=310 * (mode != "off"), decode_combine_kernel=310 * mode.startswith("split"),
-                    decode_ab_kernel=930 * mesh.get("decode_ab_fuse", False),
-                    router_ordered_pdl=1240 * mesh.get("decode_route_gemm", False),
-                    shared_up_swiglu_ordered=310 * mesh.get("decode_shared_fuse", False),
-                    shared_down_gate_ordered=310 * mesh.get("decode_shared_fuse", False))
+    d = steps - 1
+    expected = dict(tile_norm=(81 + d*(1 if fused_peer else 81)) * fused, head_phase=10*steps*fused,
+                    delta_gates=(30 if (delta or conv_delta) else 30*steps) * fused,
+                    decode_delta_kernel=30*d * delta, fused_conv1d_decode_delta=30*d * conv_delta,
+                    decode_attn_kernel=10*d * (mode != "off"), decode_combine_kernel=10*d * mode.startswith("split"),
+                    decode_ab_kernel=30*d * mesh.get("decode_ab_fuse", False),
+                    router_ordered_pdl=40*d * mesh.get("decode_route_gemm", False),
+                    shared_up_swiglu_ordered=10*d * mesh.get("decode_shared_fuse", False),
+                    shared_down_gate_ordered=10*d * mesh.get("decode_shared_fuse", False))
     for symbol, count in expected.items():
         assert sample.get(symbol, 0) == count, f"{symbol}发射数异常"
         if symbol.startswith(("decode_", "fused_conv1d", "router_ordered", "shared_")):
@@ -160,12 +161,12 @@ def check_decode(mesh: dict, sample: dict, train: dict) -> None:
 
 
 def check_experts(meta: dict, info: dict, sample: dict, train: dict) -> None:
-    """背景：单步图31次各有80次路由投影，另有一次预填充的80次投影。
+    """背景：每次单步图有80次路由投影，另有一次预填充的80次投影。
     前因：采样与训练路径不同，流水复制也由采样拉取变为训练直推。
     过程：分别核对两卡分组核次数、原始复制长度、量化次数与单次传输总量。
     后果：仅在模型图真正使用压缩权重且训练保持BF16时通过。
     """
-    mesh = meta["mesh"]
+    mesh, steps = meta["mesh"], meta["generated"]
     packed = mesh.get("ep_nvfp4", False)
     dsmem = mesh.get("decode_route_dsmem", False) or mesh.get("decode_route_gemm", False)
     for symbol in EP_KERNELS[:6]:
@@ -174,13 +175,13 @@ def check_experts(meta: dict, info: dict, sample: dict, train: dict) -> None:
         elif dsmem and symbol in ("select_ep8", "histogram", "place"):
             count = 40
         else:
-            count = 1280
+            count = 40*steps
         assert sample.get(symbol, 0) == count, f"{symbol}发射数量错误"
-    assert sample.get("route_decode_dsmem", 0) == 1240 * int(dsmem), "DSMEM解码路由发射数错误"
-    assert sample.get("gemv_mma", 0) == 2560*packed and not train.get("gemv_mma"), "专家核角色或次数错误"
-    for key, n in (("grouped_1sm", 2480), ("grouped_2sm", 80), ("grouped_setup", 2560)):
+    assert sample.get("route_decode_dsmem", 0) == 40*(steps-1)*int(dsmem), "DSMEM解码路由发射数错误"
+    assert sample.get("gemv_mma", 0) == 80*steps*packed and not train.get("gemv_mma"), "专家核角色或次数错误"
+    for key, n in (("grouped_1sm", 80*(steps-1)), ("grouped_2sm", 80), ("grouped_setup", 80*steps)):
         assert sample.get(key, 0) == n*int(not packed), "采样分组乘法未按模式发射"
-    assert train["grouped_2sm"] == 240 and train["grouped_setup"] == 240, "训练乘法或指针准备数错误"
+    assert train["grouped_2sm"] == train["grouped_setup"] == 240*info["microbatches"], "训练乘法或指针准备数错误"
     mode = mesh.get("compact_ipc", "off")
     for role in ROLES.values():
         ipc = info[role]["ipc"]
@@ -202,7 +203,7 @@ def check_experts(meta: dict, info: dict, sample: dict, train: dict) -> None:
 
 
 def analyze(folder: Path, backend: str) -> dict:
-    """背景：第5批采样由一次预填充和31次解码组成，更新批有前向与两路反传。
+    """背景：第5批采样由一次预填充和多次解码组成，更新批有前向与两路反传。
     前因：同分跳步或漏掉一个投影会使计数失去可比性。
     过程：核对第5批使用过的长度与更新状态，比较两个进程的实际执行核数和打包量。
     后果：按实测的原生块刻度符号与白盒簇维度分别核对6400和600个乘法核。
@@ -216,7 +217,8 @@ def analyze(folder: Path, backend: str) -> dict:
     meta = json.loads((run / "summary.json").read_text())
     reuse = meta["reuse_pack"]
     info = dict(backend=backend, reuse_pack=reuse, directory=run.name, step=5, projections=meta["projections"],
-                width=step["width"], active=step["active"],
+                width=step["width"], active=step["active"], generated=meta["generated"],
+                microbatches=step.get("microbatches", 1), capacity=meta.get("capacity", 256),
                 nsys=subprocess.check_output(["nsys", "--version"], text=True).strip(),
                 sources={p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (Path(__file__), LOOP)})
     for role in ROLES.values():
@@ -232,6 +234,7 @@ def analyze(folder: Path, backend: str) -> dict:
     sample = info["sampler"]["rollout"]["counts"]
     if backend == "mesh":
         assert meta["mesh"]["route"] == "warp" and meta["mesh"]["transport"] == "nccl", "时间线需要标准专家采样"
+        steps, m = meta["generated"], info["microbatches"]
         check_experts(meta, info, sample, train)
         red_mode = meta["mesh"].get("decode_reduce", "nccl")
         fused_peer = red_mode in ("fused_mc", "fused_uc")
@@ -239,15 +242,15 @@ def analyze(folder: Path, backend: str) -> dict:
         for role in ROLES.values():
             if role.startswith("sampler"):
                 counts = info[role]["rollout"]["counts"]
-                assert counts.get("parallel_sum", 0) == 31*80*int(peer), "单步通信核次数不符"
-                assert counts.get("decode_ar_norm_tagged", 0) == 31*80*int(fused_peer), "融合单步归约归一化次数不符"
-        check_decode(meta["mesh"], sample, train)
+                assert counts.get("parallel_sum", 0) == (steps-1)*80*int(peer), "单步通信核次数不符"
+                assert counts.get("decode_ar_norm_tagged", 0) == (steps-1)*80*int(fused_peer), "融合单步归约归一化次数不符"
+        check_decode(meta["mesh"], sample, train, steps)
         if meta["mesh"].get("train_allreduce", "off") != "off":
-            assert train.get("train_reduce", 0) == 160, "训练保序NVLink5归约次数应为160"
+            assert train.get("train_reduce", 0) == 160*m*int(step.get("ar_certified", True)), "训练保序归约次数不符"
         learned = int(meta["mesh"].get("train_norm", False))
-        assert train.get("tile_norm", 0) == train.get("rms_grad", 0) == 81*learned, "训练残差归一化次数错误"
+        assert train.get("tile_norm", 0) == train.get("rms_grad", 0) == 81*m*learned, "训练残差归一化次数错误"
         assert "head_phase" not in train and "delta_gates" not in train and "rms_grad" not in sample, "核角色错位"
-        assert train["histogram"] == train["place"] == 40, "训练路由缺失"
+        assert train["histogram"] == train["place"] == 40*m, "训练路由缺失"
         if meta["mesh"].get("fast_optim"):
             assert train["pack_grad"] == train["norm_sq"] == train["adam_wire"] == 1, "更新应只执行一次"
             assert not train.get("optimizer"), "融合优化器意外回退"
@@ -255,7 +258,7 @@ def analyze(folder: Path, backend: str) -> dict:
             assert train.get("optimizer"), "缺少原生优化器"
         if meta["mesh"].get("fast_moe"):
             for op in ("select_ep8", "ordered_merge", "combine_bwd", "activate_bwd", "dispatch_bwd"):
-                assert train[op] == 40, "训练路由前反向次数错误"
+                assert train[op] == 40*m, "训练路由前反向次数错误"
             assert not train.get("gatherTopK"), "快速路由意外回退"
         if meta["mesh"].get("fast_grpo_head"):
             assert train.get("online_row_stats", 0) > 0 and train.get("online_row_stats") == train.get("fused_grad_bf16"), "策略头核发射数错误"
@@ -294,6 +297,8 @@ if __name__ == "__main__":
     cli.add_argument("--decode-reduce", choices=PEER_MODES, default="nccl")
     cli.add_argument("--parallel-shared", action="store_true")
     cli.add_argument("--trace-group", action="store_true", help="同时记录四卡采样的到达时间")
+    cli.add_argument("--response", type=int, choices=(32, 64, 96, 128, 256, 384), default=32)
+    cli.add_argument("--capacity", type=int, choices=(256, 512, 768), default=256)
     cli.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     args = cli.parse_args()
     decode = b300_decode.flags(args) + nvfp4.flags(args)
@@ -306,6 +311,9 @@ if __name__ == "__main__":
     assert args.backend == "mesh" or args.fusion == "off" and not args.train_norm, "融合仅用于35B"
     assert args.backend != "mesh" or not (args.reuse_pack or args.rht), "35B本轮使用BF16"
     assert args.backend == "mesh" or not args.parallel_shared and args.decode_reduce == "nccl", "通信选项仅用于35B"
+    assert args.backend == "mesh" or (args.response, args.capacity) == (32, 256), "仅35B支持变长采集"
+    if args.backend == "mesh":
+        decode.extend(["--response", str(args.response), "--capacity", str(args.capacity)])
     if args.trace_group:
         assert args.backend == "mesh", "四卡时间线仅用于35B"
         ROLES.update({5: "sampler1", 6: "sampler2", 7: "sampler3"})

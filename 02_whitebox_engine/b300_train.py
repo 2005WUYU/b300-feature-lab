@@ -184,6 +184,18 @@ def master_step(w: Weights, group: dist.ProcessGroup, optimizer: torch.optim.Ada
     return value, global_l2
 
 
+def _micro_backward(hidden: torch.Tensor, dx: torch.Tensor, trace: bool) -> None:
+    """背景：长轨迹每微批都要反传。前因：沿用单批范围会把反传计入前向。
+    过程：反传前后切换时间线范围。后果：每个微批的前反向均可定位。"""
+    if trace:
+        torch.cuda.nvtx.range_pop()
+        torch.cuda.nvtx.range_push("P2")
+    hidden.backward(dx.bfloat16())
+    if trace:
+        torch.cuda.nvtx.range_pop()
+        torch.cuda.nvtx.range_push("P1")
+
+
 def train_tp(w: Weights, cfg: dict, group: dist.ProcessGroup, optimizer: torch.optim.AdamW | WireAdam,
              prompt: torch.Tensor, words: torch.Tensor, logp: torch.Tensor,
              lengths: torch.Tensor, advantage: torch.Tensor,
@@ -202,8 +214,7 @@ def train_tp(w: Weights, cfg: dict, group: dist.ProcessGroup, optimizer: torch.o
     old = logp[valid]  # [E | 896 | fp32 | 每个词自己的采样概率对数]
     update = adv.any().item()
     # 专家和归一化核最多处理32768行。限制每次激活规模，保留整条轨迹及原组内优势。
-    batch = inputs.size(0)
-    rows = batch
+    rows = batch = inputs.size(0)
     if isinstance(projections, Mesh) and inputs.numel() > 16384:
         rows = 32 if inputs.size(1) <= 512 else 16
     head_lib = projections.head_lib if isinstance(projections, Mesh) else None
@@ -227,7 +238,7 @@ def train_tp(w: Weights, cfg: dict, group: dist.ProcessGroup, optimizer: torch.o
             offset += len(hidden)
             dw = grad if dw is None else dw.add_(grad)
         if rows < batch and update:
-            hidden.backward(dx.bfloat16())
+            _micro_backward(hidden, dx, trace)
         elif not update:
             assert not dx.any().item() and not grad.any().item(), "零优势仍有梯度"
     with torch.no_grad():
@@ -242,12 +253,12 @@ def train_tp(w: Weights, cfg: dict, group: dist.ProcessGroup, optimizer: torch.o
         torch.cuda.nvtx.range_pop()
     grad_norm, global_l2 = 0.0, None
     if update:
-        if trace:
-            torch.cuda.nvtx.range_push("P2")
         if rows == batch:
+            if trace:
+                torch.cuda.nvtx.range_push("P2")
             hidden.backward(dx.bfloat16())
-        if trace:
-            torch.cuda.nvtx.range_pop()
+            if trace:
+                torch.cuda.nvtx.range_pop()
         if lr is not None:
             if isinstance(optimizer, WireAdam):
                 optimizer.lr = lr
@@ -260,7 +271,9 @@ def train_tp(w: Weights, cfg: dict, group: dist.ProcessGroup, optimizer: torch.o
     else:
         master = optimizer.param_groups[0]["params"][0]
         steps = int(optimizer.state[master]["step"].item()) if master in optimizer.state else 0
-    return dict(loss=loss, grad_norm=grad_norm, global_l2=global_l2, outside=outside, active=len(old), updated=update, optimizer_step=steps,
+    pool = projections.train_ar if isinstance(projections, Mesh) else None
+    return dict(microbatches=len(logs), ar_certified=pool is not None and rows * inputs.size(1) in pool.certified,
+                loss=loss, grad_norm=grad_norm, global_l2=global_l2, outside=outside, active=len(old), updated=update, optimizer_step=steps,
                 drift_max=drift.max().item(), drift_mean=drift.mean().item())
 
 

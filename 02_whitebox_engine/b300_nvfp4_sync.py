@@ -48,6 +48,8 @@ class Transfer:
     copy: torch.cuda.Stream
     raw: list
     received: torch.Tensor | None = None
+    checker: object | None = None
+    digest_ms: float = 0.0
 
 
 def arguments(parser: ArgumentParser) -> None:
@@ -55,6 +57,7 @@ def arguments(parser: ArgumentParser) -> None:
     过程：关闭压缩时保留完整分片同步，显式支持整块或流水。后果：默认不改原路径。
     """
     parser.add_argument("--ep-nvfp4", action="store_true", help="35B采样路由专家按16权重一组量化")
+    parser.add_argument("--fast-verify", action="store_true")
     parser.add_argument("--compact-ipc", choices=("off", "bulk", "pipelined"), default="off")
     parser.add_argument("--ipc-chunk", type=int, choices=(4, 8), default=8, help="流水直推每段量化的层数")
 
@@ -63,10 +66,12 @@ def flags(args: Namespace) -> list[str]:
     """背景：采集与训练需要一致的参数。前因：压缩分片必须由量化路径消费。
     过程：核对两个开关的依赖关系并生成显式参数。后果：未启用时不额外加载动态库。
     """
+    fast = vars(args).get("fast_verify", False)
+    assert not fast or args.compact_ipc in ("bulk", "pipelined"), "快验只支持压缩发布"
     assert args.ep_nvfp4 or args.compact_ipc == "off", "压缩IPC需要开启采样NVFP4"
     if not args.ep_nvfp4:
         return []
-    return ["--ep-nvfp4", "--compact-ipc", args.compact_ipc, "--ipc-chunk", str(args.ipc_chunk)]
+    return (["--fast-verify"] if fast else []) + ["--ep-nvfp4", "--compact-ipc", args.compact_ipc, "--ipc-chunk", str(args.ipc_chunk)]
 
 
 def training_views(parts: dict, compact: CompactWire) -> dict:
@@ -124,6 +129,9 @@ def open_mesh(args: Namespace, rank: int, group: dist.ProcessGroup) -> tuple:
     mesh = assemble_mesh(w, group, None if training else compact.layers)
     transfer = Transfer(args.compact_ipc, args.ipc_chunk if reverse else 0, compact,
                         torch.cuda.Stream(), torch.cuda.Stream(), spans)
+    if vars(args).get("fast_verify", False):
+        from b300_fast_verify import FastVerifier
+        transfer.checker = FastVerifier(wire, args.steps)
     return cfg, w, wire, mesh, source, transfer
 
 
@@ -150,7 +158,8 @@ def local_pack(data: torch.Tensor, transfer: Transfer) -> None:
 
 
 @torch.no_grad()
-def update(rank: int, source: int, wire: torch.Tensor, weights: dict, transfer: Transfer | None, direct: bool) -> float:
+def update(rank: int, source: int, wire: torch.Tensor, weights: dict, transfer: Transfer | None, direct: bool,
+           publication: int = 0) -> float:
     """背景：原精度和压缩传输均需独立NCCL逐字节复核。
     前因：原精度传输后才量化时，采样端重新打包不能算作链路耗时。
     过程：原版直接刷新，临时全量对照在采样卡另行打包，压缩路径按块发布。
@@ -166,9 +175,19 @@ def update(rank: int, source: int, wire: torch.Tensor, weights: dict, transfer: 
         return elapsed
     compact = transfer.compact
     assert compact.wire is wire and compact.source == source, "压缩分片地址发生变化"
-    return publish_compact_nvfp4(rank, source, compact, weights if rank < TP else None,
+    checker = transfer.checker
+    elapsed = publish_compact_nvfp4(rank, source, compact, weights if rank < TP else None,
                                  compact.layers[0].lib, transfer.compute, transfer.copy,
-                                 source if transfer.mode == "pipelined" else 0, transfer.chunk, True)
+                                 source if transfer.mode == "pipelined" else 0, transfer.chunk, checker is None)
+    if checker is not None:
+        assert checker.wire is wire, "快验地址已失效"
+        compact.verify_ms = 0.0
+        transfer.digest_ms = 0.0
+        if publication == 0:
+            checker.full()
+        else:
+            transfer.digest_ms = checker.check(publication)
+    return elapsed
 
 
 def close(rank: int, source: int, mode: str) -> None:
@@ -192,3 +211,28 @@ def repack(transfer: Transfer | None) -> None:
         transfer.received = None
     dist.barrier()
     torch.cuda.synchronize()
+
+
+def measurements(transfer: Transfer | None) -> dict:
+    '''背景：两种核验路径的计时范围不同。前因：覆盖相同字段会误报逐字节复核。
+    过程：分别记录完整传输与指纹耗时。后果：保留原始刷新口径。'''
+    if transfer is None:
+        return {}
+    if transfer.checker is None:
+        return {"nccl_verify_ms": transfer.compact.verify_ms}
+    return dict(nccl_verify_ms=0.0, fingerprint_ms=transfer.digest_ms,
+                verify_kind="full_coverage_digest", publication=transfer.checker.seq)
+
+
+def verify_end(transfer: Transfer | None, info: dict | None) -> None:
+    '''背景：最后一批可能同分。前因：按更新数推断结束会漏检。
+    过程：全部进程在主循环外再核对整片。后果：释放映射前确认最终版本。'''
+    if transfer is None or transfer.checker is None:
+        return
+    import time
+    start = time.perf_counter()
+    transfer.checker.full()
+    if info is not None:
+        info.update(full_edges=2, fingerprint_publications=transfer.checker.seq,
+                    end_verify_ms=(time.perf_counter()-start)*1000)
+    transfer.checker = None

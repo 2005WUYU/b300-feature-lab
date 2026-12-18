@@ -183,7 +183,9 @@ def summarize(folder: Path, rows: list[dict], args: argparse.Namespace, size: in
         else:
             assert not hits, "BF16组不应执行FP4训练或采样"
     info.update(gpu=torch.cuda.get_device_name(), torch=torch.__version__, cuda=torch.version.cuda,
-                mlp_directories=manifests, width=BATCH, generated=args.response, equations=args.equations, ipc_verified=True)
+                mlp_directories=manifests, width=BATCH, generated=args.response, equations=args.equations,
+                ipc_verified=not vars(args).get("fast_verify", False),
+                ipc_verify_mode="fingerprint_with_full_edges" if vars(args).get("fast_verify", False) else "full")
     notes = [f"# {args.model}常驻采样与训练", "", f"{info['utc']}，{info['commit']}，工作区有修改={info['dirty']}。",
              f"{info['gpu']}，CUDA{info['cuda']}，PyTorch{info['torch']}，种子{args.seed}。",
              f"大投影规则={args.projections}，后端={args.backend}，激活指数增益={args.pow2_activation}，复用打包={args.reuse_pack}，TIS={args.tis}。仅采样MLP步长={args.mlp_step}。",

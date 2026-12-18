@@ -63,7 +63,7 @@ def batches(args: argparse.Namespace, tokenizer: object) -> list[tuple]:
     过程：训练索引固定种子不放回抽取，仅按词数分组。测试尾批重复填满，计分时只取真实行。
     后果：前后使用同一批测试题，单独标记与训练切分等价的题目。
     """
-    budget = vars(args).get("capacity", CAPACITY) - vars(args).get("response", STEPS)
+    budget = min(512, vars(args).get("capacity", CAPACITY) - vars(args).get("response", STEPS))
     if vars(args).get("task", "countdown") == "gsm8k":
         return gsm_batches(args, tokenizer, budget)
     template = EQUATIONS if vars(args).get("equations", False) else EXAMPLES
