@@ -345,11 +345,27 @@ V6采用四路硬件隔离并行探索（2路`Codex GPT-6.3 Astra Ultra`+2路独
 - **严格纯 BF16 4+4 对打**：白盒 V6 纯 BF16（`35b-loop-whbc5bzd` / `devices-ze8zyk_4`，`ipc_verified=true`）稳态整步 **`488.85 ms`**（能耗 **`1,690.56 J/step`**，采样显存 `69.56 GiB`），正面击败同拓扑最快 `slime disagg44`（`slime-disagg44-IN1jY1`，`13,877.84 ms`、纯稳态能耗 `28,052.96 J/step`、显存 `216.24 GiB`）达 **`28.39×` 提速与 `16.59×` 节能**。
 - **满配白盒 V6 NVFP4 vs `slime` 全档位**：白盒 `403.26 ms` / `1,403.06 J/step` / `26.31 GiB` 较 `slime disagg44` 提速 **`34.41×`（节能 `20.00×`）**，较 B300 免卸载特调 `slime colocate8 --no-offload`（`20,105.63 ms` / `40,640.54 J/step`）提速 **`49.86×`（节能 `28.97×`）**，较默认 `slime --colocate`（`67,613.23 ms`）提速 **`167.7×`**；同步实证并记录了 SGLang 0.5.21 `flashinfer_trtllm` 热更新 400、TE `20,321` 张量上限及 `nvfp4_online` 热更新崩溃负对照（`17,214.63 ms, reward=0.0`），证据包归档于 `.lab/exports/2026-12-18-v7-vs-slime/v7_vs_slime.tar.gz`。
 
-## 二十九、V8 长回答训练与 Hugging Face 检查点导出
+## 二十九、V8 / V8.5 全量长思维链 RL 模型训练、HF 导出与 B300 256-bit 全覆盖快验
 
-[闭环入口](03_countdown_ablation/countdown_loop.py) · [命令行选项](03_countdown_ablation/countdown_options.py) · [导出实现](02_whitebox_engine/b300_checkpoint.py) · [CPU 验证](03_countdown_ablation/check_v8_cpu.py)
+[V8/V8.5 长程模型与快验实证报告](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/V8_FULL_RL_MODELS_AND_FAST_VERIFY.md) · [闭环入口](03_countdown_ablation/countdown_loop.py) · [命令行选项](03_countdown_ablation/countdown_options.py) · [导出实现](02_whitebox_engine/b300_checkpoint.py) · [快验实现](02_whitebox_engine/b300_fast_verify.py)
 
-原命令仍使用 Countdown 短答、256 词缓存、32 词回答、GRPO、温度 1 和恒定学习率。默认关闭梯度裁剪、预热和文件导出。下面是两次独立运行的参数示例，需等单机八卡空闲后再使用。V8 尚未完成八卡实测。
+V8/V8.5 已在单机 8×B300 上完成全量长思维链 RL 训练、最优 Hugging Face Safetensors 模型落盘、独立回载核验以及 256-bit `p=2^61-1` 全覆盖快验（`--fast-verify`，单卡 `1.10 ms / 5,262 GB/s`，0 溢出，`<= 2^-118` 碰撞界，八卡稳态突破 390 ms 至 **`389.73 ms` / min `384.78 ms`**）：
+- **Countdown 两阶段课程 RL 最优模型**（`.lab/models/Qwen3.5-35B-A3B-Countdown-V8.1-Stage2-Best/best`）：先经 V8.0 NVFP4 `R=256` 在 250 更新拉升至 `712/1024 (69.53%)`（同时诚实记录并止损 `u670+` 高 LR 失配崩塌），再经 V8.1 纯 BF16 无损引擎 + `R=384` 500 更新零崩塌推进至 **`765/1024 (74.71%，+53.23 pp vs 32 词基线)`**、去重 novel **`661/917 (72.08%)`**；14 分片 67 GiB 模型独立回载（`35b-loop-1kh__3hv`）精确逐题复现 **`765/1024`**。
+- **GSM8K 官方全量 1,319 题最优模型**（`.lab/models/Qwen3.5-35B-A3B-GSM8K-V8-Best/best`）：纯 BF16 300 更新将官方 1,319 题 Pass@1 由 `1,213 (91.96%)` 单调升至 **`1,235/1,319 (93.63%，+1.67 pp，错题减少 20.8%)`**，独立回载（`35b-loop-f63t10ru`）精确复现前 256 题 **`246/256 (96.09%)`**。
+
+原命令仍使用 Countdown 短答、256 词缓存、32 词回答、GRPO、温度 1 和恒定学习率，全部 V8/V8.5 开关默认保持关闭。
+
+## 三十、V9 八卡 B300 硬件前沿：解码路由专家融合 + 无损 P4 流水直推实破 360 ms
+
+[V9 硬件前沿实证与 Trace 报告](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/V9_B300_FRONTIER.md) · [解码 V9 核](01_kernels_cute_ptx/ep_nvfp4_v9.cu) · [分段优化器核](01_kernels_cute_ptx/optim_b300.cu) · [版本共识发布](03_countdown_ablation/countdown_publish.py) · [长程优化记录](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/OPTIMIZATION_LOG.md)
+
+通过两路纯 CPU Codex GPT-6.3 Astra Ultra 并行构建并零冲突合并（提交 `65147ce`，203 文件门禁 0 违规，全部开关默认关闭）：
+1. **V9-P0（`--decode-ep-v9`）**：消除全部 1,240 次解码 `dispatch`、异步 `gate_up`（每 K256 洗牌 `72→8`）、精确活跃块表 `down`（CTA `4,096→1,920`）与 256-CTA 256-bit `LDG.E.ENL2.256 + FFMA2 + PDL` 的 `combine_v9`（全部 22 入口 0 溢出）。单卡 40 层冷 L2 实测单层净省 **`+8.60 µs`（`49.97 → 41.37 µs`，`exact_bits=True`）**。
+2. **V9-P1（`--publish-schedule adam-chunk8` + `--skip-unchanged`）**：6 段精确双射只读块表（`530,371` 块）分段发射 `adam_wire_range`（74 regs / 0 spill）并与侧流 NVFP4 量化及 P2P DMA 流水重叠；跳步通过八卡 32 字节共识零代价复复用已核验分片。
+
+八卡 35B 实测：V9-FULL 主跑（`35b-loop-bcx8q0ss` / `devices-8cydx9_g`）稳态整步中位数压至 **`363.53 ms`（最低 `359.76 ms` 实破 360 ms！较基线 `719.50 ms` 缩短 `-49.47% / 1.979×`，单步实达 `2.000×`，较 `slime disagg44` 提速 `38.18×`！）**，Decode **`110.51 ms`（min `109.15 ms`）**，能耗 **`1,307.83 J/step`（-45.40%，较 `slime` 节能 `21.45×`）**，Step 0 损失 `-0.222392738` 九位逐位一致；Nsight Trace（`trace-grpo-167tiiof`）零断言违规，采样核数降至 **`20,223`**；V9-FULL 300-update + 4×1,024 留出集（`35b-loop-d7p2jrtc`，全流程仅 **`3m 09s`**，训练+评测 `147.83 s`，更新中位 `367.38 ms` / 最小 `358.79 ms` / 跳步 `209.58 ms` / 全步均 `348.73 ms`，能耗 **`1,299.06 J/step`**）收敛至 **`391/1024 (38.18%)`** 与纯 BF16 基线精确打平。
+
+### V8 命令行与长回答使用说明
 
 ```bash
 bash 03_countdown_ablation/run_local.sh python3 03_countdown_ablation/watch_mesh.py \
