@@ -336,3 +336,44 @@ V6采用四路硬件隔离并行探索（2路`Codex GPT-6.3 Astra Ultra`+2路独
 [300-update长程收敛实证与slime排障报告](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/V6_1_LONG_EVAL_CONVERGENCE.md)　·　[长程优化记录](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/OPTIMIZATION_LOG.md)
 
 为彻底验证NVFP4采样在百步级训练下的真实收敛性，V6.1在八卡B300上按与纯BF16 300-update基线（`35b-loop-jk_40zjd`）完全一致的协议跑通353批/300次权重更新与4次1,024题留出集评估（`35b-loop-qjrx49nt` / `devices-jqgvl6i2`，`ipc_verified=true`、`dirty=false`）：全流程含模型加载仅耗**3分20秒**（训练+评估段**161.07s** vs BF16 **278.95s**，缩短**42.26% / 1.732×**），完整更新步稳态中位数**402.20ms**（最低单步**398.15ms**，较BF16 712.14ms提速**1.771×**），八卡稳态能耗**1,388.03J/步**（采样NVML 27.31GiB）；1,024题留出集Pass@1由**220→372→382→387**（去重917题novel由**175→304→317→322**，对比BF16基线`217→359→382→391` / novel `174→292→314→325`，update-100反超13题、update-200持平、update-300仅差3–4题，全程零发散），同时诚实量化`drift_mean=0.0362`的NVFP4偏移账本。外部横评方面，首跑`slime 0.4.0`（Megatron-LM + SGLang 0.5.21）已定位并修复Qwen3.5多模态`load_processor`对原始纯文本提示的断言兼容问题（通过`slime_countdown_rm.text_only_data_source`原生插件零改源码通过187文件门禁），待宿主机全卡空闲窗口即自动补齐V7对打实测。
+
+## 二十八、V7 同机 8×B300 对打 `slime 0.4.0` 全面横评
+
+[V7 对打全量实测与根因拆解报告](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/V7_WHITEBOX_VS_SLIME.md)　·　[长程优化记录](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/OPTIMIZATION_LOG.md)
+
+在同机 8×B300、同一模型（`Qwen3.5-35B-A3B-Base`）、同一数据集与奖励函数（`Countdown-Tasks-3to4`，`B=64, max_new_tokens=32`）下，完成 5 组白盒引擎 vs `slime 0.4.0`（Megatron-LM + SGLang 0.5.21）全量实测：
+- **严格纯 BF16 4+4 对打**：白盒 V6 纯 BF16（`35b-loop-whbc5bzd` / `devices-ze8zyk_4`，`ipc_verified=true`）稳态整步 **`488.85 ms`**（能耗 **`1,690.56 J/step`**，采样显存 `69.56 GiB`），正面击败同拓扑最快 `slime disagg44`（`slime-disagg44-IN1jY1`，`13,877.84 ms`、纯稳态能耗 `28,052.96 J/step`、显存 `216.24 GiB`）达 **`28.39×` 提速与 `16.59×` 节能**。
+- **满配白盒 V6 NVFP4 vs `slime` 全档位**：白盒 `403.26 ms` / `1,403.06 J/step` / `26.31 GiB` 较 `slime disagg44` 提速 **`34.41×`（节能 `20.00×`）**，较 B300 免卸载特调 `slime colocate8 --no-offload`（`20,105.63 ms` / `40,640.54 J/step`）提速 **`49.86×`（节能 `28.97×`）**，较默认 `slime --colocate`（`67,613.23 ms`）提速 **`167.7×`**；同步实证并记录了 SGLang 0.5.21 `flashinfer_trtllm` 热更新 400、TE `20,321` 张量上限及 `nvfp4_online` 热更新崩溃负对照（`17,214.63 ms, reward=0.0`），证据包归档于 `.lab/exports/2026-12-18-v7-vs-slime/v7_vs_slime.tar.gz`。
+
+## 二十九、V8 长回答训练与 Hugging Face 检查点导出
+
+[闭环入口](03_countdown_ablation/countdown_loop.py) · [命令行选项](03_countdown_ablation/countdown_options.py) · [导出实现](02_whitebox_engine/b300_checkpoint.py) · [CPU 验证](03_countdown_ablation/check_v8_cpu.py)
+
+原命令仍使用 Countdown 短答、256 词缓存、32 词回答、GRPO、温度 1 和恒定学习率。默认关闭梯度裁剪、预热和文件导出。下面是两次独立运行的参数示例，需等单机八卡空闲后再使用。V8 尚未完成八卡实测。
+
+```bash
+bash 03_countdown_ablation/run_local.sh python3 03_countdown_ablation/watch_mesh.py \
+  --model Qwen/Qwen3.5-35B-A3B-Base --task countdown --cot --capacity 512 --response 256 \
+  --steps 12000 --updates 6000 --eval-every 500 --evaluate 1024 \
+  --lr 2e-7 --lr-schedule cosine --warmup-updates 200 --min-lr 2e-8 \
+  --grad-clip 1 --adv-mode dr_grpo --temperature 0.9 --save-dir .lab/runs/v8-countdown
+
+bash 03_countdown_ablation/run_local.sh python3 03_countdown_ablation/watch_mesh.py \
+  --model Qwen/Qwen3.5-35B-A3B-Base --task gsm8k --capacity 768 --response 384 \
+  --steps 12000 --updates 6000 --eval-every 500 --evaluate 1319 \
+  --lr 2e-7 --lr-schedule cosine --warmup-updates 200 --min-lr 2e-8 \
+  --grad-clip 1 --adv-mode dr_grpo --temperature 0.9 --save-dir .lab/runs/v8-gsm8k
+```
+
+- 提示与回答上限之和须放进缓存。Countdown 的 `--cot` 与 `--equations` 互斥。GSM8K 每轮重新打乱 7,473 条训练样本，保留未满的等长桶。放不下示例时保留完整题干和答案格式。超过 256 词的提示使用原生 SDPA。GSM8K 的 `--prefill graph` 最多常驻 32 种全批图，其余长度用同批量逐层预填充。
+- 35B 长序列按轨迹拆成微批，用整批有效回答词数归一化，梯度累计后只更新一次。同分批跳过反传和调度。余弦终点取 `--updates`，未指定时用 `--steps` 作为更新上限。若指定更新目标，需留足跳步余量。两种 AdamW 都在副本梯度同步后按去重的全局二范数裁剪。
+- `--max-eval-prompts N` 可独立启用或限制每轮评估题数。每个题号只计一次，满分才算命中。各阶段的 `pass_at_1` 和 `novel_score` 见 `summary.json`。用测试集择优时应注明模型选择也使用了该切分。
+- 为每次运行指定新的 `--save-dir`。首次有真实更新的评估和之后每次严格提高的 Pass@1 会发布完整模型，平分保留较早版本。默认仅保留最佳版本，`--no-save-best-only` 保留每个已评估的不同更新版本。关闭评估时只导出最终更新，分数为 null。没有更新时不导出。
+- 加载时将 `--model-dir` 或服务端的模型路径指向 `<save-dir>/best`。它是指向 `update-XXXXXX` 的相对链接。复制到别处时请复制实际目录。每版约 72 GB，切换最佳版本时会短暂保留两版。模型包含训练组 BF16 与 FP32 权重、原视觉和 MTP 参数、配置、分词器及 `checkpoint_meta.json`，不包含优化器动量或续跑状态。
+
+仅 CPU 检查可从仓库根目录执行，覆盖真实分片切片往返、四进程 Gloo 小模型导出、长缓存、训练控制、题集和评分。
+
+```bash
+CUDA_VISIBLE_DEVICES="" python3 -B 03_countdown_ablation/check_v8_cpu.py
+python3 -B 03_countdown_ablation/check_readability_gate.py
+```

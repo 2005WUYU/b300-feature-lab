@@ -2,7 +2,7 @@
 背景：4张训练卡和4张采样卡分别持有4B的TP4或35B的TP4和EP4分片，每题8条回答。
 前因：单轮训练不能证明下一轮采样实际读到了新参数，训练奖励也无法替代独立测试。
 过程：按提示长度分批，图采样后回传有效词，单步更新并同步，按相同索引做前后贪心评估。
-后果：保留时延、漂移、更新次数及轨迹。只更新显存中的模型，源权重只读。
+后果：保留时延、漂移、更新次数及轨迹。可选导出训练权重，源模型只读。
 """
 
 import argparse
@@ -15,8 +15,10 @@ import time
 import torch
 import torch.distributed as dist
 
-from ablation import DENSE, MOE, TP
-from grpo_log import BATCH, provenance, schedule, summarize
+from ablation import MOE, TP
+from grpo_log import BATCH, mesh_info, provenance, record_eval, schedule, summarize
+from b300_checkpoint import Checkpoints
+from b300_rl import learning_rate
 from b300_infer import load_text
 from b300_attention import MODES as ATTENTIONS, create as create_attention
 from b300_fusion import MODES as FUSIONS, create as create_fusion
@@ -36,19 +38,14 @@ from b300_prefill import forward, prepare
 from b300_rollout import capture, rollout
 from b300_tp import partition, switch_buffer
 from b300_train import optimizer_tp, train_tp
-from countdown_data import QUESTIONS, batches, judge, prompt_batch
-from countdown_step import GROUP, LEARNING_RATE, STEPS
+import countdown_options
+from countdown_data import batches, judge, prompt_batch
+from countdown_step import GROUP, LEARNING_RATE
 from prepare_assets import LAB, check_storage
-from rewards import COUNTDOWN, TEST, TRAIN
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="4B和35B的4+4常驻Countdown训练与独立贪心评估")
-    parser.add_argument("--response", type=int, choices=(32, 64, 96), default=STEPS, help="每条回答生成上限")
-    parser.add_argument("--equations", action="store_true", help="用中间等式示例替换原短答提示")
-    parser.add_argument("--steps", type=int, default=8)
-    parser.add_argument("--updates", type=int, default=0, help="真实更新目标，0表示按steps指定的批数停止")
-    parser.add_argument("--eval-every", type=int, default=0, help="按真实更新数做中测，0表示只做前后测")
-    parser.add_argument("--evaluate", type=int, default=0, help="训练前后各评估测试切分的前N题")
+    parser = argparse.ArgumentParser(description="4B和35B的4+4常驻Countdown与GSM8K训练与独立贪心评估")
+    countdown_options.arguments(parser, LEARNING_RATE)
     parser.add_argument("--multimem", action="store_true", help="仅在单步解码残差上使用NVSwitch多播归约")
     parser.add_argument("--projections", choices=("off", *MODES), default="off", help="200个大投影的训推规则")
     parser.add_argument("--backend", choices=("cute", "native"), default="cute")
@@ -65,9 +62,6 @@ if __name__ == "__main__":
     parser.add_argument("--prefill", choices=("eager", "graph", "shared"), default="eager",
                         help="训练采样提示使用逐层发射、全批图或每题一行图。缩批会改变浮点结果")
     parser.add_argument("--batch-repack", action="store_true", help="IPC后批量原位刷新96个采样权重")
-    parser.add_argument("--seed", type=int, default=2026)
-    parser.add_argument("--lr", type=float, default=LEARNING_RATE)
-    parser.add_argument("--model", choices=(DENSE, MOE), default=DENSE)
     parser.add_argument("--direct-ipc", action="store_true", help="35B训练分片直接驻留在独立导出区")
     parser.add_argument("--compare-ipc", action="store_true", help="训练前对同一分片交替计时两种IPC路径")
     parser.add_argument("--fast-optim", action="store_true", help="35B直读梯度融合AdamW与原位写回")
@@ -83,23 +77,11 @@ if __name__ == "__main__":
     parser.add_argument("--parallel-shared", action="store_true", help="35B采样及快速训练侧用独立流计算共享专家")
     parser.add_argument("--route", choices=("warp", "hist"), default="warp", help="35B采样的Top8实现")
     parser.add_argument("--transport", choices=("nccl", "mc", "hybrid"), default="nccl", help="35B采样两处残差归约")
-    parser.add_argument("--model-dir", type=Path)
-    parser.add_argument("--countdown-dir", type=Path, default=LAB / "datasets" / Path(COUNTDOWN).name)
     args = parser.parse_args()
     if not __debug__ or os.environ.get("TMPDIR") != str(LAB / "tmp"):
         raise RuntimeError("请通过run_local.sh启动且启用断言")
-    assert 0 < args.steps <= TRAIN // QUESTIONS and 0 <= args.evaluate <= TEST, "训练或评估范围超出数据切分"
-    assert 0 <= args.updates <= args.steps and args.eval_every >= 0, "更新目标与批数不匹配"
-    assert not args.eval_every or args.evaluate and args.updates, "中测需要题数和目标更新数"
-    custom = args.fused_pack or args.decode_pack != "plain" or args.join_gate_up or args.inline_gain
-    assert not custom or args.mlp_step, "解码优化和融合打包需要开启采样侧NVFP4投影"
-    assert not args.batch_repack or args.fused_pack, "批量权重刷新需要融合打包"
-    assert 0 <= args.trace_batch <= args.steps, "采集批号不符"
-    assert not args.trace_batch or not args.evaluate and not args.updates, "时间线独立进程只运行固定训练批"
-    assert args.projections == "off" or not args.mlp_step, "完整投影与仅采样MLP不能并用"
-    assert args.projections != "off" or args.backend == "cute", "原生FP4对照需要指定大投影规则"
-    assert not (args.pow2_activation or args.reuse_pack) or args.projections != "off", "打包对照需要NVFP4大投影"
-    args.model_dir = args.model_dir or LAB / "models" / Path(args.model).name
+    countdown_options.validate(args)
+    countdown_options.validate_engine(args)
     sparse = args.model == MOE
     assert not nvfp4.flags(args) or sparse and not args.compare_ipc, "压缩专家限35B，交替计时使用独立脚本"
     args.direct_ipc = args.direct_ipc or args.compact_ipc != "off"
@@ -151,6 +133,10 @@ if __name__ == "__main__":
             cfg, full = load_text(args.model_dir, device)
             weights, wire = partition(full, group.rank())
             del full
+        cfg.update(capacity=args.capacity, temperature=args.temperature)
+        checkpoints = Checkpoints(args) if training and args.save_dir is not None else None
+        scheduled = args.lr_schedule != "constant" or args.warmup_updates > 0
+        completed, pending = 0, []
         if training:
             optimizer = optimizer_tp(weights, args.lr, args.fast_optim)
         else:
@@ -161,7 +147,7 @@ if __name__ == "__main__":
             print(folder, flush=True)
             tokenizer = AutoTokenizer.from_pretrained(args.model_dir, local_files_only=True, trust_remote_code=False)
             records, version = [], 0
-            start_info = provenance(folder, args.model)
+            start_info = provenance(folder, args.model, args.task)
             start_info.update(prefill_attention=args.prefill_attention, gate_first=args.gate_first)
             jobs = schedule(batches(args, tokenizer), records, args)
         if args.projections != "off":
@@ -209,7 +195,9 @@ if __name__ == "__main__":
                 torch.cuda.synchronize()
                 start = time.perf_counter()
                 target = graphs[greedy].cache
-                if not greedy and args.prefill != "eager":
+                # GSM8K有上百种长度，全批图各自保存大块专家临时区，长尾使用同批量的逐层预填充。
+                cache_full = args.task == "gsm8k" and args.prefill == "graph" and len(prefills) >= 32
+                if not greedy and args.prefill != "eager" and not cache_full:
                     copies = GROUP if args.prefill == "shared" else 1
                     prefills[width] = prepare(prompt, weights, cfg, group, target, plan, copies)
                 else:
@@ -228,8 +216,8 @@ if __name__ == "__main__":
             start_ns = time.monotonic_ns()
             start = time.perf_counter()
             if training:
-                words = prompt.new_empty((BATCH, args.response))  # [B,S | 64,32 | int64 | 回答编号]
-                logp = torch.empty_like(words, dtype=torch.float32)  # [B,S | 64,32 | fp32 | 对数概率]
+                words = prompt.new_empty((BATCH, args.response))  # [B,S | 64,32至384 | int64 | 回答编号]
+                logp = torch.empty_like(words, dtype=torch.float32)  # [B,S | 64,32至384 | fp32 | 对数概率]
             else:
                 pre = None if greedy else prefills.get(width)
                 words, logp = rollout(graphs[greedy], prompt, weights, cfg, group, args.response, greedy, events, pre)
@@ -246,7 +234,7 @@ if __name__ == "__main__":
                 timings[2] = setup_ms
             dist.broadcast(timings, TP)
             if rank == 0:
-                items, lengths, adv = judge(tokenizer, words, item[1], greedy, cfg["eos_token_id"])
+                items, lengths, adv = judge(tokenizer, words, item[1], greedy, cfg["eos_token_id"], args.task, args.adv_mode)
                 prefill_ms, decode_ms, setup_ms = timings.tolist()
                 row = dict(phase=item[0], items=items, version=version, setup_ms=setup_ms, prefill_ms=prefill_ms,
                            decode_ms=decode_ms, rollout_ms=(generated - start) * 1000,
@@ -262,7 +250,13 @@ if __name__ == "__main__":
                     scored = time.perf_counter()
                     if trace:
                         torch.cuda.nvtx.range_push("train")
-                    stats = train_tp(weights, cfg, group, optimizer, prompt, words, logp, lengths, adv, trainer, args.tis, trace)
+                    lr = learning_rate(completed + 1, args.updates or args.steps, args.lr, args.lr_schedule,
+                                       args.warmup_updates, args.min_lr) if scheduled else None
+                    stats = train_tp(weights, cfg, group, optimizer, prompt, words, logp, lengths, adv, trainer,
+                                     args.tis, trace, args.grad_clip, lr)
+                    completed = stats["optimizer_step"]
+                    if scheduled:
+                        stats["learning_rate"] = lr if stats["updated"] else None
                     torch.cuda.synchronize()
                     trained = time.perf_counter()
                     if trace:
@@ -310,20 +304,20 @@ if __name__ == "__main__":
                 records.append(row)
                 with (folder / "batches.jsonl").open("a") as file:
                     file.write(json.dumps(row, allow_nan=False) + "\n")
+            if greedy and rank == 0 and (args.task == "gsm8k" or checkpoints is not None):
+                scores = record_eval(pending, row, args)
+            if greedy and checkpoints is not None:
+                meta = checkpoints.request(version, item[0], scores) if rank == 0 and scores else None
+                checkpoints.save(weights, group, meta)
+        if checkpoints is not None and not args.evaluate:
+            meta = checkpoints.request(completed, "after", None) if rank == 0 else None
+            checkpoints.save(weights, group, meta)
         if isinstance(plan, Projections):
             verify_refresh(plan, weights)
         if sparse and training:
             replicas = check_replicas(weights, trainer)
             if rank == 0:
-                start_info["mesh"] = dict(route=args.route, transport=args.transport, end_replicas=replicas,
-                                          direct_ipc=args.direct_ipc, fusion=args.fusion, train_norm=args.train_norm,
-                                          parallel_shared=args.parallel_shared, decode_reduce=args.decode_reduce,
-                                          fast_optim=args.fast_optim, fast_moe=args.fast_moe,
-                                          decode_delta=args.decode_delta, decode_attn=args.decode_attn,
-                                          decode_ab_fuse=args.decode_ab_fuse, decode_route_dsmem=args.decode_route_dsmem,
-                                          decode_route_gemm=args.decode_route_gemm, decode_shared_fuse=args.decode_shared_fuse,
-                                          fast_grpo_head=args.fast_grpo_head, train_allreduce=args.train_allreduce,
-                                          ep_nvfp4=args.ep_nvfp4, compact_ipc=args.compact_ipc, ipc_chunk=args.ipc_chunk)
+                start_info["mesh"] = mesh_info(args, replicas)
         peak = torch.tensor([torch.cuda.max_memory_allocated()], device=device)
         peaks = peak.new_empty(WORLD)
         dist.all_gather_single(peaks, peak)

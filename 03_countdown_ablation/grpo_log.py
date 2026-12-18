@@ -16,8 +16,9 @@ import subprocess
 import torch
 
 from ablation import DENSE
+from b300_rl import CAPACITY
 from prepare_assets import ROOT, REVISIONS
-from rewards import COUNTDOWN, TRAIN
+from rewards import COUNTDOWN, GSM8K, TRAIN
 
 BATCH = 64
 
@@ -29,18 +30,19 @@ def schedule(jobs: list[tuple], records: list[dict], args: argparse.Namespace) -
     后果：若在规定批数内未达到目标，保留全部已完成记录并明确退出。
     """
     test = [batch for phase, batch in jobs if phase == "before"]
-    done = 0
+    done, attempted = 0, 0
     for batch in test:
         yield "before", batch
     for phase, batch in jobs:
         if phase != "train":
             continue
         yield phase, batch
+        attempted += 1
         last = records[-1]
         assert last["phase"] == "train" and last["version"] == done, "评估前策略版本错误"
         done += int(last["updated"])
         assert done == last["optimizer_step"], "未完成更新不得推进版本"
-        if args.updates and done == args.updates:
+        if (args.updates and done == args.updates) or (not args.updates and attempted == args.steps):
             break
         if last["updated"] and args.eval_every and done % args.eval_every == 0:
             for check in test:
@@ -49,7 +51,7 @@ def schedule(jobs: list[tuple], records: list[dict], args: argparse.Namespace) -
         yield "after", batch
 
 
-def provenance(folder: Path, model: str = DENSE) -> dict:
+def provenance(folder: Path, model: str = DENSE, task: str = "countdown") -> dict:
     """背景：一次长跑中其它工作可能继续修改工作区的脚本。
     前因：结束时才对源码求摘要可能把后续更改混入基线。
     过程：第0卡在启动时保存核心源码副本、内容摘要、模型修订和数据集修订。
@@ -67,7 +69,70 @@ def provenance(folder: Path, model: str = DENSE) -> dict:
         hashes[src.name] = hashlib.sha256(raw).hexdigest()
     return dict(commit=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(), sources=hashes,
                 dirty=bool(subprocess.check_output(["git", "status", "--porcelain"])),
-                model_revision=REVISIONS[model], task_revision=REVISIONS[COUNTDOWN])
+                model_revision=REVISIONS[model], task_revision=REVISIONS[GSM8K if task == "gsm8k" else COUNTDOWN])
+
+
+def evaluation(items: list[dict], args: argparse.Namespace) -> dict:
+    """背景：Countdown留出集接在训练集之后，GSM8K测试集独立从0编号。
+    前因：补齐行、遗漏或重复题目，以及格式奖励都会扭曲精确命中率。
+    过程：逐项核对索引，完整切分和去重子集分别只统计满分。
+    后果：日志和最佳模型选择共用分母，空子集明确返回空值。
+    """
+    first = 0 if args.task == "gsm8k" else TRAIN
+    assert sorted(x["index"] for x in items) == list(range(first, first + args.evaluate)), "评估题索引不完整"
+    fresh = [x for x in items if not x["overlap"]]
+    correct = sum(x["reward"] == 1 for x in items)
+    novel_correct = sum(x["reward"] == 1 for x in fresh)
+    return dict(total=len(items), correct=correct, novel=len(fresh), novel_correct=novel_correct,
+                pass_at_1=correct / len(items) if items else None,
+                novel_score=novel_correct / len(fresh) if fresh else None)
+
+
+def record_eval(pending: list[dict], row: dict, args: argparse.Namespace) -> dict | None:
+    """背景：各长度桶的末批真实题数不同，单批均值不可直接平均。
+    前因：等待整场训练结束才输出测试集准确率不便于观察长跑。
+    过程：只累计真实轨迹，到齐指定题数后核验索引并输出带策略版本的准确率。
+    后果：保存决策和实时日志使用同一轮的精确结果。
+    """
+    pending.extend(row["items"])
+    assert len(pending) <= args.evaluate, "评估批次超出本轮题数"
+    if len(pending) < args.evaluate:
+        return None
+    scores = evaluation(pending, args)
+    pending.clear()
+    print(json.dumps(dict(task=args.task, split="test", phase=row["phase"], version=row["version"],
+                          evaluation=scores), allow_nan=False), flush=True)
+    return scores
+
+
+def mesh_info(args: argparse.Namespace, replicas: dict) -> dict:
+    """背景：训练与采样有多个独立开关。前因：复跑需核对实际路径。
+    过程：收集闭环已启用的分片、通信与内核选项。后果：保留原有实验账本字段。
+    """
+    keys = ("direct_ipc", "fusion", "train_norm", "parallel_shared", "decode_reduce",
+            "fast_optim", "fast_moe", "decode_delta", "decode_attn", "decode_ab_fuse", "decode_route_dsmem",
+            "decode_route_gemm", "decode_shared_fuse", "fast_grpo_head", "train_allreduce", "ep_nvfp4",
+            "compact_ipc", "ipc_chunk")
+    result = dict(route=args.route, transport=args.transport, end_replicas=replicas)
+    result.update({key: vars(args)[key] for key in keys})
+    return result
+
+
+def training_options(args: argparse.Namespace) -> dict:
+    """背景：现有消融工具会按字段核对历史账本。
+    前因：默认添加新键会改变旧命令的汇总结构。
+    过程：只有使用新任务、提示、长度、优化规则或导出时才扩充账本。
+    后果：原有运行字段不变，新实验可复查学习率、裁剪和采样配置。
+    """
+    enabled = (args.task != "countdown" or args.capacity != CAPACITY or args.response > 96 or args.cot
+               or args.temperature != 1 or args.adv_mode != "grpo" or args.lr_schedule != "constant"
+               or args.warmup_updates or args.min_lr or args.grad_clip or args.save_dir or args.max_eval_prompts is not None)
+    if not enabled:
+        return {}
+    return dict(task=args.task, capacity=args.capacity, cot=args.cot, temperature=args.temperature,
+                adv_mode=args.adv_mode, lr_schedule=args.lr_schedule, warmup_updates=args.warmup_updates,
+                min_lr=args.min_lr, grad_clip=args.grad_clip, max_eval_prompts=args.max_eval_prompts,
+                save_dir=str(args.save_dir) if args.save_dir else None, save_best_only=args.save_best_only)
 
 
 def summarize(folder: Path, rows: list[dict], args: argparse.Namespace, size: int, peaks: list[int],
@@ -78,17 +143,19 @@ def summarize(folder: Path, rows: list[dict], args: argparse.Namespace, size: in
     后果：一份账本可以核对采样时的版本、更新次数及训练前后独立分数。
     """
     train = [r for r in rows if r["phase"] == "train"]
+    extra = training_options(args)
     results = {}
     phases = list(dict.fromkeys(r["phase"] for r in rows if r["phase"] != "train"))
     for phase in phases or ("before", "after"):
         items = [item for row in rows if row["phase"] == phase for item in row["items"]]
-        assert sorted(x["index"] for x in items) == list(range(TRAIN, TRAIN + args.evaluate)), "评估题索引不完整"
-        fresh = [x for x in items if not x["overlap"]]
         versions = {r["version"] for r in rows if r["phase"] == phase}
         expected = int(phase[7:]) if phase.startswith("update-") else (0 if phase == "before" else train[-1]["optimizer_step"])
         assert not versions or versions == {expected}, "评估期间版本发生改变"
-        results[phase] = dict(version=expected, total=len(items), correct=sum(x["reward"] == 1 for x in items),
-                              novel=len(fresh), novel_correct=sum(x["reward"] == 1 for x in fresh))
+        scores = evaluation(items, args)
+        if not extra:
+            del scores["pass_at_1"], scores["novel_score"]
+        results[phase] = dict(version=expected)
+        results[phase].update(scores)
     steady = train[1:]
     keys = ("prefill_ms", "decode_ms", "rollout_ms", "judge_ms", "train_ms", "refresh_ms", "verify_ms", "repack_ms", "total_ms")
     means = {key: sum(r[key] for r in steady) / len(steady) for key in keys} if steady else {}
@@ -102,6 +169,7 @@ def summarize(folder: Path, rows: list[dict], args: argparse.Namespace, size: in
                 multimem=args.multimem, mlp_step=args.mlp_step, fused_pack=args.fused_pack,
                 decode_pack=args.decode_pack, join_gate_up=args.join_gate_up, inline_gain=args.inline_gain,
                 mean_after_first=means, evaluation=results, max_drift=max(r["drift_max"] for r in train))
+    info.update(extra)
     info["completed"] = args.updates == 0 or args.updates == info["updates"]
     info.update(start_info)
     for rank, hits in enumerate(info["projection_counts"]):

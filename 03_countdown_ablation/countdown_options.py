@@ -1,0 +1,94 @@
+"""【本文件在全系统中的位置与建议Review阅读顺序】【建议Review阅读顺序第1/4步】
+背景：常驻闭环可切换题集、提示、回答长度和优化规则。
+前因：若分布式初始化后才发现静态参数冲突，其他进程会等不到通信。
+过程：集中注册训练选项，在启动前核验切分、调度和导出条件。
+后果：采集和实跑沿用相同默认值，参数组合也可在CPU上独立测试。
+"""
+
+import argparse
+import math
+from pathlib import Path
+
+from ablation import DENSE, MOE
+from b300_rl import CAPACITY
+from countdown_data import GSM_TEST, QUESTIONS, STEPS
+from prepare_assets import LAB
+from rewards import COUNTDOWN, GSM8K, TEST, TRAIN
+
+
+def arguments(parser: argparse.ArgumentParser, lr: float) -> None:
+    """背景：默认闭环使用短答Countdown和恒定学习率。
+    前因：多个选项共享一个提示或一条更新序列。
+    过程：互斥注册两种长提示，单独声明训练、评估与保存控制项。
+    后果：旧命令不启用新的优化规则或文件写入。
+    """
+    parser.add_argument("--model", choices=(DENSE, MOE), default=DENSE)
+    parser.add_argument("--model-dir", type=Path)
+    parser.add_argument("--task", choices=("countdown", "gsm8k"), default="countdown")
+    parser.add_argument("--countdown-dir", type=Path, default=LAB / "datasets" / Path(COUNTDOWN).name)
+    parser.add_argument("--gsm-dir", type=Path, default=LAB / "datasets" / Path(GSM8K).name)
+    parser.add_argument("--capacity", type=int, choices=(256, 512, 768), default=CAPACITY, help="提示与回答总词数上限")
+    parser.add_argument("--response", type=int, choices=(32, 64, 96, 128, 256, 384), default=STEPS, help="每条回答生成上限")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--equations", action="store_true", help="用中间等式示例替换原短答提示")
+    mode.add_argument("--cot", action="store_true", help="Countdown使用三道逐步搜索示例，GSM8K默认分步解题")
+    parser.add_argument("--steps", type=int, default=8)
+    parser.add_argument("--updates", type=int, default=0, help="真实更新目标，0表示按steps指定的批数停止")
+    parser.add_argument("--eval-every", type=int, default=0, help="按真实更新数做中测，0表示只做前后测")
+    parser.add_argument("--evaluate", type=int, default=0, help="训练前后各评估测试切分的前N题")
+    parser.add_argument("--max-eval-prompts", type=int, help="限制每轮真实评估题数，单独指定时启用评估")
+    parser.add_argument("--seed", type=int, default=2026)
+    parser.add_argument("--lr", type=float, default=lr)
+    parser.add_argument("--lr-schedule", choices=("constant", "cosine"), default="constant")
+    parser.add_argument("--warmup-updates", type=int, default=0)
+    parser.add_argument("--min-lr", type=float, default=0.0)
+    parser.add_argument("--grad-clip", type=float, default=0.0, help="全局二范数上限，0关闭")
+    parser.add_argument("--adv-mode", choices=("grpo", "dr_grpo"), default="grpo")
+    parser.add_argument("--temperature", type=float, default=1.0, help="仅对非贪心采样生效")
+    parser.add_argument("--save-dir", type=Path, help="35B检查点目录，未评估时仅保存最终更新")
+    parser.add_argument("--save-best-only", action=argparse.BooleanOptionalAction, default=True,
+                        help="只保留最佳已训练版本，关闭时保留每轮评估的不同版本")
+
+
+def validate(args: argparse.Namespace) -> None:
+    """背景：GSM8K使用独立测试文件，训练可跨多轮，Countdown保持原切分。
+    前因：题号上界和调度分母不能由单个切分推断。
+    过程：按任务约束评估题数，核对真实更新上限、温度与优化器参数。
+    后果：无效运行在启动设备前报错，未指定中测时保留前后测流程。
+    """
+    gsm = args.task == "gsm8k"
+    size = GSM_TEST if gsm else TEST
+    assert args.steps > 0 and (gsm or args.steps <= TRAIN // QUESTIONS), "训练批数超出数据切分"
+    assert not gsm or not args.equations, "中间等式示例仅用于Countdown"
+    assert 0 <= args.evaluate and args.response < args.capacity, "评估数不能为负，回答上限必须为提示预留位置"
+    if args.max_eval_prompts is not None:
+        assert args.max_eval_prompts >= 0, "评估上限不能为负"
+        args.evaluate = min(args.evaluate or size, args.max_eval_prompts, size)
+    assert args.evaluate <= size, f"测试切分只有{size}题"
+    assert 0 <= args.updates <= args.steps and args.eval_every >= 0, "更新目标与批数不匹配"
+    assert not args.eval_every or args.evaluate, "中测需要指定评估题数"
+    assert 0 <= args.warmup_updates <= (args.updates or args.steps), "预热长度超出更新目标"
+    assert math.isfinite(args.lr) and args.lr > 0 and 0 <= args.min_lr <= args.lr, "学习率范围无效"
+    assert math.isfinite(args.temperature) and args.temperature > 0, "温度必须有限且为正"
+    assert math.isfinite(args.grad_clip) and args.grad_clip >= 0, "裁剪上限必须有限且非负"
+    args.model_dir = args.model_dir or LAB / "models" / Path(args.model).name
+    if args.save_dir is not None:
+        assert args.model == MOE, "检查点导出仅支持35B训练分片"
+        assert not args.save_dir.resolve().is_relative_to(args.model_dir.resolve()), "导出目录不能写入源模型"
+        assert not (args.save_dir / "best").exists() and not (args.save_dir / "best").is_symlink(), "导出目录已有最佳模型"
+
+
+def validate_engine(args: argparse.Namespace) -> None:
+    """背景：硬件选项对大投影、采集和重打包有独立约束。
+    前因：误开依赖项会改变原对照的物理路径。
+    过程：在训练选项核验之后逐项检查旧开关的使用范围。
+    后果：新的训练模式沿用原本的硬件限制。
+    """
+    custom = args.fused_pack or args.decode_pack != "plain" or args.join_gate_up or args.inline_gain
+    assert not custom or args.mlp_step, "解码优化和融合打包需要开启采样侧NVFP4投影"
+    assert not args.batch_repack or args.fused_pack, "批量权重刷新需要融合打包"
+    assert 0 <= args.trace_batch <= args.steps, "采集批号不符"
+    assert not args.trace_batch or not args.evaluate and not args.updates, "时间线独立进程只运行固定训练批"
+    assert args.projections == "off" or not args.mlp_step, "完整投影与仅采样MLP不能并用"
+    assert args.projections != "off" or args.backend == "cute", "原生FP4对照需要指定大投影规则"
+    assert not (args.pow2_activation or args.reuse_pack) or args.projections != "off", "打包对照需要NVFP4大投影"

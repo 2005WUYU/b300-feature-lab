@@ -30,6 +30,7 @@ EVAL_INTERVAL="${EVAL_INTERVAL:-0}"
 SEED="${SEED:-2026}"
 SGLANG_MOE_BACKEND="${SGLANG_MOE_BACKEND:-flashinfer_cutlass}"
 SGLANG_QUANT="${SGLANG_QUANT:-}"
+NO_OFFLOAD="${NO_OFFLOAD:-1}"
 DATA_DIR="${ROOT}/.lab/tmp/slime_countdown"
 MODEL_DIR="${ROOT}/.lab/models/Qwen3.5-35B-A3B-Base"
 TRAIN_JSONL="${DATA_DIR}/countdown_train_1024b_seed${SEED}.jsonl"
@@ -41,8 +42,11 @@ if [ ! -f "${TRAIN_JSONL}" ] || [ ! -f "${TEST_JSONL}" ]; then
 fi
 
 TAG="${MODE}"
+if [ "${MODE}" = "colocate8" ] && [ "${NO_OFFLOAD}" = "1" ]; then
+  TAG="${TAG}-nooffload"
+fi
 if [ -n "${SGLANG_QUANT}" ]; then
-  TAG="${MODE}-${SGLANG_QUANT}"
+  TAG="${TAG}-${SGLANG_QUANT}"
 fi
 OUT_DIR=$(mktemp -d -p "${ROOT}/.lab/runs" "slime-${TAG}-XXXXXX")
 echo "[SLIME_BENCH] Output directory: ${OUT_DIR}"
@@ -153,6 +157,7 @@ if [ "${MODE}" = "disagg44" ]; then
     --optimizer-cpu-offload
     --optimizer-offload-fraction 0.1
     --overlap-cpu-optimizer-d2h-h2d
+    --use-precision-aware-optimizer
   )
   PERF_ARGS=(
     --tensor-model-parallel-size 2
@@ -173,6 +178,14 @@ elif [ "${MODE}" = "colocate8" ]; then
     --colocate
     --rollout-num-gpus-per-engine 4
   )
+  if [ "${NO_OFFLOAD}" = "1" ]; then
+    # B300 has 275 GiB HBM3e: keep both Megatron (~84 GiB) and SGLang (~94 GiB) GPU-resident
+    # to eliminate slime's ~48 s/step default CPU sleep/wake_up tax!
+    TOPO_ARGS+=(--no-offload-train --no-offload-rollout)
+    SGLANG_MEM_FRAC="${SGLANG_MEM_FRAC:-0.35}"
+  else
+    SGLANG_MEM_FRAC="${SGLANG_MEM_FRAC:-0.55}"
+  fi
   PERF_ARGS=(
     --tensor-model-parallel-size 2
     --sequence-parallel
@@ -184,7 +197,6 @@ elif [ "${MODE}" = "colocate8" ]; then
     --log-probs-chunk-size 1024
     --max-tokens-per-gpu 16384
   )
-  SGLANG_MEM_FRAC="${SGLANG_MEM_FRAC:-0.55}"
 else
   echo "Unknown MODE=${MODE} (expected disagg44 or colocate8)" >&2
   exit 1

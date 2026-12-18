@@ -20,20 +20,11 @@ import torch.distributed as dist
 from ablation import DENSE, TP, v0
 from b300_infer import Weights, dense_hidden, load_text
 from b300_train import SHARD, WIDTH, advantages, policy_head
+from countdown_data import EXAMPLES, GROUP, STEPS
 from prepare_assets import DATA, LAB, ROOT, check_storage
 from rewards import COUNTDOWN, TRAIN, countdown
 
-GROUP = 8
-STEPS = 32
 LEARNING_RATE = 1e-6
-EXAMPLES = """Use every number exactly once with +, -, * or /. Output only the expression enclosed in <answer> and </answer>.
-Numbers: 3, 8, 12. Target: 12.
-<answer>(12-8)*3</answer>
-Numbers: 7, 2, 4. Target: 18.
-<answer>7*2+4</answer>
-Numbers: 5, 15, 8. Target: 28.
-<answer>5+15+8</answer>
-"""
 
 
 @torch.no_grad()

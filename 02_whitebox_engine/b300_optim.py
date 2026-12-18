@@ -15,8 +15,8 @@ import numpy as np
 import torch
 import torch.distributed as dist
 
-from b300_mesh import KV
-from b300_tp import PER_HEAD, REPLICATED, Weights
+from b300_rl import clip_gradients
+from b300_tp import KV, PER_HEAD, REPLICATED, Weights, copies
 from prepare_assets import LAB
 
 HEAD = "lm_head.weight"
@@ -25,7 +25,9 @@ TILE, BLOCKS = 16384, 2368
 
 @dataclass
 class WireAdam:
-    """定长参数表记录持久状态，训练批数与实际更新步数分别计数。"""
+    """背景：融合更新复用设备参数表。前因：跳步时动量与步号均应保持不变。
+    过程：一起保存持久主权重、梯度桶及学习率。后果：每次有效更新只推进一步。
+    """
     lib: ct.CDLL
     params: list
     masters: list
@@ -97,7 +99,7 @@ def wire_adam(w: Weights, masters: list, lr: float, replicas: int = 4) -> WireAd
 
 @torch.no_grad()
 def apply_wire(opt: WireAdam, group: dist.ProcessGroup, pair: dist.ProcessGroup,
-               dw: torch.Tensor, trace: bool = False) -> tuple[float, float]:
+               dw: torch.Tensor, trace: bool = False, grad_clip: float = 0.0) -> tuple[float, float]:
     """背景：独立头梯度已在分块交叉熵中按FP32累加，512份BF16梯度保持原精度。
     前因：裸指针不延长张量生存期，错误梯度也不能污染两个动量和IPC区。
     过程：保留梯度到发射完毕，先交换两个桶，再用一次标量通信核验各卡平方和。
@@ -125,6 +127,12 @@ def apply_wire(opt: WireAdam, group: dist.ProcessGroup, pair: dist.ProcessGroup,
     dist.all_reduce(opt.sums, group=group)
     square, norm = opt.sums.tolist()
     assert math.isfinite(square) and square > 0, "分片梯度非有限或全部为0，禁止写入动量和权重"
+    global_l2 = math.sqrt(square)
+    if grad_clip:
+        # 更新核优先读两个FP32桶，只有不入桶的参数才读原梯度。
+        grads = [(dw if name == HEAD else p.grad, 1) for name, p in opt.params if copies(name, False) == 1]
+        grads.extend([(opt.buckets[0], 4), (opt.buckets[1], 2)])
+        global_l2 = clip_gradients(grads, group, grad_clip)
     if trace:
         torch.cuda.nvtx.range_pop()
         torch.cuda.nvtx.range_push("P4")
@@ -136,4 +144,4 @@ def apply_wire(opt: WireAdam, group: dist.ProcessGroup, pair: dist.ProcessGroup,
         p.grad = None
     if trace:
         torch.cuda.nvtx.range_pop()
-    return norm, math.sqrt(square)
+    return norm, global_l2

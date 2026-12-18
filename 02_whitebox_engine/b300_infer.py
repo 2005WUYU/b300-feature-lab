@@ -17,7 +17,8 @@ import torch
 import torch.nn.functional as F
 
 from ablation import DENSE
-from b300_tp import embed, exchange
+from b300_rl import CAPACITY
+from b300_tp import PREFIX, embed, exchange
 from b300_decode import DecodePlan
 from b300_decode_ab import project_ab
 from b300_decode_delta import decode_conv_delta, decode_delta
@@ -28,7 +29,6 @@ from b300_mlp import Plan, mlp
 from b300_linear import Projections, linear, pack_input
 from prepare_assets import LAB
 
-PREFIX = "model.language_model."
 VOCAB = 248320
 HEADS = 16
 HEAD = 256
@@ -46,7 +46,6 @@ EPS = 1e-6
 THETA = 10_000_000
 Weights = dict[str, torch.Tensor]
 Cache = dict[str, tuple[torch.Tensor, torch.Tensor]]
-CAPACITY = 256
 
 
 def load_text(folder: Path, device: torch.device) -> tuple[dict, Weights]:
@@ -194,7 +193,7 @@ def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, 
                    cache: Cache | None, position: torch.Tensor | None,
                    projections: Projections | None = None, fusion: Fusion | None = None,
                    prefill: Attention | None = None, gate_first: bool = False,
-                   step: DecodePlan | None = None, out_ar: object | None = None) -> torch.Tensor:
+                   step: DecodePlan | None = None, out_ar: object | None = None, capacity: int = CAPACITY) -> torch.Tensor:
     """背景：Q投影每头512维，前256维是查询，后256维是输出门。
     前因：先在整行对半切分会把不同头的门与查询混合。
     过程：逐头分离并归一化Q与K，做部分旋转和因果注意力，再乘原始门的Sigmoid。
@@ -221,9 +220,10 @@ def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, 
     mask = None
     if cache is not None:
         if prefix not in cache:
-            shape = (batch, k.size(1), CAPACITY, HEAD)
-            cache[prefix] = (k.new_zeros(shape), v.new_zeros(shape))  # [B,H,T,D | 64,1,256,256 | bf16 | 静态缓存]
+            shape = (batch, k.size(1), capacity, HEAD)
+            cache[prefix] = (k.new_zeros(shape), v.new_zeros(shape))  # [B,H,T,D | 64,1,256或512或768,256 | bf16 | 静态缓存]
         keys, values = cache[prefix]
+        assert keys.size(2) == values.size(2) == capacity and tokens <= capacity, "缓存容量与当前批次不匹配"
         if position is None:
             keys[:, :, :tokens].copy_(k)
             values[:, :, :tokens].copy_(v)
@@ -234,9 +234,10 @@ def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, 
             keys.index_copy_(2, position, k)
             values.index_copy_(2, position, v)
             k, v = keys, values
-            mask = torch.arange(CAPACITY, device=x.device) <= position  # [T | 256 | bool | 屏蔽未写入位置]
-            mask = mask[None, None, None, :]  # [B,H,Q,T | 1,1,1,256 | bool | 广播]
-    if prefill is not None and position is None and tokens > 1:
+            mask = torch.arange(capacity, device=x.device) <= position  # [T | 256或512或768 | bool | 屏蔽未写入位置]
+            mask = mask[None, None, None, :]  # [B,H,Q,T | 1,1,1,256或512或768 | bool | 广播]
+    # 手写预填充核只支持256词，长提示回到因果SDPA，单步解码独立使用完整缓存。
+    if prefill is not None and position is None and 1 < tokens <= 256:
         attention = attend(q, k, v, prefill)
     else:
         attention = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, is_causal=tokens > 1, enable_gqa=True)
@@ -266,7 +267,7 @@ def dense_hidden(ids: torch.Tensor, w: Weights, cfg: dict, group: torch.distribu
     assert cfg["layer_types"] == (["linear_attention"] * 3 + ["full_attention"]) * (DENSE_LAYERS // 4), "注意力顺序必须为3比1"
     assert ids.ndim == 2 and ids.size(1) and ids.dtype == torch.long, "只接受非空无填充的二维Token编号"
     assert position is None or (ids.size(1) == 1 and cache and position.shape == (1,)), "单步需要有效缓存及1个位置"
-    assert cache is None or (ids.size(1) <= CAPACITY and not torch.is_grad_enabled()), "缓存只用于限长采样"
+    assert cache is None or (ids.size(1) <= cfg.get("capacity", CAPACITY) and not torch.is_grad_enabled()), "缓存只用于限长采样"
     x = embed(ids, w["embed_tokens.weight"], group)  # [B,T,H | 1,16,2560 | bf16 | 末维连续]
     frequencies = torch.arange(0, ROTARY, 2, device=x.device, dtype=torch.float32)  # [R/2 | 32 | fp32 | 连续]
     inv = 1.0 / (THETA ** (frequencies / ROTARY))  # [R/2 | 32 | fp32 | 连续]
@@ -283,7 +284,8 @@ def dense_hidden(ids: torch.Tensor, w: Weights, cfg: dict, group: torch.distribu
             projected = delta(norm, w, prefix + "linear_attn.", cache, position is not None, projections)
         else:
             projected = full_attention(norm, w, prefix + "self_attn.", cos, sin, cache, position, projections,
-                                       prefill=cfg.get("prefill_attention"), gate_first=cfg.get("gate_first", False))
+                                       prefill=cfg.get("prefill_attention"), gate_first=cfg.get("gate_first", False),
+                                       capacity=cfg.get("capacity", CAPACITY))
         x = x + exchange(projected, group, False, switch)
         norm = rms(x, w[prefix + "post_attention_layernorm.weight"])  # [B,T,H | 1,16,2560 | bf16 | 末维连续]
         norm = exchange(norm, group, True)

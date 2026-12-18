@@ -16,7 +16,7 @@ import torch.distributed as dist
 import torch.nn.functional as F
 
 from ablation import TP
-from b300_ep import Exchange, LOCAL, Shard, WIDTH, allocate, bind, count_layout, local, reduce, select, shared
+from b300_ep import Exchange, Shard, WIDTH, allocate, bind, count_layout, local, reduce, select, shared
 from b300_infer import CAPACITY, EPS, HEAD, PREFIX, ROTARY, THETA, VOCAB, Cache, Weights, delta, full_attention, rms
 from b300_ep_grad import fast_routed
 from b300_ep_nvfp4 import LayerNvfp4
@@ -25,18 +25,18 @@ from b300_fusion import Fusion, skip_norm
 from b300_norm_grad import TrainNorm
 from b300_peer import FusedPeer, Peer, fused_skip, publish
 from b300_tp import PER_HEAD, REPLICATED, embed, exchange
-from b300_tp import select as split_attention
+from b300_tp import KV, read_mesh_part
 from b300_train_ar import TrainAllReducePool
 
 SHARD_BYTES = 17372518816
-KV = (".self_attn.k_proj.weight", ".self_attn.v_proj.weight")
-SENSITIVE = ("linear_attn.A_log", "linear_attn.norm.weight")
 PATTERN = ["linear_attention"] * 3 + ["full_attention"]
 
 
 @dataclass
 class Mesh:
-    """TP4与EP4共用进程组，组内各层权重视图以及多播缓冲在图重放期间保持有效。"""
+    """背景：TP4与EP4共用进程组。前因：解码图绑定权重和通信缓冲。
+    过程：持续持有每层的分片与执行计划。后果：多轮更新期间地址保持有效。
+    """
     group: dist.ProcessGroup
     shards: list[Shard]
     buffers: dict[int, Exchange]
@@ -84,26 +84,9 @@ def load_parts(folder: Path, rank: int) -> tuple[dict, Weights]:
     for file, names in by_file.items():
         with safe_open(folder / file, framework="pt", device="cpu") as shard:
             for key in names:
-                name = key.removeprefix(PREFIX)
-                if ".mlp.shared_expert" in name and int(name.split(".")[1]) % TP != rank:
-                    continue
-                if ".mlp.experts." in name:
-                    x = shard.get_slice(key)[rank * LOCAL:(rank + 1) * LOCAL]
-                    assert x.shape in ((64, 1024, 2048), (64, 2048, 512)), "专家分片形状不符"
-                elif name.endswith(KV):
-                    first = rank // 2 * HEAD
-                    x = shard.get_slice(key)[first:first + HEAD]
-                    assert x.shape == (HEAD, WIDTH), "每对卡复制一个完整KV头"
-                elif ".mlp." in name:
-                    x = shard.get_tensor(key)
-                elif name == "lm_head.weight":
-                    x = split_attention("embed_tokens.weight", shard.get_tensor(key), rank)
-                else:
-                    x = split_attention(name, shard.get_tensor(key), rank)
-                if name.endswith(SENSITIVE):
-                    x = x.float()
-                assert x.dtype == (torch.float32 if name.endswith(SENSITIVE) else torch.bfloat16), "分片精度不符"
-                parts[name] = x
+                x = read_mesh_part(shard, key, rank)
+                if x is not None:
+                    parts[key.removeprefix(PREFIX)] = x
     assert len(parts) == 573, "本卡应省去其余30个共享专家的120个张量"
     return cfg, parts
 
@@ -260,7 +243,7 @@ def mesh_hidden(ids: torch.Tensor, w: Weights, cfg: dict, mesh: Mesh,
     过程：逐层执行TP4注意力和EP4稀疏前馈，各自一次前向归约。解码复用缓存地址。
     后果：只返回最终隐藏值，训练和采样再分别使用分片词表头。
     """
-    assert ids.ndim == 2 and 0 < ids.size(1) <= CAPACITY and ids.dtype == torch.long, "只接受无填充的二维词号"
+    assert ids.ndim == 2 and 0 < ids.size(1) <= cfg.get("capacity", CAPACITY) and ids.dtype == torch.long, "只接受无填充的二维词号"
     assert not mesh.training or cache is None, "训练禁止采样缓存"
     assert position is None or (ids.size(1) == 1 and cache and position.shape == (1,)), "单步解码缓存错误"
     assert mesh.method in ("nccl", "mc", "hybrid"), "未知通信方式"
@@ -295,7 +278,8 @@ def mesh_hidden(ids: torch.Tensor, w: Weights, cfg: dict, mesh: Mesh,
             y = delta(norm, w, prefix + "linear_attn.", cache, position is not None, fusion=fusion, step=step, out_ar=mesh.train_ar)
         else:
             y = full_attention(norm, w, prefix + "self_attn.", cos, sin, cache, position, fusion=fusion, step=step,
-                               prefill=cfg.get("prefill_attention"), gate_first=cfg.get("gate_first", False), out_ar=mesh.train_ar)
+                               prefill=cfg.get("prefill_attention"), gate_first=cfg.get("gate_first", False),
+                               out_ar=mesh.train_ar, capacity=cfg.get("capacity", CAPACITY))
         if isinstance(peer, Peer):
             y = publish(y, peer)
         elif peer is None and switch is None:

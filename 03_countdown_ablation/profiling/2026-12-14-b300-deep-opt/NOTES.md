@@ -1,12 +1,15 @@
 # 八卡B300深度优化实验记忆台账（2026-12-14 2小时冲刺）
 
 ## 1. 当前最优检查点
-- `best_exp_id`: `V5-35b-frontier-opt`
+- `best_exp_id`: `V7-35b-vs-slime-and-V8-ready`
 - `v1_commit`: `47245e8`
 - `v2_commit`: `6f32203`
 - `v3_commit`: `760ede7`
 - `v4_commit`: `4fc4ce1`
 - `v4_1_audit_commit`: `d83f43d`
+- `v5_commit`: `9ae6199`
+- `v6_commit`: `8b12273`
+- `v6_1_commit`: `66b7506`
 - `b300_feature_coverage`: `10/10` + 7 项超越文档清单前沿硬件/PTX9.0/CuTe-DSL/训推协同特性全闭环
 - `v5_35b_step_ms`: `429.13`（均值 `429.49`, Rollout=159.86ms, Decode=142.63ms, Prefill=17.03ms, Train=237.30ms, IPC刷新=11.72ms, Energy=1464.93J/步 [-38.84%], SamplerNVML=26.31GiB, 采样核数 40053→28893 [-27.9%], 较d755a9b累计 `-40.36%` / `1.677×`）
 - `baseline_35b_step_ms`: `719.50`（Decode=284.62ms, Rollout=300.34ms, Train=338.02ms, IPC=31.85ms, Energy=2395.29J/步, SamplerNVML=69.73GiB）
@@ -35,4 +38,5 @@
 - `[03:00Z-03:25Z]` 迭代4.1（V4.1，已推送 `d83f43d`）：V1–V4 独立白盒校验，0 P0；全修 4 P1 + 5 P2 + 7 文档精确化，108/108 NaN 尾行投毒全过。
 - `[03:00Z-03:59Z]` 迭代5（V5，已推送 `9ae6199`）：7 大前沿探索（4-CTA DSMEM 簇路由、248K 在线 Softmax 策略头、NVSwitch4 `.relaxed.sys`+单包 `REDG` 屏障、NCU 驱动 `FFMA2+MUFU.EX2.BF16x2` 击败 SDPA、硬件 PDL `PREEXIT`/`ACQBULK`、双芯片 L2 驱逐策略 + `decode_delta warp8_l2`、CuTe DSL `sm_103a` `128×256×96 x32` 零溢出 `tcgen05` NVFP4 MoE），8 卡 35B GRPO 整步压至 **429.13 ms**（较基线 **-40.36%**），SFTP 包 `v5_frontier.tar.gz`（5.4 MiB）。
 - `[04:00Z-04:55Z]` 迭代6（V6，已推送 `8b12273`）：四路硬件隔离并行（2 路 `Codex GPT-6.3 Astra Ultra` + 2 路子代理，全程 `nvidia-smi` 礼让检查）完成 607 GB/s 32 通道保序 NVLink5 训练归约（修复 V5 `multimem` 42.49% 随机 BF16 舍入位差）、单核解码归约+残差+RMSNorm（`fused_mc`/`fused_uc`）、零 SplitK 2 核共享专家（`2.54×`）、128-CTA 有序 PDL 路由（实机重叠 `1.82 µs`）、2-CTA 硬件簇融合 `Conv1D+DeltaNet`（-16.4%）、原生 `FP6/W6A8` `UTCQMMA`（`W6A8-E2M3` `4.26% rel_l2 @ 150 MiB @ 1.75× BF16`）、4 项未探索 TMA/PTX 9.0 原语与白盒 CuTe DSL `K=96` 寄存器内融合 SwiGLU+NVFP4 + 双缓冲 TMEM（`81.2 / 88.1 µs` 正面击败 FlashInfer `85.1 / 92.2 µs`）。8 卡 35B 稳态整步经 Trace 定位并缓存指针元组后由 `429.13 → 412.18 →` **`403.26 ms`**（最小 **`399.79 ms`** 实破 400 ms，较基线 **-43.95% / 1.784×**，Decode `133.40 ms`，Train `219.19 ms`，能耗 `1403.06 J/步`，采样核数降至 `21,453`）；183 文件可读性门禁 0 违规；打包 `v6_frontier.tar.gz`（4.7 MiB）与单总包 `b300_2026-12-14_v1_to_v6_evidence.tar`（68 MiB）。
-- `[2026-12-15 02:37Z-02:55Z]` 迭代6.1（V6.1，本轮推送）：抢占全机空闲窗口完成 V6 300-update + 4×1,024 题留出集长程收敛实证（`35b-loop-qjrx49nt` / `devices-jqgvl6i2`，全流程仅 `3m 20s`，训练+评估段 `161.07 s` vs BF16 基线 `278.95 s`，完整更新步中位数 **`402.20 ms` / `min 398.15 ms`** `-43.52% / 1.771×`，能耗 **`1,388.03 J/step`**，1,024 题留出集 `220 → 372 → 382 → 387 / 1024`，917 题 novel `175 → 304 → 317 → 322 / 917` 与 BF16 `391 / 325` 几乎重合且全程零发散）；同步在 `slime 0.4.0` 首跑中定位 Qwen3.5 多模态 `load_processor` 对纯文本字符串提示的断言崩溃并实现原生插件 `text_only_data_source` 修复（0 门禁违规），因 `02:49Z` 隔壁容器重占全部 8 卡由 `gpu_guard.sh` 安全拦截并挂只读定时巡检待空窗自动补跑 V7 横评；打包 `v6_1_long_eval.tar.gz` 与总包 `b300_2026-12-14_v1_to_v6_1_evidence.tar`。
+- `[2026-12-15 02:37Z-02:55Z]` 迭代6.1（V6.1，已推送 `66b7506`）：抢占全机空闲窗口完成 V6 300-update + 4×1,024 题留出集长程收敛实证（`35b-loop-qjrx49nt` / `devices-jqgvl6i2`，全流程仅 `3m 20s`，训练+评估段 `161.07 s` vs BF16 基线 `278.95 s`，完整更新步中位数 **`402.20 ms` / `min 398.15 ms`** `-43.52% / 1.771×`，能耗 **`1,388.03 J/step`**，1,024 题留出集 `220 → 372 → 382 → 387 / 1024`，917 题 novel `175 → 304 → 317 → 322 / 917` 与 BF16 `391 / 325` 几乎重合且全程零发散）；同步在 `slime 0.4.0` 首跑中定位 Qwen3.5 多模态 `load_processor` 对纯文本字符串提示的断言崩溃并实现原生插件 `text_only_data_source` 修复（0 门禁违规），打包 `v6_1_long_eval.tar.gz` 与总包 `b300_2026-12-14_v1_to_v6_1_evidence.tar`。
+- `[2026-12-18]` 迭代7（V7，同机 8×B300 对打 `slime 0.4.0` 闭环）：完成 5 组同机 32-step 全面横评并定位 4 项上游框架问题（SGLang `unquant.py` `flashinfer_trtllm` 热更新 400、TE `20,321` 张量上限、`--colocate` 48.4 s/step 卸载税、`nvfp4_online` 热更新崩溃反例）：严格纯 BF16 4+4 对打中白盒 V6 纯 BF16（`35b-loop-whbc5bzd`，**`488.85 ms`** / `1,690.56 J/step`）胜最快 `slime disagg44`（`slime-disagg44-IN1jY1`，`13,877.84 ms` / `28,052.96 J/step`）**`28.39×`（16.59× 节能）**；满配白盒 V6 NVFP4（`403.26 ms` / `1,403.06 J/step`）胜 `disagg44` **`34.41×`（20.00× 节能）**、胜 B300 免卸载 `slime colocate8`（`20,105.63 ms` / `40,640.54 J/step`）**`49.86×`**、胜默认 `--colocate`（`67,613.23 ms`）**`167.7×`**；报告见 `V7_WHITEBOX_VS_SLIME.md`，证据包 `.lab/exports/2026-12-18-v7-vs-slime/v7_vs_slime.tar.gz`（4.4 MiB）。

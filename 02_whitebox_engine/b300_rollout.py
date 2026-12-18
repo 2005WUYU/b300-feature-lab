@@ -21,7 +21,9 @@ from b300_prefill import Prefill, forward, replay
 
 @dataclass
 class Decoder:
-    """64条轨迹复用各层状态、词号和位置，图外保存每步生成结果。"""
+    """背景：图捕获时确定缓存大小与采样温度。前因：首词和后续词须使用相同分布。
+    过程：解码器保存图、温度与缓存。后果：多轮重放只改张量内容。
+    """
     cache: Cache
     ids: torch.Tensor
     pos: torch.Tensor
@@ -30,15 +32,20 @@ class Decoder:
     plan: Plan | Projections | Mesh | None
     greedy: bool
     switch: tuple | None
+    capacity: int = CAPACITY
+    temperature: float = 1.0
 
 
-def draw(hidden: torch.Tensor, table: torch.Tensor, group: dist.ProcessGroup, greedy: bool) -> tuple:
+def draw(hidden: torch.Tensor, table: torch.Tensor, group: dist.ProcessGroup, greedy: bool,
+         temperature: float = 1.0) -> tuple:
     """背景：每个位置有4段各62080个互斥候选词。
     前因：分别对局部Softmax抽样再等概率选卡会高估小概率分片。
     过程：各卡使用独立指数噪声做Gumbel抽样，合并局部最大项及未扰动分母。
-    后果：每卡得到同一词号及原策略对数概率，贪心评估时不注入噪声。
+    后果：每卡得到同一词号及采样分布的对数概率，贪心评估时不注入噪声。
     """
     scores = torch.mm(hidden, table.T, out_dtype=torch.float32)  # [B,V/4 | 64,62080 | fp32 | 本地词表]
+    if not greedy and temperature != 1.0:
+        scores.div_(temperature)
     noisy = scores if greedy else scores - torch.empty_like(scores).exponential_().log_()
     best, index = noisy.max(1)
     value = scores.gather(1, index[:, None]).squeeze(1)  # [B | 64 | fp32 | 原始分数]
@@ -60,7 +67,7 @@ def advance(d: Decoder, w: Weights, cfg: dict, group: dist.ProcessGroup, greedy:
     后果：每次图重放推进一个位置，无需在循环中读取设备标量。
     """
     h = forward(d.ids, w, cfg, group, d.cache, d.pos, d.plan, d.switch)  # [B,1,H | 64,1,2560或2048 | bf16 | 单位置]
-    ids, prob = draw(h[:, 0], w["lm_head.weight"], group, greedy)
+    ids, prob = draw(h[:, 0], w["lm_head.weight"], group, greedy, d.temperature)
     d.ids[:, 0].copy_(ids)
     d.logp.copy_(prob)
     d.pos.add_(1)
@@ -75,9 +82,11 @@ def capture(prompt: torch.Tensor, w: Weights, cfg: dict, group: dist.ProcessGrou
     后果：每批先在图外重填所有层的状态，再复用同一张图。
     """
     batch, length = prompt.shape
-    assert 0 < length <= CAPACITY - 3 and batch > 0, "预热至少需要3个空闲位置"
+    capacity = cfg.get("capacity", CAPACITY)
+    assert 0 < length <= capacity - 3 and batch > 0, "预热至少需要3个空闲位置"
     d = Decoder({}, prompt[:, -1:].clone().contiguous(), prompt.new_tensor([length]),
-                torch.empty(batch, dtype=torch.float32, device=prompt.device), torch.cuda.CUDAGraph(), plan, greedy, switch)
+                torch.empty(batch, dtype=torch.float32, device=prompt.device), torch.cuda.CUDAGraph(), plan, greedy, switch,
+                capacity, cfg.get("temperature", 1.0))
     forward(prompt, w, cfg, group, d.cache, plan=d.plan)
     assert len(d.cache) == len(cfg["layer_types"]), "所有层都必须创建缓存"
     for _ in range(3):
@@ -99,7 +108,7 @@ def rollout(d: Decoder, prompt: torch.Tensor, w: Weights, cfg: dict, group: dist
     """
     batch, length = prompt.shape
     assert d.greedy == greedy, "贪心评估和随机采样各自使用独立的图"
-    assert d.ids.size(0) == batch and steps >= 1 and length + steps <= CAPACITY, "批量或生成长度超过采样图容量"
+    assert d.ids.size(0) == batch and steps >= 1 and length + steps <= d.capacity == cfg.get("capacity", CAPACITY), "批量或生成长度超过采样图容量"
     labels = prompt.new_empty((steps, batch))  # [S,B | 32,64 | int64 | 按步写入]
     logp = d.logp.new_empty((steps, batch))  # [S,B | 32,64 | fp32 | 与词号同序]
     events[0].record()
@@ -108,7 +117,7 @@ def rollout(d: Decoder, prompt: torch.Tensor, w: Weights, cfg: dict, group: dist
     else:
         assert not greedy, "独立评估沿用全批预填充"
         h = replay(pre, prompt, d.cache)
-    labels[0], logp[0] = draw(h, w["lm_head.weight"], group, greedy)
+    labels[0], logp[0] = draw(h, w["lm_head.weight"], group, greedy, d.temperature)
     d.ids[:, 0].copy_(labels[0])
     d.pos.fill_(length)
     events[1].record()

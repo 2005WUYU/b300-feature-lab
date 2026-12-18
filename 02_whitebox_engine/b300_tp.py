@@ -7,6 +7,7 @@
 
 import ctypes as ct
 
+from safetensors import safe_open
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
@@ -16,11 +17,27 @@ from ablation import TP, v12
 from multimem import LIBRARY, audit_sass, tp4_sum
 
 Weights = dict[str, torch.Tensor]
+PREFIX = "model.language_model."
+KV = (".self_attn.k_proj.weight", ".self_attn.v_proj.weight")
+SENSITIVE = ("linear_attn.A_log", "linear_attn.norm.weight")
 PER_HEAD = (".linear_attn.norm.weight", ".self_attn.q_norm.weight", ".self_attn.k_norm.weight")
 REPLICATED = (".input_layernorm.weight", ".post_attention_layernorm.weight")
 COLUMNS = (".down_proj.weight", ".out_proj.weight", ".o_proj.weight")
 ROWS = ("embed_tokens.weight", ".gate_proj.weight", ".up_proj.weight", ".q_proj.weight", ".k_proj.weight",
         ".v_proj.weight", ".in_proj_z.weight", ".in_proj_a.weight", ".in_proj_b.weight", ".A_log", ".dt_bias")
+
+
+def copies(name: str, tied: bool) -> int:
+    """背景：词表按行切分，35B双KV头各有两份，其余共享归一化和路由各有四份。
+    前因：全局平方和只应计入每个逻辑参数一次。
+    过程：按同步后的副本数返回除数，共享专家由单卡持有。
+    后果：分片范数与合并成完整模型后的范数一致。
+    """
+    if name == "norm.weight" or name.endswith(PER_HEAD + REPLICATED + (".mlp.gate.weight",)):
+        return TP
+    if not tied and name.endswith(KV):
+        return 2
+    return 1
 
 
 def select(name: str, x: torch.Tensor, rank: int) -> torch.Tensor:
@@ -42,6 +59,33 @@ def select(name: str, x: torch.Tensor, rank: int) -> torch.Tensor:
     width, rem = divmod(x.size(dim), TP)
     assert rem == 0, f"{name}不能被TP4整除"
     return x.narrow(dim, rank * width, width)
+
+
+def read_mesh_part(shard: safe_open, key: str, rank: int) -> torch.Tensor | None:
+    """背景：35B的共享专家按层分配，路由专家按编号分片，双KV头成对复制。
+    前因：先读出整块专家或以普通TP规则切KV会破坏内存或头布局。
+    过程：在CPU文件映射上选本卡区间，其余投影复用按头切分。
+    后果：导出验证与实际加载使用同一个分片入口，未归属的参数不占存储。
+    """
+    name = key.removeprefix(PREFIX)
+    if ".mlp.shared_expert" in name and int(name.split(".")[1]) % TP != rank:
+        return None
+    if ".mlp.experts." in name:
+        x = shard.get_slice(key)[rank * 64:(rank + 1) * 64]
+        assert x.shape in ((64, 1024, 2048), (64, 2048, 512)), "专家分片形状不符"
+    elif name.endswith(KV):
+        first = rank // 2 * 256
+        x = shard.get_slice(key)[first:first + 256]
+        assert x.shape == (256, 2048), "每对卡复制一个完整KV头"
+    elif ".mlp." in name:
+        x = shard.get_tensor(key)
+    else:
+        layout = "embed_tokens.weight" if name == "lm_head.weight" else name
+        x = select(layout, shard.get_tensor(key), rank)
+    if name.endswith(SENSITIVE):
+        x = x.float()
+    assert x.dtype == (torch.float32 if name.endswith(SENSITIVE) else torch.bfloat16), "分片精度不符"
+    return x
 
 
 @torch.no_grad()

@@ -37,7 +37,7 @@ def bind_grpo_head() -> ct.CDLL:
 
 def policy_head_fast(
     hidden: torch.Tensor, head: torch.Tensor, labels: torch.Tensor, rollout: torch.Tensor,
-    advantage: torch.Tensor, group: dist.ProcessGroup, cfg: AblationConfig, lib: ct.CDLL,
+    advantage: torch.Tensor, group: dist.ProcessGroup, cfg: AblationConfig, lib: ct.CDLL, total_tokens: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """背景：四张训练卡各持有62080列词表，需要全局精确Softmax与GRPO加权梯度。
     前因：原路径先求最大值归约再重读求指数和，重复搬运485MiB张量。
@@ -73,7 +73,7 @@ def policy_head_fast(
         gsum = (gathered[:, 1] * (gathered[:, 0] - gmax[None, :]).exp()).sum(0)  # [C | 2048 | fp32 | 全局指数和]
         chosen = gathered[:, 2].sum(0) - gmax  # [C | 2048 | fp32 | 唯一持有卡贡献移位目标分数]
         logpi[part] = chosen - gsum.log()
-        weight = advantage[part] / tokens  # [C | 2048 | fp32 | 策略权重]
+        weight = advantage[part] / (total_tokens or tokens)  # [C | 2048 | fp32 | 策略权重]
         if cfg.use_grpo_tis_clip:
             drift = logpi[part] - rollout[part]
             weight = weight * drift.clamp(math.log(LOWER), math.log(UPPER)).exp()
