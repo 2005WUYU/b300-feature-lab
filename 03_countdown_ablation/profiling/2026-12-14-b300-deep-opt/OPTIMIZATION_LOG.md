@@ -417,3 +417,25 @@ B300（`sm_103a`）不仅将每 SM 的 `MUFU.EX2` 翻倍至 32-lane，还独占�
 5. **8×B300 全 40 层验证与生产 `r41_rescored` 重放**：
    - 全 40 层隔离精确输入门禁（含 2× `UTMAREDG`）：RNE 最差 **`0.998273–0.998568`**，PTX 9.0 `cvt.rs` SR 最差 **`0.997922–0.998496`**，并实证 1/4 BF16 ULP 离散路由 Lyapunov 物理机制；
    - 8×B300 `r41_rescored` 全 8 次 PPO 更新：**V12 MXFP8 `32K` 达 `32,594.6 ms`（`109,571 in_tok/s`，较原始 V11 `1.50×`，`773.7 W/GPU`，单轮能耗 `201.7 kJ` 较 BF16 32K 节能 `9.2%`，全 8 卡峰值 `228.64 GiB`，`loss=0.029075`, `beh_drift=0.01317`，40 层权刷新 GPU 实测 `23.0 ms`/更新）**，PTX 9.0 `cvt.rs` SR `32,739.2 ms`（仅 `+0.44%`）；优化后 Nsight 证实路由专家已降至 `<6%` GPU 时间。
+
+
+---
+
+### V13 三层硬边界解耦架构落地（`b300_ops / rl_runtime / models/qwen35_35b_a3b`）与泛用性/零回归/归因实证 — 2026-12-19
+
+完整报告见 [`V13_DECOUPLED_ARCHITECTURE.md`](V13_DECOUPLED_ARCHITECTURE.md)，全部讨论稿、7 路 Worker 日志、Trace、CUPTI 审计与基准归档于 `.lab/runs/v13-decoupled-architecture/`，证据总包归档于 `.lab/exports/2026-12-19-v13-decoupled-architecture/v13_decoupled_architecture.tar.gz`：
+
+1. **三轮 Codex GPT-6.3 Astra Ultra Principal 架构定稿与终审（累计 `3,914,783` tokens 全文归档）**：
+   - 将原平铺仓库按单向硬边界重构为 **`b300_ops/`**（19 `.py` 4,125 L + 15 `.cu/.cuh` 2,771 L，零第三方依赖独立构建 7 `.so`）、**`rl_runtime/`**（8 `.py` 1,715 L，零模型感知）、**`models/qwen35_35b_a3b/`**（17 `.py` 4,018 L + 14 `.cu/.cuh` 3,435 L，保留 `17,372,518,816 B` 线序、`533/573` 归属与 `31/31` 导出符号 / `72/72` GPU 函数）；
+   - `01_kernels_cute_ptx/`（38 文件）与 `02_whitebox_engine/`（37 文件）保留零回归兼容垫片且 18 个历史 V1–V9 文件不动；新增 `check_architecture_boundaries.py`（80 文件 0 违规）与 `check_readability_gate.py`（339 文件 0 违规），并通过 Round 3 终审全部 P0/P1 加固（移除 `b300_packed.py` 对 `rl_runtime.PackedBatch` 全局猴子补丁、封闭 6 处 AST/CUDA 绕过、`test_boundaries.py` 33 Python + 4 CUDA 负例 + 3 隔离导入 + 不可变回归全过）。
+2. **脱离 Qwen3.5 的独立泛用性实证**：
+   - 物理 clean-room 复制仅 `b300_ops/` 至 `/tmp/v13_cleanroom` 独立编译 7/7 `.so` 并导入成功；
+   - `b300_ops.mxfp8_moe` 在 B300 上全通过 **8 族异构模型几何**（Qwen3.5、**DeepSeek-V3 `(7168,2048,64,8)`**、**Qwen3-235B `(4096,1536,32,8)`**、**Mixtral `(4096,14336,8,2)`**、非 2 幂 `(2176,640,17,3)`、`E=128` 设备规划、最小块、非对齐 BF16 回退，全部原生余弦 `>=0.9977`，根治 V12 `ws.ensure()` 覆盖 plan bug）；
+   - `b300_ops.grpo_head` 通过 4 种词表（`32000–248320`）TP1/2/4 验真（`logp_max_err <= 1.91e-6`）；
+   - `rl_runtime` 驱动独立 **2 层因果 Toy MoE（0 个 `models.*` 模块）** 在 B300 完成 DP1（`81/81` 张量精确匹配）与双卡 DP2（双卡各 `80/80` 精确匹配）端到端训练与断点续训。
+3. **Qwen3.5-35B-A3B 零回归、V11 实盘只读续训与两项深度剖析发现**：
+   - 11/11 旧 CPU 测试 + `check_v9_p4_flow` SASS（0 溢出 581 FP 指令）、12/12 `varpos` 图重放、4 卡 `m2_packed`、8 卡 40 层梯度门禁（RNE `0.998178–0.998556`、SR `0.997929–0.998493`）、单卡 6 路 Beat-OSS（`1.50×–1.58×` vs V11 BF16，原 V12 JSON 从备份恢复独立保存）全部通过；
+   - **规范工厂 `build_qwen_bundle()` 8×B300 直测通过**（`sys.modules` 中 **0 个旧模块**，只读恢复 V11 `40/320` → W8A16 图采样 → MXFP8 打包更新至 `321` → 刷新 `3.945 ms / 1.466 ms` → 二次重放）；
+   - **V11-E1 8×B300 实盘续训验真通过**（`.lab/state/v11_deepscaler_e1` 全程只读零修改，完整跑完第 41 批 4,096 条 `R=4096` 滚动采样 + 8×PPO 更新 `320→328`，`reward=0.6157`, `occupancy=87.53%`, `b_drift=0.01038`，新落盘 8 分片字节数 `55,917,194,371 / 191 / 239 B` 与 V11 逐字节一致）；
+   - **Nsight CUPTI 发现 FLA Triton 缓存串扰（回收 `-818 ms`）**：V13 初跑 `r41` 32K `33,669.5 ms` 慢于 V12 `32,594.6 ms` 源自 `.lab/cache/triton` 中 FLA 省略 `T` 键导致 `kkt_solve` 选 `warps=4 (272.4 µs)` 而非 `warps=1 (88.1 µs)`、`bwd_dhu` 选 `stages=3 (350.6 µs)` 而非 `stages=2 (267.7 µs)`；修复 5 个 JSON 后立即恢复至 **`32,851.3 ms (+0.79%, peak 228.26 GiB)`**，同 `/root/.triton/cache` 8 位数值逐位复现 V12（`global_l2=0.06675377, loss=0.02907541`）；`run_local.sh` 升级支持缓存目录覆写隔离；
+   - **前置 12 项差分校验的可控 2×2 归因**（Round 3 捕获并修正初版 `TrainNorm` 解包序错误）：泛用 `b300_ops` 实测贡献 **`ordered_merge 10.97×`、`grpo_head 2.03×`（本地分片）、`routing.build_layout 1.94×`、`optim 1.91×–1.96×`（等 14 B/参 FP32-master）、`mxfp8_moe 1.56×`（图累加）**；Qwen 专属贡献 `ep_route 7.48×`（相对泛用边际 `3.85×`）、`TrainNorm 5.09×`（修正后）；投影 40L+本地头图 MoE 算子预算 `T00=172.11 ms → T10(仅泛用)=89.85 ms (1.92×) / T01(仅Qwen)=63.64 ms (2.70×) / T11(组合)=42.92 ms (4.01×)`。

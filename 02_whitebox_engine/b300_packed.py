@@ -1,19 +1,19 @@
-"""【建议Review阅读顺序第2/2步】Qwen3.5-35B-A3B的TP4加EP4变长预填与训练入口。
-背景：每个副本有自己的提示、回答和四卡通信域。
-前因：卷积、递推、注意力和策略头都需要真实序列边界。
-过程：预填只拼接真实提示，训练另接去尾回答与独立对齐段。
-后果：预填每题写八份缓存，训练只反传回答。
-"""
+"""【建议Review阅读顺序第1/1步】保持原分段接口和实时路由钩子，复用运行时打包与Qwen注意力。"""
+
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from itertools import accumulate
 from typing import TYPE_CHECKING
 
 import torch
-import torch.nn.functional as F
 
+import _legacy_root
+from models.qwen35_35b_a3b import Weights, packed
+from models.qwen35_35b_a3b.blocks import varlen_attention
+from models.qwen35_35b_a3b.packed import PREFILL_ROWS, Prefill, packed_phase
+from rl_runtime import PackedBatch as RuntimePackedBatch, packing
+from rl_runtime.packing import Prompts, gather_hidden
 from b300_compact_routed import CompactRouted, compact_routed
 
 if TYPE_CHECKING:
@@ -21,24 +21,13 @@ if TYPE_CHECKING:
     from b300_train_ar import TrainAllReducePool
 
 Tensor = torch.Tensor
-Weights = dict[str, Tensor]
-Prompts = Sequence[Sequence[int] | Tensor] | Tensor
-PREFILL_ROWS = 16384
 
-@dataclass(frozen=True)
-class Prefill:
-    """层间共用同一份槽号和末三词索引，每层仅写自己的缓存。"""
-    cache: dict[str, tuple[Tensor, Tensor]]
-    slots: Tensor  # [Q,G | 64,8 | int64 | 按题分组]
-    kv_slots: Tensor  # [T,G | 16384,8 | int64 | 按词分组]
-    history: Tensor  # [Q,K | 64,3 | int64 | 卷积前行号]
-    missing: Tensor  # [Q,K,1 | 64,3,1 | bool | 通道广播]
 
 @dataclass(frozen=True)
 class PackedBatch:
-    """两种前缀和均为本包新建且只读，FLA的索引缓存按张量对象身份区分各包。"""
+    """旧分段兼容容器，不修改规范运行时数据类，按需附加预填目标并转发注意力。"""
     tokens: Tensor
-    offsets: tuple[int, ...]
+    offsets: tuple[int, ...] | Tensor
     cu_seqlens: Tensor
     cu_seqlens32: Tensor
     seq_idx: Tensor
@@ -53,87 +42,59 @@ class PackedBatch:
 
     def gather(self, hidden: Tensor) -> Tensor:
         """背景：每段第一个回答由最后一个提示词预测。前因：包尾可能全是对齐行。
-        过程：按已记录的前驱行取出隐藏值。后果：自动微分只写回这些位置。"""
-        assert hidden.ndim == 2 and len(hidden) == len(self.tokens), "每个输入词须对应一行隐藏值"
-        return hidden.index_select(0, self.response_hidden_idx)
+        过程：复用运行时通用提取器。后果：自动微分只写回这些位置。"""
+        return gather_hidden(self, hidden)
 
     def attention(self, q: Tensor, k: Tensor, v: Tensor, backend: str = "auto") -> Tensor:
-        """背景：每卡四个查询头共享一个键值头。前因：HD256专用核要求紧凑步长和32位边界。
-        过程：使用FA4的因果参数和两份同址前缀和，无可用实现时逐段运行因果SDPA。
-        后果：不建立全包平方掩码，也不让一段看见前段。"""
-        assert backend in ("auto", "fa4", "sdpa"), "未知注意力实现"
-        assert all(t.ndim == 3 and len(t) == len(self.tokens) and t.size(-1) == 256
-                   and t.dtype == torch.bfloat16 for t in (q, k, v)), "仅支持紧凑BF16头"
-        if backend == "fa4" or (backend == "auto" and q.is_cuda and torch.cuda.get_device_capability(q.device)[0] == 10):
-            try:
-                from flash_attn.cute.interface import flash_attn_varlen_func
-            except (ImportError, OSError):
-                if backend == "fa4":
-                    raise
-            else:
-                y, _ = flash_attn_varlen_func(
-                    q.contiguous(), k.contiguous(), v.contiguous(),
-                    cu_seqlens_q=self.cu_seqlens32, cu_seqlens_k=self.cu_seqlens32,
-                    max_seqlen_q=self.max_seqlen, max_seqlen_k=self.max_seqlen, causal=True)
-                return y
-        pieces = []
-        for start, end in zip(self.offsets[:-1], self.offsets[1:], strict=True):
-            parts = [t[start:end].movedim(0, 1).unsqueeze(0) for t in (q, k, v)]
-            y = F.scaled_dot_product_attention(*parts, is_causal=True, enable_gqa=True)
-            pieces.append(y[0].movedim(0, 1))
-        return torch.cat(pieces, dim=0)  # [T,H,D | 16384,4,256 | bf16 | 原始段序]
+        """背景：旧调用方在包上调用分段注意力。前因：规范包不包含模型注意力分派。
+        过程：按原参数转交Qwen算子。后果：未启用加速时使用通用分段SDPA。"""
+        raw = self.offsets if isinstance(self.offsets, Tensor) else torch.tensor(self.offsets, device="cpu")
+        batch = RuntimePackedBatch(self.tokens, raw, self.cu_seqlens, self.cu_seqlens32, self.seq_idx, self.positions,
+                                   self.response_hidden_idx, self.response_labels, self.response_old_logp,
+                                   self.response_adv, self.real_rows, self.max_seqlen)
+        return varlen_attention(batch, q, k, v, backend)
+
+
+AnyPacked = PackedBatch | RuntimePackedBatch
+
+
+def _to_runtime(pack: AnyPacked) -> tuple[RuntimePackedBatch, Prefill | None]:
+    """背景：规范包无模型预填字段且段界为张量。前因：旧入口同时接受两类包实例。
+    过程：规范实例原样透传，旧实例转换段界并提取预填目标。后果：不污染规范类型定义。"""
+    if isinstance(pack, RuntimePackedBatch):
+        return pack, None
+    raw = pack.offsets if isinstance(pack.offsets, Tensor) else torch.tensor(pack.offsets, device="cpu")
+    batch = RuntimePackedBatch(pack.tokens, raw, pack.cu_seqlens, pack.cu_seqlens32, pack.seq_idx, pack.positions,
+                               pack.response_hidden_idx, pack.response_labels, pack.response_old_logp,
+                               pack.response_adv, pack.real_rows, pack.max_seqlen)
+    return batch, pack.prefill
+
 
 def boundaries(tokens: Tensor, segments: list[int]) -> tuple[tuple[int, ...], Tensor, Tensor, Tensor]:
-    """背景：两题长1和2时段界为0、1、3。前因：第二题位置要从0开始。
-    过程：按长度重复段号并减段首。后果：卷积、递推和旋转共用一组边界。"""
-    offsets = tuple(accumulate(segments, initial=0))
-    cu = tokens.new_tensor(offsets)  # [Q+1 | 65 | int64 | FLA段界]
-    idx = torch.repeat_interleave(torch.diff(cu), output_size=len(tokens))  # [T | 16384 | int64 | 每词段号]
-    positions = torch.arange(len(tokens), device=tokens.device) - cu[idx]  # [T | 16384 | int64 | 段内位置]
-    return offsets, cu, idx, positions
+    """背景：预填与训练都需要逐段位置。前因：旧调用方逐项比较主机段界。
+    过程：仅将主机边界还原为元组。后果：设备上的段号和位置不变。"""
+    offsets, cu, idx, positions = packed.boundaries(tokens, segments)
+    return tuple(offsets.tolist()), cu, idx, positions
+
 
 @torch.no_grad()
 def pack_sequences(prompts: Prompts, responses: Tensor, lengths: Tensor, old_logp: Tensor,
                    advantage: Tensor, prompt_lengths: Tensor | None = None) -> PackedBatch:
-    """背景：回答长度包含终止词。前因：末标签无需再次输入，段内补零会污染递推。
-    过程：连接非空段，独立补齐到128行。后果：每个标签恰有一个前驱，填充行没有损失。"""
-    batch, limit = responses.shape
-    assert len(prompts) == batch and lengths.shape == (batch,), "提示和回答行数不符"
-    assert responses.dtype == torch.long and lengths.dtype in (torch.int32, torch.long), "回答词号或长度类型错误"
-    assert old_logp.shape == responses.shape and advantage.shape in ((batch,), responses.shape), "概率或优势维度错误"
-    assert old_logp.device == advantage.device == responses.device, "策略统计应与回答同卡"
-    device = responses.device
-    widths = [len(p) for p in prompts] if prompt_lengths is None else prompt_lengths.tolist()
-    sizes = lengths.tolist()
-    if len(widths) != batch or any(n < 0 or n > limit for n in sizes):
-        raise ValueError("invalid prompt count or response length")
-    live = [i for i, n in enumerate(sizes) if n]
-    if not live or any(not 0 < widths[i] <= len(prompts[i]) for i in live):
-        raise ValueError("each active response needs a nonempty prompt")
-    segments = [widths[i] + sizes[i] - 1 for i in live]
-    real = sum(segments)
-    if real > 32768:
-        raise ValueError("EP supports at most 32768 rows, split with pack_batches")
-    pieces = []
-    for i in live:
-        pieces.append(torch.as_tensor(prompts[i][:widths[i]], dtype=torch.long, device=device))
-        pieces.append(responses[i, :sizes[i] - 1])
-    pad = -real % 128
-    if pad:
-        pieces.append(responses.new_zeros(pad))
-        segments.append(pad)
-    tokens = torch.cat(pieces)  # [T | 16384 | i64 | 每段去尾加独立补齐段]
-    offsets, cu, idx, positions = boundaries(tokens, segments)
-    seq_idx = idx.int().unsqueeze(0).contiguous()
-    row_ids = responses.new_tensor(live)
-    counts = responses.new_tensor([sizes[i] for i in live])
-    seq = torch.repeat_interleave(counts, output_size=sum(sizes))
-    rows = row_ids[seq]
-    cols = torch.arange(len(rows), device=device) - (counts.cumsum(0) - counts)[seq]
-    pred = cu[seq + 1] - counts[seq] + cols
-    adv = advantage[rows] if advantage.ndim == 1 else advantage[rows, cols]
-    return PackedBatch(tokens, offsets, cu, cu.int().contiguous(), seq_idx, positions, pred,
-                       responses[rows, cols], old_logp[rows, cols].float(), adv.float(), real, max(segments))
+    """背景：逐题变长提示可能右填充。前因：填充值不能进入因果序列。
+    过程：按真实长度截取提示，交给运行时构造唯一的对齐包再包装为旧容器。后果：保留元组段界及原标签顺序。"""
+    if prompt_lengths is not None:
+        widths = prompt_lengths.tolist()
+        if len(widths) != len(prompts) or any(not 0 <= n <= len(p) for p, n in zip(prompts, widths, strict=True)):
+            raise ValueError("invalid prompt lengths")
+        prompts = [p[:n] for p, n in zip(prompts, widths, strict=True)]
+    packs = packing.pack_batches(prompts, responses, lengths, old_logp, advantage, 32768)
+    if len(packs) != 1:
+        raise ValueError("expected one nonempty pack with at most 32768 rows")
+    p = packs[0]
+    return PackedBatch(p.tokens, tuple(p.offsets.tolist()), p.cu_seqlens, p.cu_seqlens32, p.seq_idx, p.positions,
+                       p.response_hidden_idx, p.response_labels, p.response_old_logp, p.response_adv,
+                       p.real_rows, p.max_seqlen)
+
 
 def pack_batches(prompts: Prompts, responses: Tensor, lengths: Tensor, old_logp: Tensor,
                  advantage: Tensor, max_rows: int = 16384, best_fit: bool = False) -> Iterator[PackedBatch]:
@@ -148,102 +109,22 @@ def pack_batches(prompts: Prompts, responses: Tensor, lengths: Tensor, old_logp:
         sel = lengths.new_tensor(idxs)
         yield pack_sequences([prompts[i] for i in idxs], responses[sel], lengths[sel], old_logp[sel], advantage[sel])
 
-def packed_delta(x: Tensor, w: Weights, key: str, pack: PackedBatch,
+
+def packed_delta(x: Tensor, w: Weights, key: str, pack: AnyPacked,
                  pool: TrainAllReducePool | None = None) -> Tensor:
-    """背景：四个键头和八个值头共用深度卷积。前因：卷积与递推必须同时重置。
-    过程：卷积按段号隔离，递推传64位段界。后果：预填每题一份末状态，训练梯度不跨段。"""
-    from causal_conv1d import causal_conv1d_fn
-    from fla.modules.fused_norm_gate import rms_norm_gated
-    from fla.ops.gated_delta_rule import chunk_gated_delta_rule
-    from b300_infer import EPS
-    assert pack.seq_idx.device == x.device and pack.seq_idx.dtype == torch.int32 and pack.seq_idx.is_contiguous(), "卷积段号布局错误"
-    qkv = F.linear(x, w[key + "in_proj_qkv.weight"]).contiguous()
-    channels = qkv.transpose(1, 2)  # [B,C,T | 1,2048,16384 | bf16 | 通道步长1]
-    kernel = w[key + "conv1d.weight"]  # [C,1,K | 2048,1,4 | bf16 | 逐通道]
-    if x.is_cuda:
-        mixed = causal_conv1d_fn(channels, kernel[:, 0], seq_idx=pack.seq_idx, activation="silu")
-    else:
-        pieces = [F.conv1d(channels[..., a:b], kernel, padding=3, groups=len(kernel))[..., :b-a]
-                  for a, b in zip(pack.offsets, pack.offsets[1:])]
-        mixed = F.silu(torch.cat(pieces, -1))  # [B,C,T | 1,2048,16384 | bf16 | 分段因果卷积]
-    rows = mixed.transpose(1, 2)  # [B,T,C | 1,16384,2048 | bf16 | 通道连续]
-    q, k, v = rows.split((512, 512, 1024), -1)  # [B,T,C | 1,16384,512或1024 | bf16 | 三个通道段]
-    q = q.unflatten(-1, (4, 128)).repeat_interleave(2, 2)  # [B,T,H,D | 1,16384,8,128 | bf16 | 相邻查询复制]
-    k = k.unflatten(-1, (4, 128)).repeat_interleave(2, 2)  # [B,T,H,D | 1,16384,8,128 | bf16 | 相邻键复制]
-    v = v.unflatten(-1, (8, 128))  # [B,T,H,D | 1,16384,8,128 | bf16 | 值头连续]
-    a = F.linear(x, w[key + "in_proj_a.weight"])
-    beta = F.linear(x, w[key + "in_proj_b.weight"]).sigmoid()
-    logits = a.float() + w[key + "dt_bias"]  # [B,T,H | 1,16384,8 | fp32 | 头连续]
-    rate = -w[key + "A_log"].exp()  # [H | 8 | fp32 | 每头一项]
-    dest = pack.prefill
-    if x.is_cuda:
-        g = rate * F.softplus(logits)  # [B,T,H | 1,16384,8 | fp32 | 按词衰减]
-        out, state = chunk_gated_delta_rule(q, k, v, g=g, beta=beta, cu_seqlens=pack.cu_seqlens,
-                                            output_final_state=dest is not None, use_qk_l2norm_in_kernel=True)
-    else:
-        # CPU逐题清零，每词先衰减再按键与值误差的外积更新，末状态保留FP32。
-        q, k = (t.float() * torch.rsqrt(t.float().square().sum(-1, True) + EPS) for t in (q, k))
-        out, states = torch.empty_like(v), []
-        for start, end in zip(pack.offsets, pack.offsets[1:]):
-            # CPU短段与整包的Softplus向量舍入不同，逐段计算才能逐位对照单题递推。
-            g = rate * F.softplus(logits[0, start:end])  # [L,H | 141,8 | fp32 | 段内衰减]
-            state = g.new_zeros((k.size(2), k.size(3), v.size(3)))  # [H,K,V | 8,128,128 | fp32 | 值连续]
-            for t in range(start, end):
-                kt = k[0, t, :, :, None]  # [H,K,1 | 8,128,1 | fp32 | 值轴广播]
-                state.mul_(g[t-start, :, None, None].exp())
-                error = v[0, t].float() - (kt * state).sum(1)  # [H,V | 8,128 | fp32 | 每头预测差]
-                state.add_(kt * (error * beta[0, t, :, None])[:, None])
-                out[0, t] = (q[0, t, :, :, None] * state).sum(1) / q.size(-1)**.5
-            states.append(state)
-        state = torch.stack(states)  # [Q,H,K,V | 64,8,128,128 | fp32 | 按段连续]
-    if dest is not None:
-        past, final = dest.cache[key]
-        assert state.shape == (len(dest.slots), *final.shape[1:]) and state.dtype == torch.float32, "每题须有独立FP32末状态"
-        frames = qkv[0, dest.history].masked_fill_(dest.missing, 0)  # [Q,K,C | 64,3,2048 | bf16 | 短段左补零]
-        past[dest.slots] = frames.mT[:, None]  # [Q,G,C,K | 64,8,2048,3 | bf16 | 卷积前历史逐槽写入]
-        final[dest.slots] = state[:, None]  # [Q,G,H,K,V | 64,8,8,128,128 | fp32 | 逐题广播]
-    flat = out.reshape(-1, 128)  # [TH,D | 131072,128 | bf16 | 头连续]
-    z = F.linear(x, w[key + "in_proj_z.weight"]).reshape(-1, 128)  # [TH,D | 131072,128 | bf16 | 同头序]
-    gain = w[key + "norm.weight"]
-    if x.is_cuda:
-        y = rms_norm_gated(flat, z, gain, None, activation="silu", eps=EPS)
-    else:
-        y = (F.rms_norm(flat.float(), gain.shape, gain, EPS) * F.silu(z.float())).bfloat16()
-    joined = y.reshape(1, len(pack.tokens), 1024)  # [B,T,V | 1,16384,1024 | bf16 | 拼回值头]
-    weight = w[key + "out_proj.weight"]
-    return F.linear(joined, weight) if pool is None else pool.project(joined, weight)
+    """背景：卷积和递推共用预填缓存。前因：规范模型显式接收目标槽。
+    过程：转换包视图并显式传入目标槽。后果：训练包不更新缓存。"""
+    batch, dest = _to_runtime(pack)
+    return packed.packed_delta(x, w, key, batch, pool, dest)
 
-def packed_phase(pack: PackedBatch) -> tuple[Tensor, Tensor]:
-    """背景：每头仅前64维旋转。前因：打包序号不等于原始位置。
-    过程：按分段复位的位置计算频率外积。后果：相同段内位置共享同一相位。"""
-    from b300_infer import ROTARY, THETA
-    freq = torch.arange(0, ROTARY, 2, device=pack.tokens.device, dtype=torch.float32)
-    angles = torch.outer(pack.positions.float(), 1.0 / (THETA ** (freq / ROTARY)))
-    phase = torch.cat((angles, angles), -1)  # [T,R | 16384,64 | fp32 | 两半相位相同]
-    return phase.cos().bfloat16(), phase.sin().bfloat16()
 
-def packed_full(x: Tensor, w: Weights, key: str, pack: PackedBatch, phase: tuple[Tensor, Tensor],
+def packed_full(x: Tensor, w: Weights, key: str, pack: AnyPacked, phase: tuple[Tensor, Tensor],
                 pool: TrainAllReducePool | None = None, backend: str = "auto") -> Tensor:
-    """背景：查询投影按头交错存放查询和门。前因：先切整个投影会混合不同头。
-    过程：逐头归一化和旋转，注意力后乘门。后果：缓存保留旋转后的键和原值。"""
-    from b300_infer import rms, rotate
-    projected = F.linear(x[0], w[key + "q_proj.weight"])
-    per_head = projected.unflatten(-1, (4, 512))  # [T,H,D | 16384,4,512 | bf16 | 查询门交错]
-    q, gate = per_head.chunk(2, -1)
-    k = F.linear(x[0], w[key + "k_proj.weight"]).unsqueeze(1)
-    v = F.linear(x[0], w[key + "v_proj.weight"]).unsqueeze(1)
-    cos, sin = (p.unsqueeze(1) for p in phase)
-    q = rotate(rms(q, w[key + "q_norm.weight"]), cos, sin)
-    k = rotate(rms(k, w[key + "k_norm.weight"]), cos, sin)
-    if pack.prefill is not None:
-        # 例如第二题首词在包内第141行，写入该题八个槽的第0列，保留其余槽及各题尾部。
-        for dst, src in zip(pack.prefill.cache[key], (k, v), strict=True):
-            assert pack.max_seqlen <= dst.size(2), "最长提示不能超过KV容量"
-            dst[pack.prefill.kv_slots, 0, pack.positions[:, None]] = src  # [T,G,D | 16384,8,256 | bf16 | 单头逐词广播]
-    y = pack.attention(q, k, v, backend) * gate.sigmoid()
-    joined = y.reshape(1, len(pack.tokens), 1024)  # [B,T,HD | 1,16384,1024 | bf16 | 头连续]
-    weight = w[key + "o_proj.weight"]
-    return F.linear(joined, weight) if pool is None else pool.project(joined, weight)
+    """背景：分段前向亦可由独立核验直接调用。前因：历史段界是主机元组。
+    过程：转换段界再转交规范模型。后果：缓存和归约仍使用调用方的存储。"""
+    batch, dest = _to_runtime(pack)
+    return packed.packed_full(x, w, key, batch, phase, pool, backend, dest)
+
 
 @torch.no_grad()
 def packed_prefill(prompts: Sequence[Tensor], w: Weights, cfg: dict, mesh: Mesh,
@@ -257,16 +138,17 @@ def packed_prefill(prompts: Sequence[Tensor], w: Weights, cfg: dict, mesh: Mesh,
     lengths = list(map(len, prompts))
     assert lengths and min(lengths) > 0 and sum(lengths) <= PREFILL_ROWS, "整题须放入预填行预算"
     tokens = torch.cat(tuple(prompts))  # [T | 16384 | int64 | 原题序无填充]
-    offsets, cu, idx, positions = boundaries(tokens, lengths)
+    offsets, cu, idx, positions = packed.boundaries(tokens, lengths)
     # 第二题占第1、2行时，末三行候选为0、1、2。第0行属于前题，写历史前须清零。
     rows = cu[1:, None] + torch.arange(-3, 0, device=slots.device)  # [Q,K | 64,3 | int64 | 段尾倒数三行]
     dest = Prefill(cache, slots, slots[idx], rows.clamp_min(0), (rows < cu[:-1, None])[..., None])
     empty = tokens[:0]
     pack = PackedBatch(tokens, offsets, cu, cu.int(), idx.int()[None], positions, cu[1:] - 1,
                        empty, empty.float(), empty.float(), len(tokens), max(lengths), dest)
-    return pack.gather(packed_hidden(pack, w, cfg, mesh))  # [Q,H | 64,2048 | bf16 | 每题末行]
+    return gather_hidden(pack, packed_hidden(pack, w, cfg, mesh))  # [Q,H | 64,2048 | bf16 | 每题末行]
 
-def packed_hidden(pack: PackedBatch, w: Weights, cfg: dict, mesh: Mesh, backend: str = "auto",
+
+def packed_hidden(pack: AnyPacked, w: Weights, cfg: dict, mesh: Mesh, backend: str = "auto",
                   stats: list[CompactRouted] | None = None, embeddings: Tensor | None = None) -> Tensor:
     """背景：每个DP副本独立执行TP4和EP4。前因：沿用全局组会混合不同副本的轨迹。
     过程：共享注意力和残差，按用途选专家。后果：预填写缓存，训练保留可导复制边界。"""
@@ -274,27 +156,28 @@ def packed_hidden(pack: PackedBatch, w: Weights, cfg: dict, mesh: Mesh, backend:
     from b300_mesh import _exchange, experts, skip
     from b300_routed_train import routed_train_layer
     from b300_tp import embed
-    if pack.prefill is None:
+    batch, dest = _to_runtime(pack)
+    if dest is None:
         assert mesh.training and mesh.group.size() == 4 and mesh.method == "nccl", "需要四卡训练Mesh"
-        assert mesh.fusion is None and cfg["hidden_size"] == 2048 and pack.tokens.is_cuda, "仅支持35B训练权重"
-        if mesh.grad is None:
+        assert mesh.fusion is None and cfg["hidden_size"] == 2048 and batch.tokens.is_cuda, "仅支持35B训练权重"
+        if mesh.grad is None and mesh.mxfp8 is None:
             mesh.grad = bind_grad()
-    x = embed(pack.tokens, w["embed_tokens.weight"], mesh.group) if embeddings is None else embeddings
-    assert x.shape == (len(pack.tokens), 2048) and x.device == pack.tokens.device and x.dtype == torch.bfloat16, "嵌入形状错误"
-    phase = packed_phase(pack)
+    x = embed(batch.tokens, w["embed_tokens.weight"], mesh.group) if embeddings is None else embeddings
+    assert x.shape == (len(batch.tokens), 2048) and x.device == batch.tokens.device and x.dtype == torch.bfloat16, "嵌入形状错误"
+    phase = packed_phase(batch)
     x, norm = skip(x.unsqueeze(0), None, w["layers.0.input_layernorm.weight"], mesh)
     kinds = cfg["layer_types"]
     for i, kind in enumerate(kinds):
         prefix = f"layers.{i}."
         norm = _exchange(norm, mesh, True)
         if kind == "linear_attention":
-            y = packed_delta(norm, w, prefix + "linear_attn.", pack, mesh.train_ar)
+            y = packed.packed_delta(norm, w, prefix + "linear_attn.", batch, mesh.train_ar, dest)
         else:
             assert kind == "full_attention", "未知注意力类型"
-            y = packed_full(norm, w, prefix + "self_attn.", pack, phase, mesh.train_ar, backend)
+            y = packed.packed_full(norm, w, prefix + "self_attn.", batch, phase, mesh.train_ar, backend, dest)
         y = _exchange(y, mesh, False)
         x, norm = skip(x, y, w[prefix + "post_attention_layernorm.weight"], mesh)
-        if pack.prefill is not None:
+        if dest is not None:
             contribution = experts(norm, mesh, i, switch=None, peer=None, decode=False)
         else:
             local = _exchange(norm[0], mesh, True)
@@ -304,16 +187,18 @@ def packed_hidden(pack: PackedBatch, w: Weights, cfg: dict, mesh: Mesh, backend:
         x, norm = skip(x, contribution, w[key], mesh)
     return norm[0]
 
+
 @torch.no_grad()
-def packed_logpi(pack: PackedBatch, w: Weights, cfg: dict, mesh: Mesh, backend: str = "auto",
+def packed_logpi(pack: AnyPacked, w: Weights, cfg: dict, mesh: Mesh, backend: str = "auto",
                  temperature: float = 1.0) -> Tensor:
     """背景：同一批回答可触发多次更新。前因：采样概率不能代替更新前的训练策略。
     过程：沿用整包前向和回答前驱，只求选中词概率。后果：反传与冻结结果逐词同序。"""
     from b300_grpo_head import selected_logpi
-    hidden = pack.gather(packed_hidden(pack, w, cfg, mesh, backend))
+    hidden = gather_hidden(pack, packed_hidden(pack, w, cfg, mesh, backend))
     return selected_logpi(hidden, w["lm_head.weight"], pack.response_labels, mesh.group, temperature, mesh.head_lib)
 
-def packed_backward(pack: PackedBatch, w: Weights, cfg: dict, mesh: Mesh, total_tokens: int | None = None,
+
+def packed_backward(pack: AnyPacked, w: Weights, cfg: dict, mesh: Mesh, total_tokens: int | None = None,
                     tis: bool = False, backend: str = "auto",
                     stats: list[CompactRouted] | None = None, temperature: float = 1.0,
                     old_logpi: Tensor | None = None, ppo_clip_low: float = 0.0,
@@ -326,7 +211,7 @@ def packed_backward(pack: PackedBatch, w: Weights, cfg: dict, mesh: Mesh, total_
     count = len(pack.response_labels)
     assert total_tokens is None or total_tokens >= count, "全局有效回答数小于本包"
     with torch.enable_grad():
-        hidden = pack.gather(packed_hidden(pack, w, cfg, mesh, backend, stats))
+        hidden = gather_hidden(pack, packed_hidden(pack, w, cfg, mesh, backend, stats))
     with torch.no_grad():
         args = (hidden, w["lm_head.weight"], pack.response_labels, pack.response_old_logp,
                 pack.response_adv, mesh.group, v9 if tis else v0)

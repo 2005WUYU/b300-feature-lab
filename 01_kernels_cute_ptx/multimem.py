@@ -7,16 +7,23 @@
 
 import ctypes
 import json
-import math
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 import torch
 import torch.distributed as dist
 import torch.distributed._symmetric_memory as symm
 
+_ROOT = Path(__file__).resolve().parents[1]
+for _path in (_ROOT, _ROOT / "03_countdown_ablation", _ROOT / "02_whitebox_engine"):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
+
+from b300_ops import comm
+from b300_ops.comm import BARRIER_MS, FP8, MAX_FP8
 from ablation import AblationConfig, TP, v11, v12
 from b300_micro_rl import HIDDEN, TIMEOUT, WORLD, local_group
 from prepare_assets import LAB
@@ -24,9 +31,6 @@ from prepare_assets import LAB
 LIBRARY = Path(os.environ.get("B300_KERNEL_DIR", LAB / "cache")) / "multimem.so"
 ROWS = 64
 VECTOR_BYTES = 16
-FP8 = torch.float8_e4m3fn
-MAX_FP8 = torch.finfo(FP8).max
-BARRIER_MS = 30000
 
 
 def audit_sass(library: Path) -> dict[str, int]:
@@ -56,38 +60,26 @@ def validate_fp8(scales: list[float], max_abs: float) -> None:
     过程：要求4份刻度均相同、有限且为正，再核对所有卡的已量化绝对值上界。
     后果：错误在启动前报告，正常计算无需从GPU逐元素同步。
     """
-    assert len(scales) == TP and len(set(scales)) == 1, "FP8多播前必须统一4卡刻度"
-    assert math.isfinite(scales[0]) and scales[0] > 0, "全局缩放必须为有限正数"
-    assert 0 <= max_abs <= MAX_FP8 / TP, "单卡量化幅值超过112，四卡同号和可能超过448"
+    try:
+        comm.validate_fp8_scales(scales, max_abs)
+    except ValueError as error:
+        raise AssertionError(str(error)) from error
 
 
 def tp4_sum(row: torch.Tensor, group: dist.ProcessGroup, cfg: AblationConfig,
             mapping: symm._SymmetricMemory, library: ctypes.CDLL,
             scales: list[float], max_abs: float) -> None:
-    """背景：64行各2048个元素共131072个位置。
-    前因：多播地址由4卡共同绑定，误用普通张量地址或非零偏移会写入错误位置。
-    过程：检查映射与数据指针，在同一CUDA流按先写入、再归约、最后读取的顺序放置屏障。
-    后果：4卡读取同一结果，只有use_nvswitch4_multimem_reduce决定归约方式。
+    """背景：旧接口的两条路径都要求当前设备上的四卡组。
+    前因：通用通信允许其他组规模，且用ValueError报告错误输入。
+    过程：保留旧设备和组约束，由通用接口检查映射并按开关执行原位求和。
+    后果：旧调用方仍收到AssertionError，内核启动错误继续向上传播。
     """
-    assert group.size() == TP and row.is_cuda and row.is_contiguous(), "要求TP4且输入在GPU上连续"
+    assert group.size() == TP and row.is_cuda, "要求TP4且输入在GPU上"
     assert row.get_device() == torch.cuda.current_device(), "通信流与多播地址必须属于同一张卡"
-    assert row.dtype in (torch.bfloat16, FP8), "归约只接收BF16和E4M3，不允许INT8或FP64张量"
-    if not cfg.use_nvswitch4_multimem_reduce:
-        assert row.dtype == torch.bfloat16, "NCCL基线只使用BF16残差"
-        dist.all_reduce(row, group=group)
-        return
-    assert mapping.world_size == TP and mapping.rank == group.rank(), "对称内存与当前TP4组不符"
-    assert mapping.multicast_ptr and not mapping.offset, "必须使用已绑定且无偏移的多播地址"
-    assert row.data_ptr() == mapping.buffer_ptrs[group.rank()], "多播缓冲区和本地张量基址不符"
-    assert row.nbytes <= mapping.buffer_size and row.nbytes % (TP * VECTOR_BYTES) == 0, "每卡需分得完整16字节向量"
-    if row.dtype == FP8:
-        validate_fp8(scales, max_abs)
-    mapping.barrier(timeout_ms=BARRIER_MS)
-    stream = torch.cuda.current_stream(row.device)
-    code = library.launch_tp4(mapping.multicast_ptr, row.nbytes, group.rank(), int(row.dtype == FP8), stream.cuda_stream)
-    if code:
-        raise RuntimeError(f"多播内核发射失败，CUDA错误码{code}")
-    mapping.barrier(timeout_ms=BARRIER_MS)
+    try:
+        comm.tp4_multimem_sum(row, group, cfg.use_nvswitch4_multimem_reduce, mapping, library, scales, max_abs)
+    except ValueError as error:
+        raise AssertionError(str(error)) from error
 
 
 if __name__ == "__main__":
@@ -108,9 +100,7 @@ if __name__ == "__main__":
             except AssertionError:
                 continue
             raise RuntimeError("FP8刻度或幅值检查失效")
-    lib = ctypes.CDLL(str(LIBRARY))
-    lib.launch_tp4.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
-    lib.launch_tp4.restype = ctypes.c_int
+    lib = comm.bind_multimem(explicit=LIBRARY)
     dist.init_process_group("nccl", device_id=device, timeout=TIMEOUT)
     try:
         group = local_group(rank)

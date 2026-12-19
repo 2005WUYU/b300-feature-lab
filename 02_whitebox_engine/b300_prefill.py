@@ -5,15 +5,22 @@
 后果：首词抽样保持在图外，每条回答独立写缓存。改变批量会改变浮点运算顺序。
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import torch
 import torch.distributed as dist
 
-from b300_infer import Cache, Weights, dense_hidden
+import _legacy_root
+from models.qwen35_35b_a3b import Cache, Weights
+from b300_infer import dense_hidden
 from b300_mesh import Mesh, mesh_hidden
-from b300_mlp import Plan
-from b300_linear import Projections
+
+if TYPE_CHECKING:
+    from b300_mlp import Plan
+    from b300_linear import Projections
 
 
 @dataclass

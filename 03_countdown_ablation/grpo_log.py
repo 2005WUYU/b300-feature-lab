@@ -73,12 +73,25 @@ def provenance(folder: Path, model: str = DENSE, task: str = "countdown") -> dic
         raw = src.read_bytes()
         (archive / src.name).write_bytes(raw)
         hashes[src.name] = hashlib.sha256(raw).hexdigest()
+    canonical = {}
+    for top in ("b300_ops", "rl_runtime", "models"):
+        root_dir = ROOT / top
+        if not root_dir.is_dir():
+            continue
+        for src in sorted(root_dir.rglob("*")):
+            if src.is_file() and src.suffix in {".py", ".cu", ".cuh"} and "__pycache__" not in src.parts:
+                rel = src.relative_to(ROOT).as_posix()
+                raw = src.read_bytes()
+                dst = archive / "canonical" / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(raw)
+                canonical[rel] = hashlib.sha256(raw).hexdigest()
     revision = REVISIONS[GSM8K if task == "gsm8k" else COUNTDOWN]
     if task == "hard_math":
         from hard_math_data import DATA, TRAIN as CORPUS
         revision = hashlib.sha256((DATA / (CORPUS + ".parquet")).read_bytes()).hexdigest()
     return dict(commit=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(), sources=hashes,
-                dirty=bool(subprocess.check_output(["git", "status", "--porcelain"])),
+                canonical_sources=canonical, dirty=bool(subprocess.check_output(["git", "status", "--porcelain"])),
                 model_revision=REVISIONS[model], task_revision=revision)
 
 
@@ -142,7 +155,7 @@ def training_options(args: argparse.Namespace) -> dict:
     enabled = (args.task != "countdown" or args.capacity != CAPACITY or args.response > 96 or args.cot
                or args.temperature != 1 or args.adv_mode != "grpo" or args.lr_schedule != "constant"
                or args.warmup_updates or args.min_lr or args.grad_clip or args.save_dir or args.max_eval_prompts is not None)
-    policy = args.match_temperature or args.ppo_clip_low > 0
+    policy = args.match_temperature or args.ppo_clip_low > 0 or args.ppo_clip_high > 0
     if not enabled and not policy:
         return {}
     info = dict(task=args.task, capacity=args.capacity, cot=args.cot, temperature=args.temperature,

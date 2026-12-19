@@ -6,14 +6,17 @@
 """
 from __future__ import annotations
 
-from collections import defaultdict
-from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Sequence
+from dataclasses import replace
 from time import perf_counter
 from typing import TYPE_CHECKING
 
 import torch
 
+import _legacy_root
+from models.qwen35_35b_a3b import QWEN35_SPEC
+from rl_runtime import RollingRollout, Slot, rolling
+from rl_runtime.rolling import CAP, EOS, MARKER, RUNNING, detect_repetition
 from b300_packed import PREFILL_ROWS, packed_prefill
 from b300_shrink_rollout import CacheArena, buckets
 from b300_stop_rules import StopRules
@@ -25,48 +28,6 @@ if TYPE_CHECKING:
 Tensor = torch.Tensor
 GROUP, MAX_PREFILL, ROUTE_LIMIT = 8, 16, 32768
 PACK_LIMIT = min(PREFILL_ROWS, ROUTE_LIMIT)
-RUNNING, EOS, MARKER, CAP = range(4)
-
-
-@dataclass
-class RollingRollout:
-    tokens: Tensor
-    logp: Tensor
-    lengths: Tensor
-    finish_reasons: Tensor
-    stats: dict
-
-
-@dataclass(slots=True)
-class Slot:
-    """主机在轮询点保存完整快照，generation_id在新轮和槽复用后均不重复。"""
-    logical_id: int
-    group_id: int
-    prompt_length: int
-    response_length: int
-    stop_state: int
-    stop_depth: int
-    finish_reason: int
-    generation_id: int
-    position: int
-    pending_token: int
-    alive: int
-
-
-def detect_repetition(tokens: Sequence[int] | Tensor, length: int) -> bool:
-    """背景：64词重复4次刚好覆盖256词。前因：32词重复4次只有128词。
-    过程：枚举周期，取同时满足跨度和次数的最少整块，比较错开一块的两个后缀。
-    后果：只读有效末尾，结果只用于统计，既不截断也不改分。"""
-    if length < 256:
-        return False
-    tail = tokens[max(0, length - 512):length]
-    if isinstance(tail, Tensor):
-        tail = tail.tolist()
-    for period in range(32, min(128, length // 4) + 1):
-        span = max(4, (255 + period) // period) * period
-        if span <= length and tail[-span:-period] == tail[period-span:]:
-            return True
-    return False
 
 
 class RollingDecoder:
@@ -83,6 +44,9 @@ class RollingDecoder:
         self.capacity = cfg.get("capacity", 8192)
         self.temperature = cfg.get("temperature", 1.)
         assert 0 < self.capacity <= 65536 and self.temperature > 0, "缓存容量或采样温度错误"
+        limit = PACK_LIMIT if device.type == "cuda" else ROUTE_LIMIT
+        self.spec = replace(QWEN35_SPEC, device=device, max_context=self.capacity, max_prefill_rows=limit)
+        self.group_size, self.max_prefill = GROUP, MAX_PREFILL
         self.arena = arena or CacheArena.allocate(slots, self.capacity, cfg, device)
         assert all(len(a) >= slots and a.device == device for a, _ in self.arena.cache.values()), "缓存槽数或设备错误"
         self.pos = torch.zeros(slots, dtype=torch.int64, device=device)
@@ -160,52 +124,9 @@ class RollingDecoder:
                 target[slots] = src[:, None]  # [Q,G,H,K,V | 2,8,8,128,128 | fp32 | 递推状态逐题广播]
         self.draw_first(h[:, -1], dest)  # [Q,H | 2,2048 | bf16 | 每题末行]
 
-    def record(self, index: slice | Tensor, out: RollingRollout, rules: StopRules) -> None:
-        """背景：首词也可能是EOS。前因：轮询前图仍对结束槽抽样，重复写入会改变终止词。
-        过程：未激活行写各自临时行，真实行先写词再按EOS、标记、长度依次裁决。
-        后果：回答长度包含终止词，下一题从空的停止状态开始。"""
-        live = self.alive[index]
-        token = self.pending_token[index]  # [S | 256 | int64 | 下一词]
-        rows = torch.where(live, self.logical_id[index], self.sinks[index] + len(out.tokens) - self.slots)
-        cols = self.response_length[index].clamp_max(out.tokens.size(1) - 1)
-        out.tokens[rows, cols], out.logp[rows, cols] = token, self.logp[index]
-        state, depth = self.stop_state[index], self.stop_depth[index]
-        stop, new_state, new_depth = rules.advance(token, out.tokens, rows, cols, state, depth)
-        reason = torch.where(cols + 1 == out.tokens.size(1), CAP, RUNNING)
-        reason = torch.where(stop, MARKER, reason)
-        for eos in rules.eos:
-            reason = torch.where(token == eos, EOS, reason)
-        out.lengths[rows], out.finish_reasons[rows] = cols + 1, reason
-        self.stop_state[index] = torch.where(live, new_state, state)
-        self.stop_depth[index] = torch.where(live, new_depth, depth)
-        self.finish_reason[index] = torch.where(live, reason, self.finish_reason[index])
-        self.response_length[index] += live.long()
-        self.alive[index] = live & (reason == RUNNING)
-
-    def admission_batches(self, prompts: Sequence[Tensor], first: int, count: int) -> Iterator[Sequence[int]]:
-        """背景：64题长短不同。前因：按宽度分组会为每种长度发射整套40层算子。
-        过程：CUDA按原序累加真实词数，超过16384前结束当前包，CPU保留等长模拟。
-        后果：每题完整进入一包，预填与抽样共用同一题序。"""
-        stop = first + count
-        if self.device.type == "cuda":
-            start, used = first, 0
-            for group in range(first, stop):
-                width = len(prompts[group])
-                assert 0 < width <= PACK_LIMIT, "预填不能拆分单题或写入空段"
-                if used + width > PACK_LIMIT:
-                    yield range(start, group)
-                    start, used = group, 0
-                used += width
-            if used:
-                yield range(start, stop)
-        else:
-            bins = defaultdict(list)
-            for group in range(first, stop):
-                bins[len(prompts[group])].append(group)
-            for width, groups in bins.items():
-                block = min(MAX_PREFILL, ROUTE_LIMIT // width)
-                for start in range(0, len(groups), block):
-                    yield groups[start:start + block]
+    record = rolling.RollingDecoder.record
+    admission_batches = rolling.RollingDecoder.admission_batches
+    poll = rolling.RollingDecoder.poll
 
     def admit(self, prompts: Sequence[Tensor], first: int, count: int, out: RollingRollout, rules: StopRules) -> None:
         """背景：空槽可能为0、3、9等非连续行。前因：新题不能继承旧题的停止深度或历史。
@@ -231,31 +152,6 @@ class RollingDecoder:
             self.stop_state[dest] = self.stop_depth[dest] = 0
             self.alive[dest] = True
             self.record(dest, out, rules)
-
-    def poll(self, size: int, pending: int) -> int:
-        """背景：256行只剩93行且无待采题时可改用128行图。前因：逐词读回状态会阻塞发射。
-        过程：轮询时一次取回槽状态，仍有待采题则仅登记空槽，否则按存活序重排所有字段。
-        后果：移动KV的上界为存活行最大待写位置，图继续引用同一地址。"""
-        snapshot = torch.vstack((self.fields, self.pos, self.pending_token, self.alive))  # [F,S | 11,256 | int64 | 末行是存活位]
-        self.host = [Slot(*row) for row in snapshot.T.tolist()]
-        keep = [i for i, row in enumerate(self.host) if row.alive]
-        self.free_list = [i for i, row in enumerate(self.host) if not row.alive]
-        if pending:
-            return size
-        if not keep:
-            return 0
-        target = next(b for b in self.sizes if b >= len(keep))
-        if target < size:
-            source = self.pos.new_tensor(keep)
-            self.arena.compact(source, max(self.host[i].position for i in keep))
-            for field in (self.pos, self.ids, self.logp):
-                field[:len(keep)].copy_(field.index_select(0, source))
-            self.fields[:, :len(keep)].copy_(self.fields.index_select(1, source))
-            self.alive[:len(keep)] = True
-            self.alive[len(keep):] = False
-            self.host = [self.host[i] for i in keep + self.free_list]
-            self.free_list = list(range(len(keep), self.slots))
-        return target
 
     @torch.no_grad()
     def rollout(self, prompts: Sequence[Tensor], steps: int, rules: StopRules, poll: int = 8,

@@ -1,43 +1,37 @@
-"""【本文件在全系统中的位置与建议Review阅读顺序】【建议Review阅读顺序第1/2步】
-背景：Qwen3.5的4B文本模型有24层DeltaNet和8层完整注意力。
-前因：权重加载错误与低精度误差都能导致下一Token分布漂移。
-过程：单卡直读文本权重，以BF16执行无填充的稠密Prefill，最后一步对照Transformers。
-后果：单卡保留数值参考，TP4共用主干，采样时按层复用卷积、DeltaNet和KV缓存。
-"""
+"""【建议Review阅读顺序第1/1步】保留4B加载、量化投影与自检，普通投影走Qwen主干。"""
+
+from __future__ import annotations
 
 import argparse
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from causal_conv1d import causal_conv1d_fn, causal_conv1d_update
-from fla.modules.fused_norm_gate import rms_norm_gated
-from fla.ops.gated_delta_rule import chunk_gated_delta_rule, fused_recurrent_gated_delta_rule
 from safetensors import safe_open
 import torch
 import torch.nn.functional as F
 
+import _legacy_root
+from models.qwen35_35b_a3b import Cache, PREFIX, Weights, blocks
+from models.qwen35_35b_a3b.blocks import EPS, HEAD, LINEAR_HEAD, ROTARY, THETA, VOCAB, rms, rotary_phase, rotate
 from ablation import DENSE
 from b300_rl import CAPACITY
-from b300_tp import PREFIX, embed, exchange
+from b300_tp import embed, exchange
 from b300_decode import DecodePlan
 from b300_decode_ab import project_ab
 from b300_decode_delta import decode_conv_delta, decode_delta
 from b300_decode_attn import decode_attn
 from b300_attention import Attention, attend
 from b300_fusion import Fusion, gates as delta_gates, phase as head_phase
-from b300_mlp import Plan, mlp
-from b300_linear import Projections, linear, pack_input
 from prepare_assets import LAB
 
-VOCAB = 248320
-HEADS, HEAD, ROTARY = 16, 256, 64
-LINEAR_HEAD, KEY_HEADS, VALUE_HEADS = 128, 16, 32
+if TYPE_CHECKING:
+    from b300_linear import Projections
+    from b300_mlp import Plan
+
+HEADS, KEY_HEADS, VALUE_HEADS = 16, 16, 32
 KEYS, VALUES = KEY_HEADS * LINEAR_HEAD, VALUE_HEADS * LINEAR_HEAD
 DENSE_WIDTH, DENSE_MLP, DENSE_LAYERS, DENSE_KV = 2560, 9216, 32, 4
-EPS = 1e-6
-THETA = 10_000_000
-Weights = dict[str, torch.Tensor]
-Cache = dict[str, tuple[torch.Tensor, torch.Tensor]]
 
 
 def load_text(folder: Path, device: torch.device) -> tuple[dict, Weights]:
@@ -78,23 +72,43 @@ def load_text(folder: Path, device: torch.device) -> tuple[dict, Weights]:
     return cfg, weights
 
 
-def rms(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
-    """背景：普通RMSNorm零权重表示单位增益。前因：直接乘零会清空整行。
-    过程：用FP32求末维均方的倒数平方根，再乘1加权重。后果：最后才回写BF16，DeltaNet另用门控归一化。"""
-    assert x.dtype == torch.bfloat16 and x.shape[-1] == weight.numel(), "普通RMSNorm末维必须与权重相同"
-    values = x.float()  # [B,T,H | 1,16,2560或每头256 | fp32 | 末维连续]
-    scale = torch.rsqrt(values.square().mean(-1, keepdim=True) + EPS)  # [B,T,1 | 1,16,1 | fp32 | 末维广播]
-    return (values * scale * (1.0 + weight.float())).to(x.dtype)
-
-
 def delta(x: torch.Tensor, w: Weights, prefix: str, cache: Cache | None,
           decode: bool, projections: Projections | None = None, fusion: Fusion | None = None,
           step: DecodePlan | None = None, out_ar: object | None = None) -> torch.Tensor:
+    """背景：旧入口另接收稠密量化投影。前因：普通分片只需原精度矩阵乘。
+    过程：按是否指定投影分派。后果：35B推理无需导入稠密训练核。"""
+    if projections is None:
+        return blocks.delta(x, w, prefix, cache, decode, fusion, step, out_ar)
+    return _dense_delta(x, w, prefix, cache, decode, projections, fusion, step)
+
+
+def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, sin: torch.Tensor,
+                   cache: Cache | None, position: torch.Tensor | None,
+                   projections: Projections | None = None, fusion: Fusion | None = None,
+                   prefill: Attention | None = None, gate_first: bool = False,
+                   step: DecodePlan | None = None, out_ar: object | None = None, capacity: int = CAPACITY) -> torch.Tensor:
+    """背景：历史预填充传入注意力计划。前因：规范主干接收可调用算子。
+    过程：将计划包装为三张量调用，稠密量化投影保留原路径。后果：两种模式共用旧容量默认值。"""
+    if projections is not None:
+        return _dense_attention(x, w, prefix, cos, sin, cache, position, projections, fusion, prefill,
+                                gate_first, step, capacity)
+    attention = None if prefill is None else lambda q, k, v: attend(q, k, v, prefill)
+    return blocks.full_attention(x, w, prefix, cos, sin, cache, position, fusion, attention,
+                                 gate_first, step, out_ar, capacity)
+
+
+def _dense_delta(x: torch.Tensor, w: Weights, prefix: str, cache: Cache | None,
+          decode: bool, projections: Projections | None = None, fusion: Fusion | None = None,
+          step: DecodePlan | None = None) -> torch.Tensor:
     """背景：1条16个Token的输入投影后每行有8192个通道。
     前因：卷积按通道独立执行，Q与K各占2048个通道，V占4096个。
     过程：先卷积再三段切分，复制QK头匹配32个V头，按FP32衰减系数更新状态。
     后果：每头128维的输出经带SiLU门的非零中心RMSNorm后再投影。
     """
+    from b300_linear import linear, pack_input
+    from causal_conv1d import causal_conv1d_fn, causal_conv1d_update
+    from fla.modules.fused_norm_gate import rms_norm_gated
+    from fla.ops.gated_delta_rule import chunk_gated_delta_rule, fused_recurrent_gated_delta_rule
     batch, tokens, _ = x.shape
     common = pack_input(x, projections) if projections and projections.reuse else None
     qkv = linear(x, w, prefix + "in_proj_qkv.weight", projections, common)  # [B,T,2K+V | 1,16,8192 | bf16 | 末维连续]
@@ -161,43 +175,17 @@ def delta(x: torch.Tensor, w: Weights, prefix: str, cache: Cache | None,
     assert norm.dtype == torch.float32 and norm.numel() == LINEAR_HEAD, "门控归一化直接乘128维FP32权重，禁止加1"
     gated = rms_norm_gated(out, gates, norm, None, activation="silu", eps=EPS)  # [BTN,D | 512,128 | bf16 | 行主序]
     combined = gated.reshape(batch, tokens, 2 * width)  # [B,T,V | 1,16,4096 | bf16 | 末维连续]
-    if out_ar is not None and projections is None:
-        return out_ar.project(combined, w[prefix + "out_proj.weight"])
     return linear(combined, w, prefix + "out_proj.weight", projections)
 
 
-def rotary_phase(x: torch.Tensor, position: torch.Tensor | None, capacity: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """背景：64行单步可各有1个位置。前因：直接广播二维相位会将64行误作64个词。
-    过程：按行限制位置并复制32个角度，补齐头轴和词轴。后果：逐行只跨头广播，共享位置仍用二维相位。"""
-    freq = torch.arange(0, ROTARY, 2, dtype=torch.float32, device=x.device)  # [R/2 | 32 | fp32 | 连续]
-    per_row = position is not None and position.numel() > 1
-    if position is None:
-        positions = torch.arange(x.size(1), dtype=torch.float32, device=x.device)  # [T | 141 | fp32 | 连续]
-    else:
-        positions = position.clamp(0, capacity - 1).float() if per_row else position.float()  # [B | 64或1 | fp32 | 连续]
-    angles = torch.outer(positions, 1.0 / (THETA ** (freq / ROTARY)))  # [B或T,R/2 | 64,32 | fp32 | 行主序]
-    phase = torch.cat((angles, angles), dim=-1)  # [B或T,R | 64,64 | fp32 | 两半旋转]
-    if per_row:
-        phase = phase[:, None, None, :]  # [B,1,1,R | 64,1,1,64 | fp32 | 头轴广播]
-    return phase.cos().to(x.dtype), phase.sin().to(x.dtype)
-
-
-def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
-    """背景：每头只旋转前64维。前因：交换全部半头会混入无需编码的192维。
-    过程：前64维拆成两个32维分量旋转并拼回。后果：Q与K使用相同相位并保留完整256维。"""
-    front, tail = x.split((ROTARY, HEAD - ROTARY), dim=-1)  # [B,N,T,D | 1,16,16,64或192 | bf16 | 头内视图]
-    left, right = front.chunk(2, dim=-1)  # [B,N,T,D/2 | 1,16,16,32 | bf16 | 头内视图]
-    twisted = torch.cat((-right, left), dim=-1)  # [B,N,T,R | 1,16,16,64 | bf16 | 头内连续]
-    return torch.cat((front * cos + twisted * sin, tail), dim=-1)  # [B,N,T,D | 1,16,16,256 | bf16 | 头内连续]
-
-
-def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, sin: torch.Tensor,
+def _dense_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, sin: torch.Tensor,
                    cache: Cache | None, position: torch.Tensor | None,
                    projections: Projections | None = None, fusion: Fusion | None = None,
                    prefill: Attention | None = None, gate_first: bool = False,
-                   step: DecodePlan | None = None, out_ar: object | None = None, capacity: int = CAPACITY) -> torch.Tensor:
+                   step: DecodePlan | None = None, capacity: int = CAPACITY) -> torch.Tensor:
     """背景：每头交错存放256维查询与256维门。前因：整行对半切分会混合各头。
     过程：逐头归一化并旋转QK，按行更新缓存并计算因果注意力。后果：乘门的Sigmoid后投影回残差宽度。"""
+    from b300_linear import linear, pack_input
     batch, tokens, _ = x.shape
     common = pack_input(x, projections) if projections and projections.reuse else None
     projected = linear(x, w, prefix + "q_proj.weight", projections, common)  # [B,T,2ND | 1,16,8192 | bf16 | 逐头交错]
@@ -259,8 +247,6 @@ def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, 
     else:
         weighted = output * gate.sigmoid()  # [B,T,N,D | 1,16,16,256 | bf16 | 头内连续]
     joined = weighted.reshape(batch, tokens, heads * HEAD)  # [B,T,ND | 1,16,4096 | bf16 | 行主序]
-    if out_ar is not None and projections is None:
-        return out_ar.project(joined, w[prefix + "o_proj.weight"])
     return linear(joined, w, prefix + "o_proj.weight", projections)
 
 
@@ -269,6 +255,9 @@ def dense_hidden(ids: torch.Tensor, w: Weights, cfg: dict, group: torch.distribu
                  plan: Plan | Projections | None = None, switch: tuple | None = None) -> torch.Tensor:
     """背景：4B每4层含3次DeltaNet和1次完整注意力。前因：35B需要额外专家路由。
     过程：校验稠密结构并逐层执行归一化、子层与残差相加。后果：只返回隐藏状态供选择性词表投影。"""
+    from b300_mlp import Plan, mlp
+    from b300_linear import Projections, linear, pack_input
+
     assert cfg["model_type"] == "qwen3_5_text" and cfg["hidden_size"] == DENSE_WIDTH, "只支持4B稠密文本主干"
     assert cfg["intermediate_size"] == DENSE_MLP and cfg["num_key_value_heads"] == DENSE_KV, "4B要求9216维MLP和4个KV头"
     assert cfg["layer_types"] == (["linear_attention"] * 3 + ["full_attention"]) * (DENSE_LAYERS // 4), "注意力顺序必须为3比1"

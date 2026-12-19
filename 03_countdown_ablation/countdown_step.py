@@ -163,11 +163,11 @@ def run_step(args: argparse.Namespace, device: torch.device) -> dict:
     record.update(labels=labels.tolist(), train=current.tolist(), valid_tokens=labels.numel(), tp4_error=error,
                   rollout_drift=(current - old).abs().max().item(), updated=False,
                   loss_before=-(adv * reference).mean().item())
-    if args.temperature != 1.0 or args.match_temperature or args.ppo_clip_low > 0:
+    if args.temperature != 1.0 or args.match_temperature or args.ppo_clip_low > 0 or args.ppo_clip_high > 0:
         record.update(temperature=args.temperature, train_temperature=train_temp,
                       ppo_clip_low=args.ppo_clip_low, ppo_clip_high=args.ppo_clip_high)
     should_update = adv.any().item()
-    if args.ppo_clip_low > 0:
+    if args.ppo_clip_low > 0 or args.ppo_clip_high > 0:
         metrics = policy_metrics(current, old, adv, False, None, args.ppo_clip_low, args.ppo_clip_high)
         record.update(loss_before=metrics["loss"], ppo_clipped=metrics["ppo_clipped"], ppo_active=metrics["ppo_active"])
         should_update = metrics["ppo_active"] > 0
@@ -185,7 +185,7 @@ def run_step(args: argparse.Namespace, device: torch.device) -> dict:
         change = (after - reference).abs().max()
         assert torch.isfinite(change).item() and change.item() > 0, "参数更新后概率应有限且有变化"
         record.update(updated=True, after=after.tolist(), logp_change=change.item(), loss_after=-(adv * after).mean().item())
-        if args.ppo_clip_low > 0:
+        if args.ppo_clip_low > 0 or args.ppo_clip_high > 0:
             record["loss_after"] = policy_metrics(after, old, adv, False, None, args.ppo_clip_low, args.ppo_clip_high)["loss"]
     return record
 

@@ -18,11 +18,11 @@ import torch
 import torch.distributed as dist
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / name) for name in ("01_kernels_cute_ptx", "02_whitebox_engine")]
+sys.path[:0] = [str(ROOT), *(str(ROOT / name) for name in ("01_kernels_cute_ptx", "02_whitebox_engine"))]
 
 from b300_checkpoint import Checkpoints
-from b300_colocate import ROUTE_LIMIT, ColocateAdam, Responses, Topology, create_topology, load_colocated, replica_checks
-from b300_colocate import split_minibatches
+from b300_colocate import (ROUTE_LIMIT, ColocateAdam, Responses, Topology,
+                           create_topology, load_colocated, replica_checks, split_minibatches)
 from b300_colocate_state import load_state, restore_checkpoints, save_state
 from b300_colocate_train import Policy, freeze_logpi, minibatch_summary, plan_training, train_colocated
 import b300_decode
@@ -49,6 +49,8 @@ def options(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="torchrun --standalone --nproc-per-node=8 同址35B训练与贪心评估")
     training_arguments(parser, 1e-6, colocate=True)
     colocate_arguments(parser)
+    parser.add_argument("--clip-mode", choices=("foreach_fp32", "per_tensor_fp64"), default="foreach_fp32")
+    parser.add_argument("--frozen-ar-mode", choices=("pool", "nccl"), default="pool")
     args = parser.parse_args(argv)
     validate(args)
     waves = args.logical_batch // BATCH
@@ -88,16 +90,18 @@ class ColocateRun:
             decode.decode_shared_fuse, decode.decode_reduce = False, "nccl"
         self.sampler.decode = b300_decode.build(decode)
         self.sampler.peer = decode_peer(groups.tp_group, decode.decode_reduce)
-        self.trainer.train_ar = create_train_ar(groups.tp_group, args.train_allreduce, max_rows=max(16384, args.max_train_tokens))
+        ar_args = (groups.tp_group, args.train_allreduce)
+        self.trainer.train_ar = create_train_ar(*ar_args, max_rows=args.max_train_tokens) if args.max_train_tokens > 16384 else create_train_ar(*ar_args)
+        if self.trainer.train_ar is not None and vars(args).get("frozen_ar_mode", "pool") != "pool":
+            self.trainer.train_ar.frozen_ar_mode = args.frozen_ar_mode
         if vars(args).get("trainer_side", False):
             self.trainer.side = torch.cuda.Stream()
-        if args.train_norm:
-            self.trainer.learn_norm = bind_train_norm()
-        if args.fast_moe or args.train_allreduce == "direct":
-            self.trainer.grad = bind_grad()
-        if args.fast_grpo_head:
-            self.trainer.head_lib = bind_grpo_head()
+        self.trainer.learn_norm = bind_train_norm() if args.train_norm else None
+        self.trainer.grad = bind_grad() if args.fast_moe or args.train_allreduce == "direct" else None
+        self.trainer.head_lib = bind_grpo_head() if args.fast_grpo_head else None
         self.optimizer = ColocateAdam(self.w, groups, args.lr, args.expert_zero1)
+        if vars(args).get("clip_mode", "foreach_fp32") != "foreach_fp32":
+            self.optimizer.clip_mode = args.clip_mode
         self.cursor, self.resume_rng = 0, None
         if args.resume_state:
             self.cursor, self.resume_rng = load_state(args.resume_state, self.optimizer, args)

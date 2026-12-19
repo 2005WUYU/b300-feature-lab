@@ -418,3 +418,12 @@ python3 -B 03_countdown_ablation/check_readability_gate.py
 3. **8×B300 40 层验证与真实 `r41_rescored` 全 8 次 PPO 重放（`--train-moe mxfp8|mxfp8-sr --best-fit-pack --trainer-side`）**：
    - 全 40 层隔离精确输入门禁（含 2× `UTMAREDG`）RNE 最差 **`0.998273`**、SR 最差 **`0.997922`**；
    - 8×B300 真实 `r41` 全 8 次更新由原始 V11 `~49 s`（`s1_16k_seq 44.71 s`）压至 **`32.59 s`（`109,571 in_tok/s`，`1.50×` 加速，全 8 卡峰值 `228.64 GiB`，NVML 均功 `773.7 W/GPU`、集群峰值 `6,859 W`，单轮节能 `9.2%`，40 层权刷新 GPU 实测 `23.0 ms`/更新）**，PTX 9.0 `cvt.rs` SR `32.74 s`，路由专家占 GPU 总时间降至 `<6%`。
+
+## 三十三、V13 三层硬边界解耦架构：`b300_ops / rl_runtime / models/qwen35_35b_a3b`
+
+[V13 解耦架构与归因实证报告](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/V13_DECOUPLED_ARCHITECTURE.md) · [通用 B300 算子库](b300_ops/build.py) · [模型无关 RL 运行时](rl_runtime/__init__.py) · [Qwen3.5 规范模型插件](models/qwen35_35b_a3b/backends.py) · [三层静态架构门禁](03_countdown_ablation/check_architecture_boundaries.py)
+
+经与 Codex GPT-6.3 Astra Ultra 三轮 Principal 级架构定稿/代码与 CUPTI 终审及 7 路并行落地（累计 `3,914,783` tokens 全文归档），在不破坏 V10/V11/V12 一切测试、性能与 834 GiB 生产续训状态的前提下，将仓库按严格单向 DAG 解耦为三个硬边界规范包，彻底分离**可沉淀为开源补丁的泛用 B300 优化**与**Qwen3.5-35B-A3B 专属特化**：
+- **三层硬边界与双门禁**：`b300_ops/`（19 `.py` + 15 `.cu/.cuh`，零第三方依赖独立构建 7 `.so`）← `rl_runtime/`（8 `.py`，零模型感知）← `models/qwen35_35b_a3b/`（17 `.py` + 14 `.cu/.cuh`，12 `.so`）；`check_readability_gate.py`（**339 文件 0 违规**）、`check_architecture_boundaries.py`（**80 文件 0 违规**）、`tests/architecture/test_boundaries.py`（33 Python + 4 CUDA 负例 + 3 隔离导入 + `PackedBatch` 零全局污染回归全过）。
+- **脱离 Qwen3.5 的泛用性硬证据**：仅复制 `b300_ops/` 至物理 clean-room 独立编译 7/7 `.so` 并导入成功；`b300_ops.mxfp8_moe` 在 B300 实测通过 **8 族异构模型几何**（Qwen3.5、DeepSeek-V3、Qwen3-235B、Mixtral、非 2 幂、`E=128`、最小块、非对齐 BF16 回退，原生余弦 `>=0.9977`，根治 V12 `ws.ensure()` 覆盖 plan bug）；`b300_ops.grpo_head` 覆盖 4 词表 TP1/2/4（`logp_max_err <= 1.91e-6`）；`rl_runtime` 驱动独立 **2 层因果 Toy MoE（0 个 `models.*`）** 完成 B300 DP1（`81/81`）与 2-GPU DP2（各 `80/80`）精确续训。
+- **Qwen3.5 零回归、规范工厂直测与 FLA 缓存串扰排查**：11/11 旧 CPU 测试 + `optim_b300.so` SASS、8 卡 40 层梯度门禁、单卡 Beat-OSS（`1.50×–1.58×`）全过；**`build_qwen_bundle()` 8×B300 直测 0 旧模块泄漏通过**；**V11-E1 8×B300 实盘只读续训完整跑完第 41 批 4,096 条 `R=4096` 滚动采样 + 8×PPO（`320→328`, `reward=0.6157`, 8 分片字节数与 V11 逐字节一致，原 `.lab/state/v11_deepscaler_e1` 零改动）**；Nsight CUPTI 定位并修复 `.lab/cache/triton` 中 FLA 省略 `T` 键导致的 `kkt_solve` 3.09× 退化，立即回收 **`-818 ms`**（`33,669.5 → 32,851.3 ms`，同缓存 8 位复现 V12）；经 12 项差分校验修正后的归因表确认泛用 `b300_ops` 独立贡献 `ordered_merge 10.97×`、`grpo_head 2.03×`、`routing 1.94×`、`optim (14 B/参) 1.91×–1.96×`、`mxfp8_moe (图累加) 1.56×`（投影 40L+本地头图 MoE 预算：仅泛用 `1.92×`、仅 Qwen `2.70×`、组合 `4.01×`）。

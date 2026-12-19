@@ -1,58 +1,20 @@
-"""【本文件在全系统中的位置与建议Review阅读顺序】【建议Review阅读顺序第2/3步】
-背景：35B的573个参数分片只有191个需要副本通信。
-前因：复制的归一化参数可能只有局部贡献，也可能已经看见完整损失。
-过程：按通信组和梯度语义建表，更新时只替换梯度地址，直接写回原分片。
-后果：主权重和动量始终为FP32，只有输出头与两个小桶需要额外FP32梯度。
-"""
+"""【建议Review阅读顺序第1/1步】保留NumPy工作表和P3检查顺序，设备描述符及更新复用通用优化器。"""
 
 from collections.abc import Callable
 import ctypes as ct
-from dataclasses import dataclass
 import math
-import os
-from pathlib import Path
 
 import numpy as np
 import torch
 import torch.distributed as dist
 
+from _legacy_root import CACHE
+from b300_ops import optim
+from b300_ops.libraries import KernelLibraries
+from b300_ops.optim import BLOCKS, TILE, WireAdam, WireRanges
+from models.qwen35_35b_a3b import HEAD, Weights, optimizer
+from models.qwen35_35b_a3b.weights import copies
 from b300_rl import clip_gradients
-from b300_tp import KV, PER_HEAD, REPLICATED, Weights, copies
-from prepare_assets import LAB
-
-HEAD = "lm_head.weight"
-TILE, BLOCKS = 16384, 2368
-
-
-@dataclass(frozen=True)
-class WireRanges:
-    """背景：P4顺序按压缩分片划分。前因：原块号还供P3定序归约。
-    过程：另存只读二元组、六段起点和长度及段尾通知。后果：默认路径无需加载新符号。
-    """
-    worklist: torch.Tensor
-    spans: tuple[tuple[int, int], ...]
-    ready: Callable[[int, torch.cuda.Stream], None]
-
-
-@dataclass
-class WireAdam:
-    """背景：融合更新复用设备参数表。前因：跳步时动量与步号均应保持不变。
-    过程：一起保存持久主权重、梯度桶及学习率。后果：每次有效更新只推进一步。
-    """
-    lib: ct.CDLL
-    params: list
-    masters: list
-    moments: list
-    buckets: list
-    host: torch.Tensor
-    table: torch.Tensor
-    ids: torch.Tensor
-    scratch: torch.Tensor
-    flag: torch.Tensor
-    sums: torch.Tensor
-    lr: float
-    step: int = 0
-    ranges: WireRanges | None = None
 
 
 def wire_worklist(params: list[tuple[str, torch.Tensor]], prefix: Weights) -> tuple[np.ndarray, tuple[tuple[int, int], ...]]:
@@ -89,6 +51,9 @@ def bind_ranges(opt: WireAdam, prefix: Weights, ready: Callable[[int, torch.cuda
     后果：每步只传起点和长度，设备工作表与优化器同寿命。
     """
     assert opt.ranges is None and opt.step == 0, "只允许初始化一次分段更新"
+    if opt.specs:
+        optimizer.bind_ranges(opt, prefix, ready)
+        return
     work, spans = wire_worklist(opt.params, prefix)
     assert len(work) == opt.ids.numel(), "分段工作表与原表块数不同"
     assert all(p.data_ptr() == prefix[k].data_ptr() for k, p in opt.params if k in prefix), "前缀必须原位写回"
@@ -108,7 +73,16 @@ def wire_adam(w: Weights, masters: list, lr: float, replicas: int = 4, *, expert
     assert torch.cuda.get_device_capability() == (10, 3), "融合更新只编译了B300机器码"
     expected = 533 if expert_zero1 else 573
     assert len(w) == len(masters) == expected and w[HEAD] is not w["embed_tokens.weight"], "35B归属数量或独立输出头错误"
-    lib = ct.CDLL(str(Path(os.environ.get("B300_KERNEL_DIR", LAB / "cache")) / "optim_b300.so"))
+    if w[HEAD].is_cuda:
+        return optimizer.wire_adam(w, masters, lr, replicas, expert_zero1=expert_zero1,
+                                   libraries=KernelLibraries(lib_dir=CACHE))
+    return _host_descriptors(w, masters, lr, replicas)
+
+
+def _host_descriptors(w: Weights, masters: list, lr: float, replicas: int) -> WireAdam:
+    """背景：独立核验用主机张量模拟地址表。前因：通用构造器只接受CUDA张量。
+    过程：用规范复制规则与旧NumPy视图生成相同的八字描述符。后果：本模块的分配器与绑定均可替换。"""
+    lib = ct.CDLL(str(CACHE / "optim_b300.so"))
     ptr = ct.c_void_p
     lib.pack.argtypes = [ptr, ct.c_int, ptr]
     lib.check_grad.argtypes = [ptr, ptr, ct.c_int, ptr, ptr, ptr, ptr]
@@ -119,21 +93,15 @@ def wire_adam(w: Weights, masters: list, lr: float, replicas: int = 4, *, expert
     groups = [[], []]
     sizes = []
     begin = 0
-    for i, ((name, p), m) in enumerate(zip(params, masters, strict=True)):
+    for i, spec in enumerate(optimizer.param_specs(w, masters, replicas)):
+        p, m = spec.wire, spec.master
         n = p.numel()
-        assert n % 16 == 0 or n == 8, "只允许8个元素的短尾偏置"
-        assert p.dtype in (torch.float32, torch.bfloat16) and m.dtype == torch.float32, "模型或主权重精度错误"
-        assert p.is_contiguous() and m.is_contiguous() and p.shape == m.shape, "参数布局必须一致"
-        assert (n == 8 or not p.data_ptr() % 32) and not m.data_ptr() % 32, "完整向量须满足32字节对齐"
-        mean = name == "norm.weight" or name.endswith(REPLICATED)
-        if mean or name.endswith(PER_HEAD + (".mlp.gate.weight",)):
-            groups[0].append(i)
-        elif name.endswith(KV):
-            groups[1].append(i)
-        a, b = torch.zeros_like(m), torch.zeros_like(m)  # [E,N,K | 64,1024,2048 | fp32 | 跟随主权重]
+        if spec.bucket is not None:
+            groups[spec.bucket].append(i)
+        a, b = torch.zeros_like(m), torch.zeros_like(m)
         moments.append((a, b))
-        mode = 2 if name == HEAD else int(p.dtype == torch.float32)
-        rows[i] = (p.data_ptr(), m.data_ptr(), a.data_ptr(), b.data_ptr(), 0, 0, n + (begin << 32), mode + ((mean and replicas == 4) << 32))
+        mode = spec.grad_mode | (int(spec.scale == 0.25) << 32)
+        rows[i] = (p.data_ptr(), m.data_ptr(), a.data_ptr(), b.data_ptr(), 0, 0, n | (begin << 32), mode)
         sizes.append((n + TILE - 1) // TILE)
         begin += sizes[-1]
     assert list(map(len, groups)) == [171, 20], "TP4与KV2复制参数数量错误"
@@ -158,6 +126,10 @@ def pack_wire(opt: WireAdam, group: dist.ProcessGroup, pair: dist.ProcessGroup, 
     过程：校验梯度并上传地址，按表设置的平均或求和规则归约两个桶。
     后果：后续跨副本同步和裁剪可以直接修改更新核的输入。
     """
+    if opt.specs:
+        grads = [dw if name == HEAD else p.grad for name, p in opt.params]
+        optim.pack_gradients(opt, grads, (group, pair))
+        return
     rows = opt.host.numpy()
     for i, (name, p) in enumerate(opt.params):
         g = dw if name == HEAD else p.grad
@@ -201,7 +173,9 @@ def apply_wire(opt: WireAdam, group: dist.ProcessGroup, pair: dist.ProcessGroup,
         torch.cuda.nvtx.range_pop()
         torch.cuda.nvtx.range_push("P4")
     step = opt.step + 1
-    if opt.ranges is None:
+    if opt.specs:
+        optim.step_wire(opt)
+    elif opt.ranges is None:
         status = opt.lib.update_wire(table, ids, n, opt.lr, step, stream)
         assert status == 0, "AdamW融合写回失败"
     else:

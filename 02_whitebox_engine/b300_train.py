@@ -5,29 +5,36 @@
 后果：最大单份局部FP32投影为485MiB，全词表只在独立的正确性测试中物化。
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import math
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from safetensors import safe_open
 import torch
 import torch.distributed as dist
 import torch.nn.functional as F
 
+import _legacy_root
+from models.qwen35_35b_a3b.blocks import VOCAB
+from rl_runtime import ppo_active
 from ablation import AblationConfig, DENSE, TP, v0, v8, v9
 from b300_infer import Weights
 from b300_grpo_head import LOWER, UPPER, policy_head_fast, policy_metrics, policy_weight, validate_policy
 from b300_mesh import Mesh
 from b300_optim import WireAdam, apply_wire, wire_adam
 from b300_prefill import forward
-from b300_linear import Projections
 from b300_tp import KV, PER_HEAD, copies
 from b300_rl import advantages, clip_gradients
 from prepare_assets import LAB
 
-VOCAB = 248320
+if TYPE_CHECKING:
+    from b300_linear import Projections
+
 SHARD = VOCAB // TP
 CHUNK = 2048
 WIDTH = 2560
@@ -264,7 +271,7 @@ def train_tp(w: Weights, cfg: dict, group: dist.ProcessGroup, optimizer: torch.o
     current = logs[0] if len(logs) == 1 else torch.cat(logs)  # [E | 896 | fp32 | 按原批顺序]
     drift = (current - rollout.detach()).abs()  # [E | 896 | fp32 | 每个有效词]
     metrics = policy_metrics(current, rollout, adv, tis, old_logpi, ppo_clip_low, ppo_clip_high)
-    if update and ppo_clip_low > 0 and not metrics["ppo_active"]:
+    if update and ppo_active(ppo_clip_low, ppo_clip_high, old_logpi) and not metrics["ppo_active"]:
         update = False
         for param in w.values():
             param.grad = None

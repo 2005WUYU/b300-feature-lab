@@ -5,18 +5,25 @@
 后果：缓存与权重地址固定，重复采样以原位写入的最新权重重新预填充。
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import torch
 import torch.distributed as dist
 
+import _legacy_root
+from rl_runtime.rollout import sample_tokens
 from ablation import TP
 from b300_infer import CAPACITY, Cache, Weights
 from b300_mesh import Mesh
 from b300_train import SHARD
-from b300_mlp import Plan
-from b300_linear import Projections
 from b300_prefill import Prefill, forward, replay
+
+if TYPE_CHECKING:
+    from b300_mlp import Plan
+    from b300_linear import Projections
 
 
 @dataclass
@@ -45,20 +52,7 @@ def draw(hidden: torch.Tensor, table: torch.Tensor, group: dist.ProcessGroup, gr
     后果：每卡得到同一词号及采样分布的对数概率，贪心评估时不注入噪声。
     """
     scores = torch.mm(hidden, table.T, out_dtype=torch.float32)  # [B,V/4 | 64,62080 | fp32 | 本地词表]
-    if not greedy and temperature != 1.0:
-        scores.div_(temperature)
-    noisy = scores if greedy else scores - torch.empty_like(scores).exponential_().log_()
-    best, index = noisy.max(1)
-    value = scores.gather(1, index[:, None]).squeeze(1)  # [B | 64 | fp32 | 原始分数]
-    token = index + SHARD * group.rank()
-    part = torch.stack((best, token.float(), value, torch.logsumexp(scores, 1)))  # [F,B | 4,64 | fp32 | 每行4项]
-    buffer = part.new_empty((TP * 4, hidden.size(0)))  # [RF,B | 16,64 | fp32 | 先卡后字段]
-    dist.all_gather_single(buffer, part, group=group)
-    all_rows = buffer.view(TP, 4, -1)  # [R,F,B | 4,4,64 | fp32 | 词号小于2的24次方]
-    rank = all_rows[:, 0].argmax(0, keepdim=True)  # [1,B | 1,64 | int64 | 获胜卡号]
-    chosen = all_rows[:, 1].gather(0, rank).squeeze(0).long()  # [B | 64 | int64 | 全局词号]
-    logp = all_rows[:, 2].gather(0, rank).squeeze(0) - torch.logsumexp(all_rows[:, 3], dim=0)
-    return chosen, logp
+    return sample_tokens(scores, group, greedy, temperature, TP * SHARD)
 
 
 def advance(d: Decoder, w: Weights, cfg: dict, group: dist.ProcessGroup, greedy: bool) -> None:

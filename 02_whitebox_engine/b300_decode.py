@@ -1,33 +1,14 @@
-"""【本文件在全系统中的位置与建议Review阅读顺序】【建议Review阅读顺序第1/3步】
-背景：35B的10个完整注意力与30个线性注意力共用同一解码图。
-前因：在捕获后加载库或更换地址不能修改已经捕获的CUDA节点。
-过程：独立解析三项配置，在采样卡预先绑定各自的设备入口和临时区。
-后果：训练卡与预填充均不依赖这些库，未选中的步骤仍走原路径。
-"""
-from argparse import ArgumentParser, Namespace
-import ctypes as ct
-from dataclasses import dataclass
+"""【建议Review阅读顺序第1/1步】保留旧采样参数与V9选择，使用Qwen解码计划。"""
 
+from argparse import ArgumentParser, Namespace
+
+import _legacy_root
+from models.qwen35_35b_a3b.decode import DecodePlan, TRAIN_AR_MODES
 from b300_decode_ab import bind_ab
 from b300_decode_attn import DecodeAttn, MODES as ATTENTION, create as attention
 from b300_decode_delta import DecodeDelta, ALL_MODES as DELTA, create as recurrent
 from b300_decode_shared import bind_shared_moe
 from b300_ep_dsmem import bind_route_dsmem
-from b300_ep_nvfp4 import bind_ep_v9
-
-TRAIN_AR_MODES = ("off", "borrow", "direct")
-
-
-@dataclass
-class DecodePlan:
-    """保存独立解码算子与可选融合句柄，分片工作区由对应注意力计划持有。"""
-    attn: DecodeAttn | None
-    delta: DecodeDelta | None
-    ab: ct.CDLL | None
-    dsmem: ct.CDLL | None = None
-    route_gemm: bool = False
-    shared: ct.CDLL | None = None
-    ep_v9: ct.CDLL | None = None
 
 
 def arguments(parser: ArgumentParser, *, colocate: bool = False) -> None:
@@ -83,6 +64,7 @@ def build(args: Namespace) -> DecodePlan | None:
     route_gemm = bool(args.decode_route_gemm)
     need_dsmem = bool(args.decode_route_dsmem) or route_gemm
     if args.decode_ep_v9:
+        from b300_ep_nvfp4 import bind_ep_v9
         assert vars(args).get("ep_nvfp4", False), "V9仅支持已打包的采样专家"
     has_decode = (args.decode_ep_v9 or args.decode_delta != "off" or args.decode_attn != "off" or
                   args.decode_ab_fuse or need_dsmem or args.decode_shared_fuse)
