@@ -106,6 +106,7 @@ class QwenTrainBackend:
     weights: Weights
     cfg: dict
     mesh: Mesh
+    wire: Tensor | None = None
 
     @torch.no_grad()
     def freeze(self, batch: Batch, policy: Policy) -> Tensor:
@@ -318,7 +319,7 @@ def build_qwen_bundle(
     if train_moe != "bf16":
         trainer.mxfp8 = Mxfp8TrainContext(trainer.shards, rows, use_sr=train_moe == "mxfp8-sr",
                                           save_x_panel=save_x_panel, use_m4_pair=use_m4_pair, libraries=libraries)
-    train = QwenTrainBackend(weights, cfg, trainer)
+    train = QwenTrainBackend(weights, cfg, trainer, wire)
     stream = sampler.peer.stream if sampler.peer is not None else None
     return RuntimeBundle(spec, groups, TrainBackend(train.freeze, train.backward, train.refresh, train.zero_grad),
                          RolloutBackend(rollout.allocate, rollout.prefill, rollout.decode, rollout.sample,

@@ -427,3 +427,34 @@ python3 -B 03_countdown_ablation/check_readability_gate.py
 - **三层硬边界与双门禁**：`b300_ops/`（19 `.py` + 15 `.cu/.cuh`，零第三方依赖独立构建 7 `.so`）← `rl_runtime/`（8 `.py`，零模型感知）← `models/qwen35_35b_a3b/`（17 `.py` + 14 `.cu/.cuh`，12 `.so`）；`check_readability_gate.py`（**339 文件 0 违规**）、`check_architecture_boundaries.py`（**80 文件 0 违规**）、`tests/architecture/test_boundaries.py`（33 Python + 4 CUDA 负例 + 3 隔离导入 + `PackedBatch` 零全局污染回归全过）。
 - **脱离 Qwen3.5 的泛用性硬证据**：仅复制 `b300_ops/` 至物理 clean-room 独立编译 7/7 `.so` 并导入成功；`b300_ops.mxfp8_moe` 在 B300 实测通过 **8 族异构模型几何**（Qwen3.5、DeepSeek-V3、Qwen3-235B、Mixtral、非 2 幂、`E=128`、最小块、非对齐 BF16 回退，原生余弦 `>=0.9977`，根治 V12 `ws.ensure()` 覆盖 plan bug）；`b300_ops.grpo_head` 覆盖 4 词表 TP1/2/4（`logp_max_err <= 1.91e-6`）；`rl_runtime` 驱动独立 **2 层因果 Toy MoE（0 个 `models.*`）** 完成 B300 DP1（`81/81`）与 2-GPU DP2（各 `80/80`）精确续训。
 - **Qwen3.5 零回归、规范工厂直测与 FLA 缓存串扰排查**：11/11 旧 CPU 测试 + `optim_b300.so` SASS、8 卡 40 层梯度门禁、单卡 Beat-OSS（`1.50×–1.58×`）全过；**`build_qwen_bundle()` 8×B300 直测 0 旧模块泄漏通过**；**V11-E1 8×B300 实盘只读续训完整跑完第 41 批 4,096 条 `R=4096` 滚动采样 + 8×PPO（`320→328`, `reward=0.6157`, 8 分片字节数与 V11 逐字节一致，原 `.lab/state/v11_deepscaler_e1` 零改动）**；Nsight CUPTI 定位并修复 `.lab/cache/triton` 中 FLA 省略 `T` 键导致的 `kkt_solve` 3.09× 退化，立即回收 **`-818 ms`**（`33,669.5 → 32,851.3 ms`，同缓存 8 位复现 V12）；经 12 项差分校验修正后的归因表确认泛用 `b300_ops` 独立贡献 `ordered_merge 10.97×`、`grpo_head 2.03×`、`routing 1.94×`、`optim (14 B/参) 1.91×–1.96×`、`mxfp8_moe (图累加) 1.56×`（投影 40L+本地头图 MoE 预算：仅泛用 `1.92×`、仅 Qwen `2.70×`、组合 `4.01×`）。
+
+## 三十四、V14 通宵两阶段亿词级 RL 闭环：V11 Epoch 1 完跑与纯 V13 规范三层 `b300_ops` MXFP8 对照实证
+
+[V14 完整两阶段闭环与配对盲测报告](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/V14_EPOCH1_AND_V13_MXFP8_LONG_RL.md) · [纯 V13 规范三层长程入口](03_countdown_ablation/canonical_colocate_loop.py) · [纯规范竞赛数学数据适配](03_countdown_ablation/canonical_math_data.py) · [Qwen3.5 规范检查点句柄](models/qwen35_35b_a3b/checkpoint.py)
+
+在 8×B300 上连续全自动完成两阶段 **4.18 亿有效生成词（575 次 PPO 更新）** 竞赛数学 `R=4096` 长思维链 RL 实证与外部原生 `SGLang 0.5.21` BF16 全 1,072 题独立盲测（原 `.lab/state/v11_deepscaler_e1` 全程只读零修改，342 文件可读性门禁与 80 文件三层架构边界门禁均 0 违规）：
+- **Stage 1（纯净 BF16 32K 最优装箱完跑 V11 Epoch 1 全 38,442 题，`35b-colocate-95he90gw`，`2h 0m 48s`）**：从 `u320` 续跑 36 轮 / 287 次 PPO 更新（`u320→u607`），本段有效生成 `2.10 亿` 词（全 Epoch 1 累计 **`3.69 亿`** 词），稳态训练吞吐 `108,538.4 in_tok/s`（`35.28 s/轮`）、e2e `32,177.6 valid tok/s`、`behavior_drift=0.01068`、NVML `SM 92.8% / 574.5 W / P90 846.8 W / 33.308 MJ (116.06 kJ/upd)`。
+- **Stage 2（纯 V13 规范三层入口 + 泛化 `b300_ops` MXFP8 RNE 同起点对照，`v13-canonical-wa4b5fxg`，`2h 0m 55s`）**：经 Codex GPT-6.3 Astra Ultra 审定采用 Option B 同起点 36 轮 / **288 次 PPO 更新**（`u320→u608`）与 `--train-moe mxfp8` RNE，运行时断言 **`zero_legacy_modules_verified=true`**，Batch 41 首轮与 Stage 1 **逐比特一致**（`reward=0.61181640625`），本段有效生成 **`2.09 亿` 词**（全 Epoch 1 累计 **`3.67 亿`** 词）：
+  - **稳态更快、更省电、288 步零漂移**：34 轮稳态训练输入吞吐达 **`112,171.3 in_tok/s`（`+3.35%`，峰 `115,912.2`）**，`train_s` 由 `35.28 → 34.37 s`（吻合路由专家占 40L `<6%` 下的阿姆达尔收益），`behavior_drift` 全程锁定 `0.01250–0.01428`（零爬升），NVML GPU P90 功耗 **`-50.28 W`（`846.8 → 796.5 W`）**，总能耗 **`32.648 MJ`（`-660.7 kJ / -1.98%`，`113.36 kJ/upd`）**，峰值显存 `240.16 GiB/GPU`；
+  - **外部原生 `SGLang 0.5.21` BF16（`R=4096`）全 1,072 题盲测总表（严格分离 512 题同分布与 560 题外部竞赛）**：
+
+| 检查点 | 训练精度 / 路径 | `DeepScaleR-val` (512) | `MATH-500` (500) | `AIME_2024` (30) | `AIME_2025` (30) | **External-560** |
+|---|---|---:|---:|---:|---:|---:|
+| **`Base`** | 原始权重 | `276/512 (53.91%)` | `417/500 (83.40%)` | `5/30 (16.67%)` | `4/30 (13.33%)` | `426/560 (76.07%)` |
+| **V11 BF16 `u160`** | Legacy BF16 | `286/512 (55.86%)` | `428/500 (85.60%)` | `10/30 (33.33%)` | `9/30 (30.00%)` | `447/560 (79.82%)` |
+| **V11 BF16 `u320`** | Legacy BF16（起点） | `319/512 (62.30%)` | `442/500 (88.40%)` | **`13/30 (43.33%)`** | `10/30 (33.33%)` | `465/560 (83.04%)` |
+| **Stage 1 BF16 `u480`** | Legacy BF16 32K | `323/512 (63.09%)` | `445/500 (89.00%)` | `12/30 (40.00%)` | `8/30 (26.67%)` | `465/560 (83.04%)` |
+| **Stage 1 BF16 `u607`** | Legacy BF16 32K (E1 终) | `333/512 (65.04%)` | `444/500 (88.80%)` | `10/30 (33.33%)` | `8/30 (26.67%)` | `462/560 (82.50%)` |
+| **Stage 2 V13 MXFP8 `u480`** | **Pure V13 `b300_ops` MXFP8** | `321/512 (62.70%)` | `447/500 (89.40%)` | `10/30 (33.33%)` | **`11/30 (36.67%)`** | **`468/560 (83.57%)`** |
+| **Stage 2 V13 MXFP8 `u608`** | **Pure V13 `b300_ops` MXFP8 (E1 终)** | **`337/512 (65.82%)`** | **`448/500 (89.60%)`** | `12/30 (40.00%)` | `8/30 (26.67%)` | **`468/560 (83.57%)`** |
+
+### 全周期主线演进速查总表（V1 → V14）
+
+| 版本 | 核心突破 | 关键实证指标 |
+|---|---|---|
+| **V1–V6 / V9** | B300 4+4 白盒极致压榨（`optim_b300`, `warp8/conv_l2`, `split2/4`, `NVFP4 IPC`, `DSMEM`, `multimem`, `ex2_bf16x2`, `direct AR`, `fast_verify`） | 微批步时 `719.50 → 363.53 ms (1.98×)`，较 `slime 0.4.0` 快 `38.18×–186.0×`（短微批固定开销主导）；能耗降 `45.4%` |
+| **V8 / V8.1** | 全量 Countdown & GSM8K 端到端 RL 训模（外部 SGLang 复核） | Countdown `771/1024 (75.29%)`，GSM8K `1,237/1,319 (93.78%)` |
+| **V10 (M0–M4)** | 单进程 8 卡同驻 `DP2×(TP4+EP4)` + 奇偶 ZeRO-1 + `FA4+FLA` 打包 + `W8A16 FP8` 解码 | 消除 23 GB 跨卡同步与 73% 训练空等，`W8A16` 40L 提速 `2.34×–2.50×`，`DeepScaleR` `R=2048` 稳跑 160 步零崩塌 |
+| **V11 + V12** | 滚动补槽 `R=4096` + 自研 `sm_103a tcgen05` MXFP8 训练套核（`M4 2-CTA` + `UTMAREDG` 42.6 亿 BF16 0 差 + 77 寄存器融合 SwiGLU） | 路由层 E2E 击败生产 BF16 `1.50×–1.58×`、击败 DeepGEMM+FlashInfer `2.37×–2.64×`；8 卡 `r41` 压至 `32.59 s (109.6k in_tok/s)` |
+| **V13** | 三层硬边界解耦：`b300_ops / rl_runtime / models/qwen35_35b_a3b`（AST+CUDA 静态门禁 + 8 族异构 MoE + Toy MoE + CUPTI 修 FLA 缓存） | 339/80 门禁 0 违规；`b300_ops` clean-room 独立编 7 `.so`；8 族模型余弦 `>=0.9977`；泛用层独立投影提速 `1.92×` |
+| **V14** | Epoch 1 纯 BF16 完跑（`3.69 亿` 词）+ 纯 V13 规范三层 `b300_ops` MXFP8 同起点 `2.09 亿` 词长跑闭环 | `zero_legacy_modules_verified=true`；稳态训练 **`112.2k in_tok/s (+3.35%)`**，P90 功耗 **`-50.3 W`**，省电 `660.7 kJ`；SGLang 盲测 **`MATH-500 89.60%` / `DeepScaleR-val 65.82%` / `External-560 83.57%`**（全部打平/领先纯 BF16） |

@@ -248,3 +248,16 @@ def restore_checkpoints(args: argparse.Namespace) -> Checkpoints:
                 staged.symlink_to(best.name, target_is_directory=True)
                 staged.replace(link)
     return checkpoints
+
+
+def qwen_bundle_handles(bundle: object) -> tuple[Weights, torch.Tensor, object]:
+    """背景：规范运行时契约不暴露模型私有分片与完整权重表。
+    前因：导出573项HF权重与核验17.37GB原分片需要访问模型侧真实持有者。
+    过程：核验回调所属的Qwen训练后端实例，返回完整权重、连续分片与训练网格。
+    后果：规范入口可显式完成检查点导出与副本指纹核验，无需反射访问或绕过工厂。
+    """
+    from .backends import QwenTrainBackend
+
+    owner = bundle.train.backward.__self__
+    assert isinstance(owner, QwenTrainBackend) and owner.wire is not None, "仅支持build_qwen_bundle构造的Qwen运行时"
+    return owner.weights, owner.wire, owner.mesh

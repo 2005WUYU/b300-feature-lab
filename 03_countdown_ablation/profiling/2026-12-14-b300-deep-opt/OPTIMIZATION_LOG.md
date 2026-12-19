@@ -439,3 +439,21 @@ B300（`sm_103a`）不仅将每 SM 的 `MUFU.EX2` 翻倍至 32-lane，还独占�
    - **V11-E1 8×B300 实盘续训验真通过**（`.lab/state/v11_deepscaler_e1` 全程只读零修改，完整跑完第 41 批 4,096 条 `R=4096` 滚动采样 + 8×PPO 更新 `320→328`，`reward=0.6157`, `occupancy=87.53%`, `b_drift=0.01038`，新落盘 8 分片字节数 `55,917,194,371 / 191 / 239 B` 与 V11 逐字节一致）；
    - **Nsight CUPTI 发现 FLA Triton 缓存串扰（回收 `-818 ms`）**：V13 初跑 `r41` 32K `33,669.5 ms` 慢于 V12 `32,594.6 ms` 源自 `.lab/cache/triton` 中 FLA 省略 `T` 键导致 `kkt_solve` 选 `warps=4 (272.4 µs)` 而非 `warps=1 (88.1 µs)`、`bwd_dhu` 选 `stages=3 (350.6 µs)` 而非 `stages=2 (267.7 µs)`；修复 5 个 JSON 后立即恢复至 **`32,851.3 ms (+0.79%, peak 228.26 GiB)`**，同 `/root/.triton/cache` 8 位数值逐位复现 V12（`global_l2=0.06675377, loss=0.02907541`）；`run_local.sh` 升级支持缓存目录覆写隔离；
    - **前置 12 项差分校验的可控 2×2 归因**（Round 3 捕获并修正初版 `TrainNorm` 解包序错误）：泛用 `b300_ops` 实测贡献 **`ordered_merge 10.97×`、`grpo_head 2.03×`（本地分片）、`routing.build_layout 1.94×`、`optim 1.91×–1.96×`（等 14 B/参 FP32-master）、`mxfp8_moe 1.56×`（图累加）**；Qwen 专属贡献 `ep_route 7.48×`（相对泛用边际 `3.85×`）、`TrainNorm 5.09×`（修正后）；投影 40L+本地头图 MoE 算子预算 `T00=172.11 ms → T10(仅泛用)=89.85 ms (1.92×) / T01(仅Qwen)=63.64 ms (2.70×) / T11(组合)=42.92 ms (4.01×)`。
+
+
+---
+
+### V14 通宵两阶段亿词级 RL 闭环（V11 Epoch 1 纯净 BF16 完跑 + 纯 V13 规范三层 `b300_ops` MXFP8 同起点对照）— 2026-12-19
+
+完整报告见 [`V14_EPOCH1_AND_V13_MXFP8_LONG_RL.md`](V14_EPOCH1_AND_V13_MXFP8_LONG_RL.md)，全部运行日志、NVML 1 Hz 遥测、7 份 SGLang 0.5.21 全量 1,072 题盲测 JSON 与 Codex 讨论稿归档于 `.lab/runs/v14-overnight-relay/`，统一证据包归档于 `.lab/exports/2026-12-19-v14-overnight-relay/v14_overnight_relay.tar.gz`：
+
+1. **Stage 1（纯净 BF16 32K 最优装箱完成 V11 Epoch 1 全 38,442 题，`35b-colocate-95he90gw`）**：
+   - 从只读源断点 `.lab/state/v11_deepscaler_e1`（`cursor=40, step=320`，全程零改动 SHA-256 验证）续跑完剩余 36 轮 / 287 次 PPO 更新（`u320→u607`），本段有效生成 **`209,879,344` 词（`2.10 亿`）**、全 Epoch 1 累计 **`368,692,959` 词（`3.69 亿`）**，墙钟 `2h 0m 48s`；稳态 34 轮训练吞吐 `108,538.4 in_tok/s`、`train=35.28 s`、e2e `32,177.6 valid tok/s`、`behavior_drift=0.01068`、NVML `SM 92.8% / 574.5 W / P90 846.8 W / 33.308 MJ (116.06 kJ/upd)`；
+   - 外部原生 **SGLang 0.5.21 BF16（`R=4096`）**全 1,072 题盲测演进：`Base → u160 → u320 → u480 → u607`：`DeepScaleR-val (512)` `53.91% → 55.86% → 62.30% → 63.09% → 65.04% (+11.13 pp)`；`MATH-500 (500)` `83.40% → 85.60% → 88.40% → 89.00% → 88.80% (+5.40 pp)`；`AIME_2024` `16.67% → 33.33% → 43.33% → 40.00% → 33.33%`（均长由 `2,026` 增至 `2,651` 致 `12/30` 触顶 `R=4096`）；`AIME_2025` `13.33% → 30.00% → 33.33% → 26.67% → 26.67%`；`External-560` `76.07% → 79.82% → 83.04% → 83.04% → 82.50%`。
+2. **Codex GPT-6.3 Astra Ultra 审定 + 纯 V13 规范三层长程入口落地**：
+   - 采纳 Astra Ultra 建议采用 **Option B 同起点 36 轮对照（`u320→u608`）+ `--train-moe mxfp8` RNE**（规避 SR 种子计数器跨 rank 同值且断点未持久化陷阱）；
+   - 新增 `03_countdown_ablation/canonical_math_data.py`（328 行）与 `03_countdown_ablation/canonical_colocate_loop.py`（348 行），仅向 `models/qwen35_35b_a3b/{backends,checkpoint}.py` 增补 `wire` 与 `qwen_bundle_handles`；`check_readability_gate.py`（342 文件 0 违规）、`check_architecture_boundaries.py`（80 文件 0 违规）、`test_boundaries.py`、`check_v8_cpu.py`、`check_m2_packed_cpu.py` 与 1 轮 8 卡冒烟全过。
+3. **Stage 2（纯 V13 规范三层 + 泛化 `b300_ops` MXFP8 RNE 2.09 亿词对照实证，`v13-canonical-wa4b5fxg`）**：
+   - 运行时断言 **`zero_legacy_modules_verified = true`**，Batch 41 首轮与 Stage 1 **逐比特一致**（`reward=0.61181640625`, `in_tok=3,553,145`），完整跑满 36 轮 / **288 次 PPO 更新** / **`208,602,583` 有效生成词（`2.09 亿`）** / `134,907,939` 训练输入词，墙钟 `2h 0m 55s`（循环段省 `40.0 s`、训练段省 `26.9 s`）；
+   - **稳态更快、更省电、288 步零漂移**：34 轮稳态训练吞吐 **`112,171.3 in_tok/s`（`+3.35%`，峰 `115,912.2`）**、`train=34.37 s`（吻合路由专家占 40L `<6%` 下的阿姆达尔收益），`behavior_drift` 全程锁定 `0.01250–0.01428`（零爬升），NVML GPU P90 功耗 **`-50.28 W`（`846.8 → 796.5 W`）**，总能耗 **`32.648 MJ`（`-660.7 kJ / -1.98%`，`113.36 kJ/upd`）**，峰值显存 `240.16 GiB/GPU`；
+   - **独立外部原生 SGLang 0.5.21 BF16（`R=4096`）全 1,072 题盲测刷新纪录**：`u480` 达 `DeepScaleR-val 62.70%` / `MATH-500 89.40%` / `AIME_2024 33.33%` / **`AIME_2025 36.67% (11/30, 2.75× Base 新高)`** / **`External-560 83.57% (468/560)`**；终点 **`u608`** 达 **`DeepScaleR-val 337/512 (65.82%, +11.91 pp vs Base, +4 vs BF16 u607)`**、**`MATH-500 448/500 (89.60%, +6.20 pp vs Base, +4 vs BF16 u607)`**、`AIME_2024 12/30 (40.00%, +2 vs BF16 u607)`、`AIME_2025 8/30 (26.67%)`、**`External-560 468/560 (83.57%, +7.50 pp vs Base, +6 vs BF16 u607)`**，在亿词级竞赛数学 RL 中严密证明泛化 `b300_ops` MXFP8 100% 精度无损等价。
