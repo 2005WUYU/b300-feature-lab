@@ -30,17 +30,21 @@ class DecodePlan:
     ep_v9: ct.CDLL | None = None
 
 
-def arguments(parser: ArgumentParser) -> None:
+def arguments(parser: ArgumentParser, *, colocate: bool = False) -> None:
     """背景：计时与采集共用命令行。前因：不同默认值会改变对照。
     过程：给入口注册解码、策略头与训练保序归约选项。后果：所有新路径默认关闭。
     """
     parser.add_argument("--decode-delta", choices=("off", *DELTA), default="off", help="35B解码原位递推")
     parser.add_argument("--decode-attn", choices=ATTENTION, default="off", help="35B解码注意力分片数")
     parser.add_argument("--decode-ab-fuse", action="store_true", help="35B解码一次求出两路小投影")
-    parser.add_argument("--decode-route-dsmem", action="store_true", help="35B解码启用4CTA硬件簇DSMEM单核路由")
-    parser.add_argument("--decode-route-gemm", action="store_true", help="35B解码启用128块有序PDL路由投影")
+    if not colocate:
+        parser.add_argument("--decode-route-dsmem", action="store_true", help="35B解码启用4CTA硬件簇DSMEM单核路由")
+        parser.add_argument("--decode-route-gemm", action="store_true", help="35B解码启用128块有序PDL路由投影")
     parser.add_argument("--decode-shared-fuse", action="store_true", help="35B解码启用零SplitK两核共享专家")
-    parser.add_argument("--decode-ep-v9", action="store_true", help="仅64词NVFP4解码使用片表、直接取词与保序合并")
+    if not colocate:
+        parser.add_argument("--decode-ep-v9", action="store_true", help="仅64词NVFP4解码使用片表、直接取词与保序合并")
+    else:
+        parser.set_defaults(decode_route_dsmem=False, decode_route_gemm=False, decode_ep_v9=False)
     parser.add_argument("--fast-grpo-head", action="store_true", help="35B训练启用248K在线Softmax融合策略头")
     parser.add_argument("--train-allreduce", choices=TRAIN_AR_MODES, default="off", help="35B训练保序NVLink5全归约")
 

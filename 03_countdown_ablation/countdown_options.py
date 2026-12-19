@@ -16,6 +16,8 @@ from countdown_data import GSM_TEST, QUESTIONS, STEPS
 from prepare_assets import LAB
 from rewards import COUNTDOWN, GSM8K, TEST, TRAIN
 
+MATH_SPLITS = {"val": 512, "math500": 500, "aime24": 30, "aime25": 30}
+
 
 def publish_arguments(parser: argparse.ArgumentParser) -> None:
     """背景：训练与采集共用发布规则。前因：分段更新与跳过未变版本相互独立。
@@ -70,7 +72,10 @@ def training_arguments(parser: argparse.ArgumentParser, lr: float, *, colocate: 
     parser.add_argument("--train-norm", action="store_true", help="35B训练的残差归一化前反向融合")
     parser.add_argument("--model", choices=(MOE,) if colocate else (DENSE, MOE), default=MOE if colocate else DENSE)
     parser.add_argument("--model-dir", type=Path)
-    parser.add_argument("--task", choices=("countdown", "gsm8k"), default="countdown")
+    tasks = ("countdown", "gsm8k")
+    parser.add_argument("--task", choices=tasks + ("hard_math",) if colocate else tasks, default="countdown")
+    if colocate:
+        parser.add_argument("--eval-split", choices=tuple(MATH_SPLITS), default="val", help="竞赛数学默认仅评估内部验证集")
     parser.add_argument("--countdown-dir", type=Path, default=LAB / "datasets" / Path(COUNTDOWN).name)
     parser.add_argument("--gsm-dir", type=Path, default=LAB / "datasets" / Path(GSM8K).name)
     capacities = None if colocate else (256, 512, 768)
@@ -104,18 +109,20 @@ def validate(args: argparse.Namespace) -> None:
     过程：按任务约束评估题数，核对真实更新上限、温度与优化器参数。
     后果：无效运行在启动设备前报错，未指定中测时保留前后测流程。
     """
-    gsm = args.task == "gsm8k"
-    size = GSM_TEST if gsm else TEST
-    assert args.steps > 0 and (gsm or args.steps <= TRAIN // QUESTIONS), "训练批数超出数据切分"
-    assert not gsm or not args.equations, "中间等式示例仅用于Countdown"
+    size = GSM_TEST if args.task == "gsm8k" else TEST
+    if args.task == "hard_math":
+        size = MATH_SPLITS[args.eval_split]
+    assert args.steps > 0 and (args.task != "countdown" or args.steps <= TRAIN // QUESTIONS), "训练批数超出数据切分"
+    assert args.task == "countdown" or not args.equations, "中间等式示例仅用于Countdown"
     assert 0 <= args.evaluate and args.response < args.capacity, "评估数不能为负，回答上限必须为提示预留位置"
     if args.max_eval_prompts is not None:
         assert args.max_eval_prompts >= 0, "评估上限不能为负"
         args.evaluate = min(args.evaluate or size, args.max_eval_prompts, size)
     assert args.evaluate <= size, f"测试切分只有{size}题"
-    assert 0 <= args.updates <= args.steps and args.eval_every >= 0, "更新目标与批数不匹配"
+    maximum = args.steps * vars(args).get("ppo_minibatches", 1)
+    assert 0 <= args.updates <= maximum and args.eval_every >= 0, "更新目标与批数不匹配"
     assert not args.eval_every or args.evaluate, "中测需要指定评估题数"
-    assert 0 <= args.warmup_updates <= (args.updates or args.steps), "预热长度超出更新目标"
+    assert 0 <= args.warmup_updates <= (args.updates or maximum), "预热长度超出更新目标"
     assert math.isfinite(args.lr) and args.lr > 0 and 0 <= args.min_lr <= args.lr, "学习率范围无效"
     validate_policy(args.temperature, args.ppo_clip_low, args.ppo_clip_high)
     assert math.isfinite(args.grad_clip) and args.grad_clip >= 0, "裁剪上限必须有限且非负"

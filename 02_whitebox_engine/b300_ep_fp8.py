@@ -39,6 +39,19 @@ class Workspace:
     hidden: torch.Tensor
     rows: torch.Tensor
 
+    def prefix(self, tokens: int) -> "Workspace":
+        """背景：图宽可以变化。前因：投影与合并需要精确行数，重新分配会改变捕获地址。
+        过程：只截取连续行前缀，片表沿用最大容量。后果：所有层和图串行复用同一工作区。"""
+        end = tokens * TOP
+        return Workspace(self.work, self.hidden[:end], self.rows[:end])
+
+
+@dataclass(frozen=True)
+class DecodeFp8:
+    """各层有独立的权重和刻度，临时片表与投影行只在当前层占用。"""
+    layer: LayerFp8
+    workspace: Workspace
+
 
 def bind_fp8(path: Path = LIB) -> ct.CDLL:
     """背景：设备指针和流均为64位。前因：ctypes默认转换会截断地址。
@@ -243,3 +256,8 @@ def merge_v10(rows: torch.Tensor, inverse: torch.Tensor, prob: torch.Tensor, ext
                               torch.cuda.current_stream().cuda_stream)
     if code:
         raise RuntimeError(f"V10合并发射失败{code}")
+
+
+# 同址入口用全名区分FP8与NVFP4，原有独立核验仍可使用短名。
+project_fp8_v10 = project_v10
+combine_fp8_v10 = merge_v10

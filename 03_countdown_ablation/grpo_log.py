@@ -23,28 +23,34 @@ from rewards import COUNTDOWN, GSM8K, TRAIN
 BATCH = 64
 
 
-def schedule(jobs: list[tuple], records: list[dict], args: argparse.Namespace) -> Iterator[tuple]:
+def schedule(jobs: list[tuple], records: list[dict], args: argparse.Namespace,
+             cursor: int = 0, optimizer_step: int = 0) -> Iterator[tuple]:
     """背景：采样、判分和真实更新跨8个进程完成，只有第0卡持有题目表。
     前因：同分批次不能触发下一次评估或推进策略版本。
     过程：每次返回训练批后核对新增记录，以更新数进行中测或结束，保留原始后测。
     后果：若在规定批数内未达到目标，保留全部已完成记录并明确退出。
     """
     test = [batch for phase, batch in jobs if phase == "before"]
-    done, attempted = 0, 0
-    for batch in test:
-        yield "before", batch
+    done, attempted = optimizer_step, 0
+    if not cursor:
+        for batch in test:
+            yield "before", batch
     for phase, batch in jobs:
         if phase != "train":
             continue
-        yield phase, batch
         attempted += 1
+        if attempted <= cursor:
+            continue
+        if args.updates and done >= args.updates:
+            break
+        yield phase, batch
         last = records[-1]
         assert last["phase"] == "train" and last["version"] == done, "评估前策略版本错误"
-        done += int(last["updated"])
+        done += last.get("num_updates", int(last["updated"]))
         assert done == last["optimizer_step"], "未完成更新不得推进版本"
         if (args.updates and done == args.updates) or (not args.updates and attempted == args.steps):
             break
-        if last["updated"] and args.eval_every and done % args.eval_every == 0:
+        if args.eval_every and done // args.eval_every > last["version"] // args.eval_every:
             for check in test:
                 yield f"update-{done}", check
     for batch in test:
@@ -67,9 +73,13 @@ def provenance(folder: Path, model: str = DENSE, task: str = "countdown") -> dic
         raw = src.read_bytes()
         (archive / src.name).write_bytes(raw)
         hashes[src.name] = hashlib.sha256(raw).hexdigest()
+    revision = REVISIONS[GSM8K if task == "gsm8k" else COUNTDOWN]
+    if task == "hard_math":
+        from hard_math_data import DATA, TRAIN as CORPUS
+        revision = hashlib.sha256((DATA / (CORPUS + ".parquet")).read_bytes()).hexdigest()
     return dict(commit=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(), sources=hashes,
                 dirty=bool(subprocess.check_output(["git", "status", "--porcelain"])),
-                model_revision=REVISIONS[model], task_revision=REVISIONS[GSM8K if task == "gsm8k" else COUNTDOWN])
+                model_revision=REVISIONS[model], task_revision=revision)
 
 
 def evaluation(items: list[dict], args: argparse.Namespace) -> dict:
@@ -78,7 +88,7 @@ def evaluation(items: list[dict], args: argparse.Namespace) -> dict:
     过程：逐项核对索引，完整切分和去重子集分别只统计满分。
     后果：日志和最佳模型选择共用分母，空子集明确返回空值。
     """
-    first = 0 if args.task == "gsm8k" else TRAIN
+    first = TRAIN if args.task == "countdown" else 0
     assert sorted(x["index"] for x in items) == list(range(first, first + args.evaluate)), "评估题索引不完整"
     fresh = [x for x in items if not x["overlap"]]
     correct = sum(x["reward"] == 1 for x in items)
@@ -100,7 +110,8 @@ def record_eval(pending: list[dict], row: dict, args: argparse.Namespace) -> dic
         return None
     scores = evaluation(pending, args)
     pending.clear()
-    print(json.dumps(dict(task=args.task, split="test", phase=row["phase"], version=row["version"],
+    split = args.eval_split if args.task == "hard_math" else "test"
+    print(json.dumps(dict(task=args.task, split=split, phase=row["phase"], version=row["version"],
                           evaluation=scores), allow_nan=False), flush=True)
     return scores
 

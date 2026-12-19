@@ -172,13 +172,19 @@ class ColocateAdam:
         step = opt.step + 1
         status = opt.lib.update_wire(opt.table.data_ptr(), opt.ids.data_ptr(), opt.ids.numel(), lr, step, stream)
         assert status == 0, "同址AdamW写回失败"
-        if self.expert_zero1:
-            for name, owner in EXPERT_OWNERS.items():
-                dist.broadcast(self.weights[name], group=groups.dp_group, group_src=owner)
+        self.sync_experts()
         opt.step, opt.lr = step, lr
         for p in self.weights.values():
             p.grad = None
         return norm
+
+    @torch.no_grad()
+    def sync_experts(self) -> None:
+        """背景：分片动量只在归属卡更新。前因：恢复状态时另一卡也缺少一半专家。
+        过程：按相同的层序从归属卡广播。后果：两个副本进入采样前均有完整原精度权重。"""
+        if self.expert_zero1:
+            for name, owner in EXPERT_OWNERS.items():
+                dist.broadcast(self.weights[name], group=self.groups.dp_group, group_src=owner)
 
 
 @dataclass(frozen=True)
@@ -189,6 +195,27 @@ class Responses:
     logp: torch.Tensor
     lengths: torch.Tensor
     advantage: torch.Tensor
+
+
+def split_minibatches(waves: list[Responses], count: int, group_size: int = 8) -> list[list[Responses]]:
+    """背景：每题的八条回答共用优势。前因：按词或任意行切分会把同一题分给不同版本。
+    过程：按题号等分，边界落在波内时同步切分所有字段。后果：各批独立归一化且不重复用题。"""
+    groups = sum(len(w.prompt) for w in waves) // group_size
+    assert 1 <= count <= groups and all(len(w.prompt) % group_size == 0 for w in waves), "每个小批至少一题完整回答"
+    if count == 1:
+        return [waves]
+    result = [[] for _ in range(count)]
+    offset = 0
+    for w in waves:
+        end = offset + len(w.prompt)
+        for i, batch in enumerate(result):
+            first = max(i * groups // count * group_size, offset)
+            last = min((i + 1) * groups // count * group_size, end)
+            if first < last:
+                s = slice(first - offset, last - offset)
+                batch.append(Responses(w.prompt[s], w.words[s], w.logp[s], w.lengths[s], w.advantage[s]))
+        offset = end
+    return result
 
 
 def prune_zero_advantage(prompt: torch.Tensor, words: torch.Tensor, logp: torch.Tensor,

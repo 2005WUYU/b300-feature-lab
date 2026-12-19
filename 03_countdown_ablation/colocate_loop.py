@@ -1,7 +1,7 @@
 """【本文件在全系统中的位置与建议Review阅读顺序】【建议Review阅读顺序第3/3步】
 背景：两个TP4加EP4副本轮流执行原精度采样和本地训练。
 前因：原闭环按64条判分和分桶，直接增大行数会破坏组内奖励与图的缓存布局。
-过程：保留每次判分的64行，汇合多波后再分配训练序列，每个逻辑批最多更新一次。
+过程：保留每次判分的64行，汇合多波后按题分批，可在同一采样版本上执行多次更新。
 后果：八卡都直接复用本地模型，只有首个完整副本参加原有检查点导出。
 """
 
@@ -22,10 +22,16 @@ sys.path[:0] = [str(ROOT / name) for name in ("01_kernels_cute_ptx", "02_whitebo
 
 from b300_checkpoint import Checkpoints
 from b300_colocate import ROUTE_LIMIT, ColocateAdam, Responses, Topology, create_topology, load_colocated, replica_checks
-from b300_colocate_train import plan_training, train_colocated
+from b300_colocate import split_minibatches
+from b300_colocate_state import load_state, save_state
+from b300_colocate_train import Policy, freeze_logpi, minibatch_summary, plan_training, train_colocated
+import b300_decode
 from b300_micro_rl import TIMEOUT, WORLD
+from b300_peer import MODES as PEER_MODES, decode_peer
 from b300_rl import learning_rate
-from countdown_data import QUESTIONS, batches, judge, prompt_batch
+from b300_shrink_rollout import CacheArena, ShrinkingDecoder
+from colocate_data import gather_responses, logical_jobs, prompts, shrink_outputs, stop_rules
+from countdown_data import GROUP, QUESTIONS, judge
 from countdown_options import training_arguments, validate
 from grpo_log import BATCH, provenance, record_eval, schedule
 from prepare_assets import LAB, check_storage
@@ -46,58 +52,28 @@ def options(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--logical-batch", type=int, choices=(64, 128, 256, 512), default=BATCH)
     parser.add_argument("--check-replicas", action="store_true", help="启动及每次更新后检查完整分片的双通道指纹")
     parser.add_argument("--tis", action="store_true", help="使用与原策略头一致的截断重要性权重")
-    parser.add_argument("--fast-grpo-head", action="store_true", help="启用分块融合策略头")
+    b300_decode.arguments(parser, colocate=True)
+    parser.add_argument("--decode-reduce", choices=PEER_MODES, default="nccl", help="仅64行图使用对端归约")
+    parser.add_argument("--ep-fp8-v10", action="store_true", help="解码使用原位刷新的逐通道E4M3专家")
+    parser.add_argument("--packed-train", action="store_true", help="变长打包并仅保存有效专家行")
+    parser.add_argument("--packed-attn", choices=("auto", "fa4", "sdpa"), default="auto")
+    parser.add_argument("--ppo-minibatches", type=int, default=1, help="每轮按题分批，多批冻结旧策略并校正行为概率")
+    parser.add_argument("--shrink-rollout", action="store_true", help="按终止标记缩批，评估与采样共享缓存")
+    parser.add_argument("--decode-slots", type=int, default=64, choices=(16, 32, 64, 128, 256, 512))
+    parser.add_argument("--save-state-dir", type=Path, help="中测及结束时轮换保存每卡优化器和数据游标")
+    parser.add_argument("--resume-state", type=Path, help="从状态目录按累计采样批数续训")
     parser.add_argument("--run-dir", type=Path, help="运行目录的父目录，默认使用本地实验目录")
     args = parser.parse_args(argv)
     validate(args)
     waves = args.logical_batch // BATCH
-    assert args.task == "gsm8k" or args.steps * waves * QUESTIONS <= TRAIN, "逻辑批次超过Countdown训练切分"
+    assert args.task != "countdown" or args.steps * waves * QUESTIONS <= TRAIN, "逻辑批次超过Countdown训练切分"
     assert 3 <= args.response and 0 < args.max_train_tokens <= ROUTE_LIMIT, "解码预热至少需要三词，训练最多32768行"
+    assert 1 <= args.ppo_minibatches <= args.logical_batch // GROUP, "每个小批至少包含一道题"
+    assert not args.packed_train or args.max_train_tokens % 128 == 0, "变长包预算必须为128的倍数"
+    assert args.task == "hard_math" or args.eval_split == "val", "外部数学测试集仅用于竞赛数学"
+    assert not args.shrink_rollout or args.capacity <= 65536, "缩批缓存容量最多65536词"
+    assert args.save_state_dir is None or not args.save_state_dir.resolve().is_relative_to(args.model_dir.resolve()), "状态目录不能写入源模型"
     return args
-
-
-def logical_jobs(args: argparse.Namespace, tokenizer: object) -> list[tuple]:
-    """背景：每次原始训练判分只接受8题，每题8条相邻回答。
-    前因：GSM8K相邻的两批提示长度可以不同，评估尾批也不一定满64题。
-    过程：按原顺序把训练批组成逻辑批，评估批单独保留给原有调度器。
-    后果：逻辑批为64时题目与原入口相同，更大的批也不跨越评估边界。
-    """
-    waves = args.logical_batch // BATCH
-    expanded = copy.copy(args)
-    expanded.steps *= waves
-    jobs = batches(expanded, tokenizer)
-    train = [batch for phase, batch in jobs if phase == "train"]
-    assert len(train) == expanded.steps, "训练波数不足"
-    result = [("before", [batch]) for phase, batch in jobs if phase == "before"]
-    result.extend(("train", train[i:i + waves]) for i in range(0, len(train), waves))
-    return result
-
-
-def prompts(rank: int, item: tuple, logical_batch: int) -> tuple[list[torch.Tensor], bool]:
-    """背景：仅主进程持有任务表。前因：其他进程在首个元数据到达前不知道阶段或波数。
-    过程：先用原协议广播第一批，再按阶段补足本次训练的其他提示。
-    后果：空哨兵结束八个进程，评估始终只处理原来的64行。
-    """
-    phase, groups = item
-    first, greedy = prompt_batch(rank, (phase, groups[0] if groups else []))
-    if first is None:
-        return [], False
-    result = [first]
-    if not greedy:
-        for i in range(1, logical_batch // BATCH):
-            part, evaluation = prompt_batch(rank, (phase, groups[i] if groups else []))
-            assert part is not None and not evaluation, "同一逻辑批不能跨训练阶段"
-            result.append(part)
-    return result, greedy
-
-
-def gather_responses(local: torch.Tensor, dp: dist.ProcessGroup) -> torch.Tensor:
-    """背景：同一TP4中的采样结果相同。前因：八卡拼接会重复每条回答四次。
-    过程：每对同号分片独立按副本编号收集两半。后果：所有进程都能按原顺序索引回答。
-    """
-    output = local.new_empty((2 * len(local), local.size(1)))
-    dist.all_gather_single(output, local, group=dp)
-    return output
 
 
 class ColocateRun:
@@ -110,22 +86,39 @@ class ColocateRun:
         """
         from b300_ep_grad import bind_grad
         from b300_grpo_head import bind_grpo_head
+        from b300_mesh import refresh_fp8
         from b300_norm_grad import bind_train_norm
+        from b300_train_ar import create_train_ar
 
         self.args, self.groups, self.rank = args, groups, dist.get_rank()
         self.cfg, self.w, self.wire, self.sampler, self.trainer = load_colocated(args.model_dir, groups)
         self.cfg.update(capacity=args.capacity, temperature=args.temperature)
+        self.slots = min(args.logical_batch // 2, args.decode_slots if args.shrink_rollout else BATCH)
+        decode = copy.copy(args)
+        if self.slots < BATCH:
+            decode.decode_shared_fuse, decode.decode_reduce = False, "nccl"
+        self.sampler.decode = b300_decode.build(decode)
+        self.sampler.peer = decode_peer(groups.tp_group, decode.decode_reduce)
+        self.trainer.train_ar = create_train_ar(groups.tp_group, args.train_allreduce)
         if args.train_norm:
             self.trainer.learn_norm = bind_train_norm()
-        if args.fast_moe:
+        if args.fast_moe or args.train_allreduce == "direct":
             self.trainer.grad = bind_grad()
         if args.fast_grpo_head:
             self.trainer.head_lib = bind_grpo_head()
         self.optimizer = ColocateAdam(self.w, groups, args.lr, args.expert_zero1)
-        self.checks = replica_checks(self.wire, args.steps) if args.check_replicas else []
+        self.cursor, self.resume_rng = 0, None
+        if args.resume_state:
+            self.cursor, self.resume_rng = load_state(args.resume_state, self.optimizer, args)
+        self.total = args.updates or args.steps * args.ppo_minibatches
+        self.checks = replica_checks(self.wire, self.total) if args.check_replicas else []
         for check in self.checks:
             check.check(1)
-        self.graphs = {}
+        initial_ms = refresh_fp8(self.sampler) if args.ep_fp8_v10 else 0.
+        self.graphs, self.arena = {}, None
+        if args.shrink_rollout:
+            self.arena = CacheArena.allocate(self.slots, args.capacity, self.cfg, self.wire.device)
+            self.rules = stop_rules(args, self.cfg["eos_token_id"], self.wire.device)
         self.events = [torch.cuda.Event(enable_timing=True) for _ in range(3)]
         self.checkpoints = Checkpoints(args) if args.save_dir is not None and groups.dp_group.rank() == 0 else None
         self.tokenizer, self.jobs = None, None
@@ -140,31 +133,45 @@ class ColocateRun:
             self.folder = Path(tempfile.mkdtemp(dir=root, prefix="35b-colocate-"))
             print(self.folder, flush=True)
             self.info = provenance(self.folder, args.model, args.task)
+            if args.ep_fp8_v10:
+                self.info["initial_fp8_refresh_ms"] = initial_ms
             self.tokenizer = AutoTokenizer.from_pretrained(args.model_dir, local_files_only=True, trust_remote_code=False)
-            self.jobs = schedule(logical_jobs(args, self.tokenizer), self.records, args)
+            self.jobs = schedule(logical_jobs(args, self.tokenizer), self.records, args, self.cursor, self.optimizer.opt.step)
 
     def generate(self, prompts: list[torch.Tensor], greedy: bool) -> tuple[list[tuple], float]:
         """背景：64条逻辑批每副本采32条，较大逻辑批每副本每波采64条。
         前因：不同提示长度不能在递推前左填充，训练也不能在波之间修改权重。
-        过程：单批按行均分，多批按相邻两批分配，按原批边界收集词号和概率。
-        后果：每个模式只捕获一张固定行数的图，原始判分行序保持不变。
+        过程：固定图按原批运行，缩批图在同一缓存上串行运行两种模式。
+        后果：每次采样均恢复原始判分顺序，重建图的预热不消耗续训随机流。
         """
         from b300_rollout import capture, rollout
 
         dp, tp = self.groups.dp_group, self.groups.tp_group
         stride = 1 if len(prompts) == 1 else 2
+        local = prompts[0].chunk(2)[dp.rank()] if stride == 1 else prompts[dp.rank()]
         results, setup = [], 0.
-        for i in range(0, len(prompts), stride):
-            local = prompts[i].chunk(2)[dp.rank()] if stride == 1 else prompts[i + dp.rank()]
-            if greedy not in self.graphs:
-                start = time.perf_counter()
+        if greedy not in self.graphs:
+            start = time.perf_counter()
+            if self.arena is not None:
+                slots = min(self.slots, len(local)) if greedy else self.slots
+                self.graphs[greedy] = ShrinkingDecoder(self.w, self.cfg, self.sampler, slots, greedy, arena=self.arena)
+            else:
                 self.graphs[greedy] = capture(local, self.w, self.cfg, tp, greedy, self.sampler)
-                torch.cuda.synchronize()
-                setup = (time.perf_counter() - start) * 1000
-            ids, old = rollout(self.graphs[greedy], local, self.w, self.cfg, tp, self.args.response, greedy, self.events)
-            words = gather_responses(ids, dp).chunk(stride)
-            logp = gather_responses(old, dp).chunk(stride)
-            results.extend(zip(words, logp, strict=True))
+            if not greedy and self.resume_rng is not None:
+                torch.cuda.set_rng_state(self.resume_rng)
+                self.resume_rng = None
+            torch.cuda.synchronize()
+            setup = (time.perf_counter() - start) * 1000
+        decoder = self.graphs[greedy]
+        if self.arena is not None:
+            results = shrink_outputs(decoder, prompts, dp, self.args, self.rules)
+        else:
+            for i in range(0, len(prompts), stride):
+                wave = local if stride == 1 else prompts[i + dp.rank()]
+                ids, old = rollout(decoder, wave, self.w, self.cfg, tp, self.args.response, greedy, self.events)
+                words = gather_responses(ids, dp).chunk(stride)
+                logp = gather_responses(old, dp).chunk(stride)
+                results.extend((x, y, None) for x, y in zip(words, logp, strict=True))
         torch.cuda.synchronize()
         return results, setup
 
@@ -174,10 +181,10 @@ class ColocateRun:
         后果：留出集补齐行不计分，评估不建立训练微批。
         """
         items, waves = [], []
-        for i, (prompt, (words, logp)) in enumerate(zip(prompts, outputs, strict=True)):
+        for i, (prompt, (words, logp, limits)) in enumerate(zip(prompts, outputs, strict=True)):
             if self.rank == 0:
                 result, lengths, adv = judge(self.tokenizer, words, groups[i], greedy, self.cfg["eos_token_id"],
-                                             self.args.task, self.args.adv_mode)
+                                             self.args.task, self.args.adv_mode, limits)
                 items.extend(result)
             elif not greedy:
                 lengths, adv = words.new_empty(BATCH), logp.new_empty(BATCH)
@@ -188,26 +195,41 @@ class ColocateRun:
         return items, waves
 
     def step(self, waves: list[Responses], row: dict) -> None:
-        """背景：同一策略版本的所有波共享一次学习率和梯度裁剪。
-        前因：跳步不能推进学习率，也不应计入前反向或权重刷新时间。
-        过程：先汇合并规划，按真实版本号训练，更新后才执行可选的指纹检查。
-        后果：日志同时报告原始分母、实际有效词、两侧负载和零跨角色刷新耗时。
-        """
+        """背景：同一次采样的所有题使用同一旧策略。前因：先更新再冻结会污染后续概率比。
+        过程：先按题拆分并冻结全部计划，按提交步号调度学习率，每次写回后检查原精度分片。
+        后果：同分或全截断批不推进版本，最后一次有效更新后只需刷新一次采样影子。"""
+        from b300_mesh import refresh_fp8
+
         args = self.args
         before = time.perf_counter()
-        plan = plan_training(waves, self.groups.dp_group, args.prune_zero_adv, args.max_train_tokens)
-        lr = learning_rate(row["version"] + 1, args.updates or args.steps, args.lr, args.lr_schedule,
-                           args.warmup_updates, args.min_lr)
+        groups = split_minibatches(waves, args.ppo_minibatches, GROUP)
+        plans = [plan_training(g, self.groups.dp_group, args.prune_zero_adv, args.max_train_tokens, args.packed_train)
+                 for g in groups]
+        train_temp = args.temperature if args.match_temperature else 1.0
+        policy = Policy(train_temp, args.ppo_clip_low, args.ppo_clip_high, args.packed_attn)
         torch.cuda.synchronize()
         start = time.perf_counter()
-        stats = train_colocated(plan, self.optimizer, self.cfg, self.trainer, args.tis, lr, args.grad_clip)
+        multi = len(plans) > 1
+        frozen = [freeze_logpi(p, self.w, self.cfg, self.trainer, policy) for p in plans] if multi else [None]
+        rows, verify = [], 0.
+        for plan, old in zip(plans, frozen, strict=True):
+            step = self.optimizer.opt.step
+            if step == self.total:
+                break
+            lr = learning_rate(step + 1, self.total, args.lr, args.lr_schedule, args.warmup_updates, args.min_lr)
+            stats = train_colocated(plan, self.optimizer, self.cfg, self.trainer, args.tis or multi, lr,
+                                    args.grad_clip, policy, old)
+            assert stats["optimizer_step"] == step + int(stats["updated"]), "更新步号不连续"
+            rows.append(stats)
+            if stats["updated"] and self.checks:
+                torch.cuda.synchronize()
+                verify += sum(check.check(check.seq + 1) for check in self.checks)
         torch.cuda.synchronize()
-        elapsed = (time.perf_counter() - start) * 1000 if stats["updated"] else 0.
-        assert stats["optimizer_step"] == row["version"] + int(stats["updated"]), "采样与更新步号不连续"
-        verify = 0.
-        if stats["updated"]:
-            verify = sum(check.check(stats["optimizer_step"] + 1) for check in self.checks)
+        stats = minibatch_summary(rows) if multi else rows[0]
+        elapsed = (time.perf_counter() - start) * 1000 - verify if stats["active"] else 0.
         row.update(stats, plan_ms=(start - before) * 1000, train_ms=elapsed, refresh_ms=0., verify_ms=verify)
+        if args.ep_fp8_v10:
+            row["fp8_refresh_ms"] = refresh_fp8(self.sampler) if stats["updated"] else 0.
 
     def save(self, phase: str, scores: dict | None) -> None:
         """背景：零号副本有完整四卡模型，只有全局零号进程有评分。
@@ -217,7 +239,7 @@ class ColocateRun:
         """
         if self.checkpoints is not None:
             step = self.optimizer.opt.step
-            request = self.rank == 0 and (scores is not None or not self.args.evaluate)
+            request = self.rank == 0 and (scores is not None or not self.args.evaluate or self.args.eval_split != "val")
             meta = self.checkpoints.request(step, phase, scores) if request else None
             self.checkpoints.save(self.w, self.groups.tp_group, meta)
 
@@ -240,6 +262,7 @@ class ColocateRun:
                        rollout_ms=(generated - start) * 1000 - setup, judge_ms=(time.perf_counter() - generated) * 1000)
             if not greedy:
                 self.step(waves, row)
+                self.cursor += 1
             scores = None
             if self.rank == 0:
                 row.update(reward=sum(x["reward"] for x in items) / len(items), total_ms=(time.perf_counter() - start) * 1000 - setup)
@@ -252,9 +275,14 @@ class ColocateRun:
                     scores = record_eval(self.pending, dict(row, items=items), self.args)
                     if scores is not None:
                         self.evaluation[item[0]] = scores
-            if greedy:
+            if greedy and self.args.eval_split == "val":
                 self.save(item[0], scores)
-        if not self.args.evaluate:
+            if not greedy and self.args.save_state_dir:
+                interval = self.args.eval_every
+                last = self.cursor == self.args.steps or self.optimizer.opt.step == self.total
+                if last or interval and self.optimizer.opt.step // interval > version // interval:
+                    save_state(self.args.save_state_dir, self.optimizer, self.cursor, self.args)
+        if not self.args.evaluate or self.args.eval_split != "val":
             self.save("after", None)
         self.finish()
 
@@ -270,9 +298,13 @@ class ColocateRun:
         peaks = peak.new_empty(WORLD)
         dist.all_gather_single(peaks, peak)
         for decoder in self.graphs.values():
-            decoder.graph.reset()
+            if self.arena is None:
+                decoder.graph.reset()
+            else:
+                for bucket in decoder.graphs.values():
+                    bucket.graph.reset()
         if self.rank == 0:
-            steps = sum(r["phase"] == "train" for r in self.records)
+            steps = self.cursor
             updates = self.optimizer.opt.step
             self.info.update(flags=vars(self.args), steps=steps, updates=updates, evaluation=self.evaluation,
                              shard_bytes=self.wire.nbytes, peak_bytes=peaks.tolist(), replicas=replicas,

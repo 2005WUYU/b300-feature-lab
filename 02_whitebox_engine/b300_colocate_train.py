@@ -17,7 +17,9 @@ import torch.nn.functional as F
 
 from ablation import v0, v9
 from b300_colocate import ColocateAdam, Responses, balance_dp2_sequences, plan_microbatches, prune_zero_advantage
+from b300_grpo_head import LOWER, UPPER, ppo_terms, selected_logpi
 from b300_optim import HEAD
+from b300_packed import PackedBatch, pack_batches, packed_backward, packed_logpi
 from b300_tp import Weights
 
 if TYPE_CHECKING:
@@ -41,10 +43,20 @@ class TrainPlan:
     denominator: int
     counts: tuple[int, int]
     loads: tuple[int, int]
-    batches: list[Microbatch]
+    batches: list[Microbatch | PackedBatch]
 
 
-def pack_sequences(waves: list[Responses], dp_rank: int, denominator: int, max_tokens: int) -> TrainPlan:
+@dataclass(frozen=True)
+class Policy:
+    """冻结和反传共用相同的温度、两侧裁剪宽度与注意力实现。"""
+    temperature: float = 1.0
+    low: float = 0.0
+    high: float = 0.0
+    backend: str = "auto"
+
+
+def pack_sequences(waves: list[Responses], dp_rank: int, denominator: int, max_tokens: int,
+                   packed: bool = False) -> TrainPlan:
     """背景：长逻辑批里相邻提示的长度可能不同。前因：固定取最后几列会错配短提示的标签。
     过程：用每行的提示长度减一定位首个预测，再按提示加有效回答减一的长度分配和装批。
     后果：前向只用微批所需宽度，所有有效目标都有且只有一个对应隐藏状态。
@@ -59,17 +71,22 @@ def pack_sequences(waves: list[Responses], dp_rank: int, denominator: int, max_t
     counts = (len(lanes[0]), len(lanes[1]))
     loads = (sum(spans[i] for i in lanes[0]), sum(spans[i] for i in lanes[1]))
     local = lanes[dp_rank]
-    indices = plan_microbatches([spans[i] for i in local], max_tokens)
-    if not indices:
+    if not local:
         return TrainPlan(denominator, counts, loads, [])
+    words = torch.cat([b.words for b in waves])  # [B,S | 512,384 | int64 | 回答词序]
+    logp = torch.cat([b.logp for b in waves])  # [B,S | 512,384 | fp32 | 采样对数概率]
+    advantage = torch.cat([b.advantage for b in waves])  # [B | 512 | fp32 | 已判分的逐行优势]
+    if packed:
+        prompts = [p for b in waves for p in b.prompt.unbind()]
+        ids = lengths.new_tensor(local)
+        packs = pack_batches([prompts[i] for i in local], words[ids], lengths[ids], logp[ids], advantage[ids], max_tokens)
+        return TrainPlan(denominator, counts, loads, list(packs))
+    indices = plan_microbatches([spans[i] for i in local], max_tokens)
     pieces = []
     for b in waves:
         ids = torch.cat((b.prompt, b.words[:, :-1]), dim=1)  # [B,T | 64,596 | int64 | 最后一个回答词不输入]
         pieces.append(F.pad(ids, (0, width - b.prompt.size(1))))
     inputs = torch.cat(pieces)  # [B,T | 512,601 | int64 | 各提示从第0列开始]
-    words = torch.cat([b.words for b in waves])  # [B,S | 512,384 | int64 | 回答词序]
-    logp = torch.cat([b.logp for b in waves])  # [B,S | 512,384 | fp32 | 采样对数概率]
-    advantage = torch.cat([b.advantage for b in waves])  # [B | 512 | fp32 | 已判分的逐行优势]
     columns = torch.arange(words.size(1), device=words.device)
     batches = []
     for rows in indices:
@@ -84,7 +101,8 @@ def pack_sequences(waves: list[Responses], dp_rank: int, denominator: int, max_t
     return TrainPlan(denominator, counts, loads, batches)
 
 
-def plan_training(waves: list[Responses], dp: dist.ProcessGroup, prune: bool, max_tokens: int) -> TrainPlan:
+def plan_training(waves: list[Responses], dp: dist.ProcessGroup, prune: bool, max_tokens: int,
+                  packed: bool = False) -> TrainPlan:
     """背景：判分后八卡均有相同的回答，每个TP组内又有四份相同的长度。
     前因：整批长度直接跨组求和会多算一倍，若按本地有效行决定跳步又会死锁。
     过程：每波按行号奇偶只贡献一次长度，先在DP对求和，再检查全批并按选项剪枝。
@@ -102,62 +120,140 @@ def plan_training(waves: list[Responses], dp: dist.ProcessGroup, prune: bool, ma
         kept = [prune_zero_advantage(b.prompt, b.words, b.logp, b.lengths, b.advantage) for b in waves]
         assert sum(n for _, n in kept) == denominator, "剪枝前有效词数与DP分母不一致"
         waves = [batch for batch, _ in kept]
-    return pack_sequences(waves, dp.rank(), denominator, max_tokens)
+    return pack_sequences(waves, dp.rank(), denominator, max_tokens, packed)
 
 
-def accumulate(plan: TrainPlan, w: Weights, cfg: dict, mesh: Mesh, tis: bool) -> tuple[torch.Tensor | None, torch.Tensor]:
-    """背景：两个TP组的本地词数不同，策略头在每个微批显式给出两路梯度。
-    前因：按局部词数取平均会让短序列副本权重过大，空副本没有隐藏状态。
-    过程：逐批传同一全局分母，立即反传隐藏梯度，单独累加输出头的FP32梯度。
-    后果：最后一个微批之后才允许跨副本通信，空侧用空标记请求零梯度。
-    """
-    from b300_train import LOWER, UPPER, forward, policy_head, policy_head_fast
+@torch.no_grad()
+def freeze_logpi(plan: TrainPlan, w: Weights, cfg: dict, mesh: Mesh, policy: Policy) -> list[torch.Tensor]:
+    """背景：每个副本在剪枝后拥有不同的有效词序。前因：按原行号冻结会混淆变长段。
+    过程：逐个复用反传计划和原精度模型，只保存回答词的概率。后果：更新后仍能对齐每个旧策略词。"""
+    from b300_train import forward
 
-    head_cfg, dw = v9 if tis else v0, None
-    metrics = w[HEAD].new_zeros(6, dtype=torch.float64)  # [F | 6 | fp64 | 损失和、漂移和、越界数、词数、峰值、微批数]
-    metrics[5] = len(plan.batches)
+    frozen = []
     for b in plan.batches:
-        output = forward(b.inputs, w, cfg, mesh.group, plan=mesh)
-        hidden = output[b.row, b.position]
-        with torch.no_grad():
-            if mesh.head_lib is None:
-                pi, dx, grad = policy_head(hidden, w[HEAD], b.labels, b.old, b.advantage, mesh.group,
-                                           head_cfg, plan.denominator)
-            else:
-                pi, dx, grad = policy_head_fast(hidden, w[HEAD], b.labels, b.old, b.advantage, mesh.group,
-                                                head_cfg, mesh.head_lib, plan.denominator)
-            dw = grad if dw is None else dw.add_(grad)
-            ratio = pi - b.old
-            scale = ratio.clamp(math.log(LOWER), math.log(UPPER)).exp() if tis else 1.0
-            metrics[0] -= (pi * b.advantage * scale).sum()
-            metrics[1] += ratio.abs().sum()
-            metrics[2] += ((ratio < math.log(LOWER)) | (ratio > math.log(UPPER))).sum()
-            metrics[3] += len(pi)
-            metrics[4] = torch.maximum(metrics[4], ratio.abs().amax())
-        hidden.backward(dx.bfloat16())
-        del hidden, output, dx, grad
+        if isinstance(b, PackedBatch):
+            pi = packed_logpi(b, w, cfg, mesh, policy.backend, policy.temperature)
+        else:
+            h = forward(b.inputs, w, cfg, mesh.group, plan=mesh)[b.row, b.position]
+            pi = selected_logpi(h, w[HEAD], b.labels, mesh.group, policy.temperature, mesh.head_lib)
+            del h
+        frozen.append(pi)
+    return frozen
+
+
+def rectangular_backward(b: Microbatch, w: Weights, cfg: dict, mesh: Mesh, denominator: int, tis: bool,
+                         policy: Policy, frozen: torch.Tensor | None) -> tuple[torch.Tensor, torch.Tensor]:
+    """背景：矩形输入也有逐行不同的首预测列。前因：填充行没有目标概率。
+    过程：仅抽取有效前驱，两个策略头共用全局分母和冻结概率。后果：原始默认调用保持不变。"""
+    from b300_train import forward, policy_head, policy_head_fast
+
+    hidden = forward(b.inputs, w, cfg, mesh.group, plan=mesh)[b.row, b.position]
+    with torch.no_grad():
+        args = (hidden, w[HEAD], b.labels, b.old, b.advantage, mesh.group, v9 if tis else v0)
+        tail = (policy.temperature, frozen, policy.low, policy.high)
+        if frozen is None and policy.temperature == 1 and policy.low == policy.high == 0:
+            tail = ()
+        if mesh.head_lib is None:
+            pi, dx, grad = policy_head(*args, denominator, *tail)
+        else:
+            pi, dx, grad = policy_head_fast(*args, mesh.head_lib, denominator, *tail)
+    hidden.backward(dx.bfloat16())
+    return pi, grad
+
+
+@torch.no_grad()
+def add_metrics(metrics: torch.Tensor, pi: torch.Tensor, rollout: torch.Tensor, advantage: torch.Tensor,
+                tis: bool, policy: Policy, frozen: torch.Tensor | None) -> None:
+    """背景：旧策略偏离采样与新策略偏离旧策略是两种误差。前因：混用会误报截断比例。
+    过程：按有符号掩码累计目标和梯度有效数，两个绝对漂移分开累加。
+    后果：仅在两副本统计汇合后归一化，微批内无需读回标量。"""
+    ratio = pi - rollout
+    drift = ratio.abs() if frozen is None else (pi - frozen).abs()
+    if policy.low or frozen is not None:
+        r, corrected, clipped = ppo_terms(pi, rollout, advantage, tis, frozen, policy.low, policy.high)
+        effective = torch.where(clipped, r.clamp(1 - policy.low, 1 + policy.high), r)
+        metrics[0] -= (effective.masked_fill(advantage == 0, 0.) * corrected).sum()
+        metrics[6] += clipped.sum()
+        metrics[7] += (~clipped & (advantage != 0) & (r != 0)).sum()
+    else:
+        scale = ratio.clamp(math.log(LOWER), math.log(UPPER)).exp() if tis else 1.0
+        metrics[0] -= (pi * advantage * scale).sum()
+    metrics[1] += drift.sum()
+    metrics[2] += ((ratio < math.log(LOWER)) | (ratio > math.log(UPPER))).sum()
+    metrics[3] += len(pi)
+    metrics[4] = torch.maximum(metrics[4], drift.amax())
+    if frozen is not None:
+        metrics[8] += (frozen - rollout).abs().sum()
+
+
+def accumulate(plan: TrainPlan, w: Weights, cfg: dict, mesh: Mesh, tis: bool, policy: Policy = Policy(),
+               old_logpi: list[torch.Tensor] | None = None) -> tuple[torch.Tensor | None, torch.Tensor]:
+    """背景：两种主干的词序不同。前因：按局部词数归一化会偏重短序列副本。
+    过程：按计划逐包取冻结概率，以同一全局分母反传，手工累加FP32词表梯度。
+    后果：最后一包之后才跨副本通信，空侧用空标记请求零梯度。"""
+    metrics = w[HEAD].new_zeros(9, dtype=torch.float64)  # [F | 9 | fp64 | 目标、漂移、越界、词数、峰值、包数、截断、有效、行为漂移]
+    metrics[5] = len(plan.batches)
+    dw = None
+    previous = [None] * len(plan.batches) if old_logpi is None else old_logpi
+    for b, frozen in zip(plan.batches, previous, strict=True):
+        if isinstance(b, PackedBatch):
+            pi, grad = packed_backward(b, w, cfg, mesh, plan.denominator, tis, policy.backend,
+                                       temperature=policy.temperature, old_logpi=frozen,
+                                       ppo_clip_low=policy.low, ppo_clip_high=policy.high)
+            rollout, advantage = b.response_old_logp, b.response_adv
+        else:
+            pi, grad = rectangular_backward(b, w, cfg, mesh, plan.denominator, tis, policy, frozen)
+            rollout, advantage = b.old, b.advantage
+        dw = grad if dw is None else dw.add_(grad)
+        add_metrics(metrics, pi, rollout, advantage, tis, policy, frozen)
+        del grad
     return dw, metrics
 
 
 def train_colocated(plan: TrainPlan, optimizer: ColocateAdam, cfg: dict, mesh: Mesh,
-                    tis: bool, lr: float, grad_clip: float) -> dict:
+                    tis: bool, lr: float, grad_clip: float, policy: Policy = Policy(),
+                    old_logpi: list[torch.Tensor] | None = None) -> dict:
     """背景：调度按实际提交的更新次数推进。前因：局部空批次和全局无信号必须区分。
-    过程：全局无信号直接返回，否则先汇总两侧未归一化的统计量，再统一更新。
-    后果：损失使用原批分母，漂移只统计实际计算的回答词，两个副本的步号一致。
-    """
-    update = sum(plan.counts) > 0
-    stats = dict(denominator=plan.denominator, sequences=plan.counts, input_tokens=plan.loads, updated=update,
-                 learning_rate=lr if update else None, optimizer_step=optimizer.opt.step)
-    if not update:
-        return dict(stats, microbatches=(0, 0), loss=0., active=0, drift_max=0., drift_mean=0.,
-                    outside=0, global_l2=0.)
+    过程：全局无信号直接返回，否则先汇总两侧未归一化的统计量，再判定是否全部截断。
+    后果：跳步不修改动量，损失仍使用剪枝前分母，两个副本的步号一致。"""
+    stats = dict(denominator=plan.denominator, sequences=plan.counts, input_tokens=plan.loads, updated=False,
+                 learning_rate=None, optimizer_step=optimizer.opt.step, global_l2=0.)
+    ppo = policy.low > 0 or old_logpi is not None
+    if ppo:
+        stats.update(clip_frac=0., behavior_drift_mean=0.)
+    if not sum(plan.counts):
+        return dict(stats, microbatches=(0, 0), loss=0., active=0, drift_max=0., drift_mean=0., outside=0)
     dp = optimizer.groups.dp_group
-    dw, metrics = accumulate(plan, optimizer.weights, cfg, mesh, tis)
-    both = metrics.new_empty((2, 6))  # [D,F | 2,6 | fp64 | 每副本一行]
+    dw, metrics = accumulate(plan, optimizer.weights, cfg, mesh, tis, policy, old_logpi)
+    both = metrics.new_empty((2, len(metrics)))  # [D,F | 2,9 | fp64 | 每副本一行]
     dist.all_gather_single(both, metrics[None, :], group=dp)
-    loss, drift, outside, active = both[:, :4].sum(0).tolist()
-    assert math.isfinite(loss) and math.isfinite(drift) and 0 < active <= plan.denominator, "有效词或策略概率错误"
+    loss, drift, outside, active, _, _, clipped, signal, behavior = both.sum(0).tolist()
+    assert all(map(math.isfinite, (loss, drift, behavior))) and 0 < active <= plan.denominator, "有效词或策略概率错误"
+    stats.update(microbatches=both[:, 5].long().tolist(), loss=loss / plan.denominator, active=int(active),
+                 outside=int(outside), drift_max=both[:, 4].amax().item(), drift_mean=drift / active)
+    if ppo:
+        stats.update(clip_frac=clipped / active, behavior_drift_mean=(behavior if old_logpi is not None else drift) / active)
+        if not signal:
+            for p in optimizer.weights.values():
+                p.grad = None
+            return stats
     norm = optimizer.apply(dw, lr, grad_clip)
-    return dict(stats, optimizer_step=optimizer.opt.step, microbatches=both[:, 5].long().tolist(), global_l2=norm,
-                loss=loss / plan.denominator, active=int(active), outside=int(outside),
-                drift_max=both[:, 4].amax().item(), drift_mean=drift / active)
+    return dict(stats, updated=True, optimizer_step=optimizer.opt.step, global_l2=norm, learning_rate=lr)
+
+
+def minibatch_summary(rows: list[dict]) -> dict:
+    """背景：一个采样版本可产生多次或零次写回。前因：跳步、剪枝和截断使各批分母不同。
+    过程：按原分母加权损失，按计算词数加权漂移与截断率，记录每批及最后一次更新的范数。
+    后果：外层调度取得实际步数，训练日志可还原每次学习率和裁剪结果。"""
+    updates = [r for r in rows if r["updated"]]
+    denominator = sum(r["denominator"] for r in rows)
+    active = sum(r["active"] for r in rows)
+    stats = dict(updates[-1] if updates else rows[-1])
+    stats.update(minibatches=rows, num_updates=len(updates), denominator=denominator, active=active,
+                 loss=sum(r["loss"] * r["denominator"] for r in rows) / denominator,
+                 drift_max=max(r["drift_max"] for r in rows), outside=sum(r["outside"] for r in rows))
+    for key in ("sequences", "input_tokens", "microbatches"):
+        stats[key] = [sum(r[key][i] for r in rows) for i in range(2)]
+    for key in ("drift_mean", "behavior_drift_mean", "clip_frac"):
+        stats[key] = sum(r[key] * r["active"] for r in rows) / max(active, 1)
+    return stats

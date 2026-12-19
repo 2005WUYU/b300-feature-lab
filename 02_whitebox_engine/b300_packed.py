@@ -215,7 +215,7 @@ def packed_hidden(pack: PackedBatch, w: Weights, cfg: dict, mesh: Mesh, backend:
     """背景：每个DP副本独立执行TP4和EP4。前因：沿用全局组会混合不同副本的轨迹。
     过程：在本地Mesh中依次做注意力、两次残差和紧凑专家，保留可导复制边界。
     后果：输出每个输入词的最终隐藏值，外部可注入嵌入用于独立梯度核验。"""
-    from b300_ep_grad import bind_grad
+    from b300_ep_grad import bind_grad, fast_routed
     from b300_mesh import _exchange, skip
     from b300_tp import embed
 
@@ -239,16 +239,33 @@ def packed_hidden(pack: PackedBatch, w: Weights, cfg: dict, mesh: Mesh, backend:
         y = _exchange(y, mesh, False)
         x, norm = skip(x, y, w[prefix + "post_attention_layernorm.weight"], mesh)
         local = _exchange(norm[0], mesh, True)
-        routed = compact_routed(local, mesh.shards[i], mesh.grad, mesh.side, mesh.train_ar, stats)
+        if torch.is_grad_enabled():
+            routed = compact_routed(local, mesh.shards[i], mesh.grad, mesh.side, mesh.train_ar, stats)
+        else:
+            # 冻结旧策略时不存激活，跳过每层读取有效行数的主机同步。
+            routed = fast_routed(local, mesh.shards[i], mesh.grad, mesh.side, mesh.train_ar)
         contribution = _exchange(routed, mesh, False).unsqueeze(0)
         key = "norm.weight" if i + 1 == len(kinds) else f"layers.{i + 1}.input_layernorm.weight"
         x, norm = skip(x, contribution, w[key], mesh)
     return norm[0]
 
 
+@torch.no_grad()
+def packed_logpi(pack: PackedBatch, w: Weights, cfg: dict, mesh: Mesh, backend: str = "auto",
+                 temperature: float = 1.0) -> Tensor:
+    """背景：同一批回答可触发多次更新。前因：采样概率不能代替更新前的训练策略。
+    过程：沿用整包前向和回答前驱，只求选中词概率。后果：反传与冻结结果逐词同序。"""
+    from b300_grpo_head import selected_logpi
+
+    hidden = pack.gather(packed_hidden(pack, w, cfg, mesh, backend))
+    return selected_logpi(hidden, w["lm_head.weight"], pack.response_labels, mesh.group, temperature, mesh.head_lib)
+
+
 def packed_backward(pack: PackedBatch, w: Weights, cfg: dict, mesh: Mesh, total_tokens: int | None = None,
                     tis: bool = False, backend: str = "auto",
-                    stats: list[CompactRouted] | None = None) -> tuple[Tensor, Tensor]:
+                    stats: list[CompactRouted] | None = None, temperature: float = 1.0,
+                    old_logpi: Tensor | None = None, ppo_clip_low: float = 0.0,
+                    ppo_clip_high: float = 0.0) -> tuple[Tensor, Tensor]:
     """背景：独立输出头手工分块求导，主干由自动微分求导。
     前因：按包长归一化会放大短包，按末尾切片会错配多个提示。
     过程：显式取回答前驱，以整个更新的回答数归一化，回传BF16隐藏梯度。
@@ -263,9 +280,10 @@ def packed_backward(pack: PackedBatch, w: Weights, cfg: dict, mesh: Mesh, total_
     with torch.no_grad():
         args = (hidden, w["lm_head.weight"], pack.response_labels, pack.response_old_logp,
                 pack.response_adv, mesh.group, v9 if tis else v0)
+        policy = (total_tokens, temperature, old_logpi, ppo_clip_low, ppo_clip_high)
         if mesh.head_lib is None:
-            logpi, dx, dw = policy_head(*args, total_tokens)
+            logpi, dx, dw = policy_head(*args, *policy)
         else:
-            logpi, dx, dw = policy_head_fast(*args, mesh.head_lib, total_tokens)
+            logpi, dx, dw = policy_head_fast(*args, mesh.head_lib, *policy)
     hidden.backward(dx.bfloat16())
     return logpi, dw

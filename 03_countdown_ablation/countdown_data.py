@@ -55,6 +55,7 @@ Answer: Each box has 6 + 4 = 10 pens. Three boxes have 3 * 10 = 30 pens.
 """
 GSM_TRAIN, GSM_TEST = 7473, 1319
 QUESTIONS = BATCH // GROUP
+NEXT_PROBLEM = "\nProblem:"
 
 
 def batches(args: argparse.Namespace, tokenizer: object) -> list[tuple]:
@@ -151,13 +152,13 @@ def gsm_batches(args: argparse.Namespace, tokenizer: object, budget: int) -> lis
     return [("before", b) for b in checks] + jobs + [("after", b) for b in checks]
 
 
-def completion(tokenizer: object, ids: list[int], eos: int, gsm: bool) -> tuple[str, int]:
+def completion(tokenizer: object, ids: list[int], eos: int, gsm: bool, math: bool = False) -> tuple[str, int]:
     """背景：长回答可能在结束标签后继续生成下一题，GSM8K还接受井号答案。
     前因：逐词解码所有前缀开销随长度平方增长，数值结束前不可提前停止。
-    过程：原短答保留逐词判定，长答在首个EOS前二分查找闭标签或井号答案行末。
-    后果：保留终止词对应的训练概率，GSM8K数值判分剔除特殊结束词。
+    过程：原短答保留逐词判定，长答在首个EOS前二分查找结束标记，竞赛题只查下一题。
+    后果：保留终止词对应的训练概率，中间答案框不会提前结束推理。
     """
-    if not gsm and len(ids) <= 96:
+    if not gsm and not math and len(ids) <= 96:
         for length in range(1, len(ids) + 1):
             text = tokenizer.decode(ids[:length], skip_special_tokens=False)
             if "</answer>" in text or ids[length - 1] == eos:
@@ -165,38 +166,56 @@ def completion(tokenizer: object, ids: list[int], eos: int, gsm: bool) -> tuple[
         return text, length
     stop = ids.index(eos) + 1 if eos in ids else len(ids)
     text = tokenizer.decode(ids[:stop], skip_special_tokens=False)
-    if "</answer>" in text or gsm and "\n" in text.partition("####")[2]:
+    marker = NEXT_PROBLEM if math else "</answer>"
+    if marker in text or gsm and "\n" in text.partition("####")[2]:
         lo, hi = 1, stop
         while lo < hi:
             mid = (lo + hi) // 2
             prefix = tokenizer.decode(ids[:mid], skip_special_tokens=False)
-            if "</answer>" in prefix or gsm and "\n" in prefix.partition("####")[2]:
+            if marker in prefix or gsm and "\n" in prefix.partition("####")[2]:
                 hi = mid
             else:
                 lo = mid + 1
         stop = lo
         text = tokenizer.decode(ids[:stop], skip_special_tokens=False)
-    if gsm and ids[stop - 1] == eos:
+    if (gsm or math) and ids[stop - 1] == eos:
         text = tokenizer.decode(ids[:stop - 1], skip_special_tokens=False)
+    if math:
+        text = text.partition(NEXT_PROBLEM)[0]
     return text, stop
 
 
 def judge(tokenizer: object, tokens: torch.Tensor, batch: list, greedy: bool, eos: int,
-          task: str = "countdown", adv_mode: str = "grpo") -> tuple:
+          task: str = "countdown", adv_mode: str = "grpo", limits: torch.Tensor | None = None) -> tuple:
     """背景：64×96个词中有若干位于答案结束标签之后。
     前因：把截断后的新问题一起判分会误判，并且污染该组的优势。
     过程：保留第一个结束标记所在的最短前缀，逐行记录索引和奖励，仅训练计算组内优势。
     后果：尾批重复项不入评估分母，同分训练组的每个位置梯度为0。
     """
     items, lengths, rewards = [], [], []
+    sizes = limits.tolist() if limits is not None else None
+    if task == "hard_math":
+        from hard_math_data import verify
     for i, ids in enumerate(tokens.tolist()):
         j = i if greedy else i // GROUP
         if j >= len(batch):
             break
         index, _, row, overlap = batch[j]
-        text, length = completion(tokenizer, ids, eos, task == "gsm8k")
-        reward = gsm8k(text, row["answer"]) if task == "gsm8k" else countdown(text, row["nums"], row["target"])
+        if sizes is not None:
+            ids = ids[:sizes[i]]
+        if task == "hard_math" and sizes is not None:
+            length = len(ids)
+            answer = ids[:-1] if ids[-1] == eos else ids
+            text = tokenizer.decode(answer, skip_special_tokens=False).partition(NEXT_PROBLEM)[0]
+        else:
+            text, length = completion(tokenizer, ids, eos, task == "gsm8k", task == "hard_math")
+        if task == "hard_math":
+            reward = float(verify(text, row.answer))
+        else:
+            reward = gsm8k(text, row["answer"]) if task == "gsm8k" else countdown(text, row["nums"], row["target"])
         items.append(dict(index=index, reward=reward, text=text, length=length, overlap=overlap))
+        if task == "hard_math":
+            items[-1].update(source=row.source, source_index=row.index)
         lengths.append(length)
         rewards.append(reward)
     if greedy:

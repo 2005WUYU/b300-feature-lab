@@ -65,6 +65,8 @@ def ppo_terms(logpi: torch.Tensor, rollout: torch.Tensor, advantage: torch.Tenso
     baseline = rollout if old_logpi is None else old_logpi.detach()  # [C | 2048 | fp32 | 固定旧策略]
     ratio = (logpi - baseline).exp()  # [C | 2048 | fp32 | 逐词概率比]
     clipped = ((advantage > 0) & (ratio > 1 + high)) | ((advantage < 0) & (ratio < 1 - low))
+    if old_logpi is not None and low == high == 0:
+        clipped = torch.zeros_like(clipped)
     if tis and old_logpi is not None:
         drift = baseline - rollout  # [C | 2048 | fp32 | 冻结校正的对数比]
         advantage = advantage * drift.clamp(math.log(LOWER), math.log(UPPER)).exp()
@@ -79,7 +81,7 @@ def policy_weight(logpi: torch.Tensor, rollout: torch.Tensor, advantage: torch.T
     后果：两条路径共享逐行权重，乘概率减独热值即可得到原始分数梯度。
     """
     divisor = total if temperature == 1.0 else total * temperature
-    if ppo_clip_low > 0:
+    if ppo_clip_low > 0 or old_logpi is not None:
         ratio, corrected, clipped = ppo_terms(logpi, rollout, advantage, tis, old_logpi, ppo_clip_low, ppo_clip_high)
         return ratio.masked_fill(clipped | (advantage == 0), 0.0) * corrected / divisor
     weight = advantage / divisor  # [C | 2048 | fp32 | 整批分母]
@@ -99,7 +101,7 @@ def policy_metrics(logpi: torch.Tensor, rollout: torch.Tensor, advantage: torch.
     assert torch.isfinite(logpi).all().item(), "训练概率必须有限"
     log_ratio = logpi - rollout  # [E | 20067 | fp32 | 整批有效词]
     extra = {}
-    if low > 0:
+    if low > 0 or old_logpi is not None:
         ratio, corrected, clipped = ppo_terms(logpi, rollout, advantage, tis, old_logpi, low, high)
         effective = torch.where(clipped, ratio.clamp(1 - low, 1 + high), ratio)
         loss = -(effective.masked_fill(advantage == 0, 0.0) * corrected).mean().item()
@@ -110,6 +112,66 @@ def policy_metrics(logpi: torch.Tensor, rollout: torch.Tensor, advantage: torch.
         loss = -(logpi * advantage * factor).mean().item()
     outside = ((log_ratio < math.log(LOWER)) | (log_ratio > math.log(UPPER))).sum().item()
     return dict(extra, loss=loss, outside=outside)
+
+
+def online_stats(scores: torch.Tensor, local: torch.Tensor, group: dist.ProcessGroup, lib: ct.CDLL,
+                 temperature: float, stream: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """背景：冻结策略和反传都需要全局分母。前因：改变统计核会引入额外漂移。
+    过程：同一入口合并四片最大值、指数和及目标分数。后果：冻结时可跳过梯度矩阵。"""
+    rows = len(scores)
+    inv_temp = 1.0 / temperature
+    pack = torch.empty((3, rows), device=scores.device, dtype=torch.float32)  # [3,C | 3,2048 | fp32 | 本地三统计]
+    if temperature == 1.0:
+        code = lib.launch_grpo_stats(
+            scores.data_ptr(), local.data_ptr(), rows, SHARD,
+            pack[0].data_ptr(), pack[1].data_ptr(), pack[2].data_ptr(), stream,
+        )
+    else:
+        code = lib.launch_grpo_stats_temp(
+            scores.data_ptr(), local.data_ptr(), rows, SHARD,
+            pack[0].data_ptr(), pack[1].data_ptr(), pack[2].data_ptr(), inv_temp, stream,
+        )
+    if code:
+        raise RuntimeError(f"GRPO在线统计核失败{code}")
+    gathered = torch.empty((TP, 3, rows), device=scores.device, dtype=torch.float32)  # [4,3,C | 4,3,2048 | fp32 | 四卡汇总]
+    dist.all_gather_single(gathered, pack, group=group)
+    gmax = gathered[:, 0].amax(0)  # [C | 2048 | fp32 | 全局最大值]
+    gsum = (gathered[:, 1] * (gathered[:, 0] - gmax[None, :]).exp()).sum(0)  # [C | 2048 | fp32 | 全局指数和]
+    chosen = gathered[:, 2].sum(0) - gmax  # [C | 2048 | fp32 | 唯一持有卡贡献移位目标分数]
+    return gmax, gsum, chosen
+
+
+@torch.no_grad()
+def selected_logpi(hidden: torch.Tensor, head: torch.Tensor, labels: torch.Tensor, group: dist.ProcessGroup,
+                   temperature: float, lib: ct.CDLL | None = None) -> torch.Tensor:
+    """背景：多次更新前要固定原精度训练策略。前因：采样概率可能来自量化专家或另一温度。
+    过程：用与训练相同的分块和TP统计，只保留目标词的FP32对数概率。
+    后果：无需保存旧模型、完整词表、隐藏梯度或输出头梯度。"""
+    assert temperature > 0 and labels.shape == (len(hidden),) and len(head) == SHARD, "冻结策略输入错误"
+    result = hidden.new_empty(len(hidden), dtype=torch.float32)
+    if lib is not None and temperature != 1.0:
+        bind_temperature(lib)
+    for start in range(0, len(hidden), CHUNK):
+        part = slice(start, start + CHUNK)
+        local = (labels[part] - group.rank() * SHARD).contiguous()
+        scores = torch.mm(hidden[part], head.T, out_dtype=torch.float32)
+        if lib is not None:
+            stream = torch.cuda.current_stream(hidden.device).cuda_stream
+            _, total, chosen = online_stats(scores, local, group, lib, temperature, stream)
+        else:
+            if temperature != 1.0:
+                scores.div_(temperature)
+            maximum = scores.amax(1)
+            dist.all_reduce(maximum, op=dist.ReduceOp.MAX, group=group)
+            scores.sub_(maximum[:, None])
+            owns = (local >= 0) & (local < SHARD)
+            chosen = scores.gather(1, local.clamp(0, SHARD - 1)[:, None]).squeeze(1) * owns
+            stats = torch.stack((scores.exp_().sum(1), chosen))
+            dist.all_reduce(stats, group=group)
+            total, chosen = stats.unbind()
+        result[part] = chosen - total.log()
+        del scores
+    return result
 
 
 def policy_head_fast(
@@ -148,24 +210,7 @@ def policy_head_fast(
         rows = x.size(0)
         local = (labels[part] - offset).contiguous()  # [C | 2048 | int64 | 局部词号]
         scores = torch.mm(x, head.T, out_dtype=torch.float32)  # [C,V/4 | 2048,62080 | fp32 | 词表连续]
-        pack = torch.empty((3, rows), device=hidden.device, dtype=torch.float32)  # [3,C | 3,2048 | fp32 | 本地三统计]
-        if temperature == 1.0:
-            code = lib.launch_grpo_stats(
-                scores.data_ptr(), local.data_ptr(), rows, SHARD,
-                pack[0].data_ptr(), pack[1].data_ptr(), pack[2].data_ptr(), stream,
-            )
-        else:
-            code = lib.launch_grpo_stats_temp(
-                scores.data_ptr(), local.data_ptr(), rows, SHARD,
-                pack[0].data_ptr(), pack[1].data_ptr(), pack[2].data_ptr(), inv_temp, stream,
-            )
-        if code:
-            raise RuntimeError(f"GRPO在线统计核失败{code}")
-        gathered = torch.empty((TP, 3, rows), device=hidden.device, dtype=torch.float32)  # [4,3,C | 4,3,2048 | fp32 | 四卡汇总]
-        dist.all_gather_single(gathered, pack, group=group)
-        gmax = gathered[:, 0].amax(0)  # [C | 2048 | fp32 | 全局最大值]
-        gsum = (gathered[:, 1] * (gathered[:, 0] - gmax[None, :]).exp()).sum(0)  # [C | 2048 | fp32 | 全局指数和]
-        chosen = gathered[:, 2].sum(0) - gmax  # [C | 2048 | fp32 | 唯一持有卡贡献移位目标分数]
+        gmax, gsum, chosen = online_stats(scores, local, group, lib, temperature, stream)
         logpi[part] = chosen - gsum.log()
         frozen = None if old_logpi is None else old_logpi[part]  # [C | 2048 | fp32 | 同块旧策略]
         weight = policy_weight(logpi[part], rollout[part], advantage[part], total_tokens or tokens,

@@ -23,6 +23,7 @@ from multimem import BARRIER_MS, LIBRARY, tp4_sum
 from b300_infer import PREFIX, Weights
 from b300_decode_shared import shared_decode_fused
 from b300_ep_dsmem import route_dsmem
+import b300_ep_fp8
 from b300_ep_nvfp4 import LayerNvfp4, merge_v9, project_nvfp4, project_v9
 from prepare_assets import LAB
 
@@ -40,6 +41,7 @@ class Shard:
     hashes: dict[str, str]
     lib: ct.CDLL
     packed: LayerNvfp4 | None = None
+    fp8: object | None = None
 
 
 @dataclass
@@ -51,10 +53,8 @@ class Layout:
 
 
 def bind() -> ct.CDLL:
-    """背景：设备端输入、前缀和与多播目标都由PyTorch管理。
-    前因：未声明64位指针参数会截断地址。
-    过程：在调用或捕获前预先绑定CUDA入口。
-    后果：传播CUDA发射错误，无需从设备读取行数。
+    """背景：设备端输入、前缀和与多播目标都由PyTorch管理。前因：未声明64位指针参数会截断地址。
+    过程：在调用或捕获前预先绑定CUDA入口。后果：传播CUDA发射错误，无需从设备读取行数。
     """
     lib = ct.CDLL(str(LIB))
     ptr, size = ct.c_void_p, ct.c_int
@@ -68,10 +68,8 @@ def bind() -> ct.CDLL:
 
 
 def load_shard(folder: Path, rank: int, layer: int = 0) -> Shard:
-    """背景：每个路由专家的两个矩阵共3145728个BF16参数。
-    前因：在每张卡加载所有256个专家后再切分会虚增显存占用。
-    过程：先在文件中选本卡64个专家，只把命中的视图传到本卡并保留输入摘要。
-    后果：本片两组矩阵合计384MiB，共享专家不复制。
+    """背景：每个路由专家的两个矩阵共3145728个BF16参数。前因：在每张卡加载所有256个专家后再切分会虚增显存占用。
+    过程：先在文件中选本卡64个专家，只把命中的视图传到本卡并保留输入摘要。后果：本片两组矩阵合计384MiB，共享专家不复制。
     """
     assert 0 <= rank < TP and 0 <= layer < 40, "只支持35B的40层和单机EP4"
     index = json.loads((folder / "model.safetensors.index.json").read_text())["weight_map"]
@@ -98,10 +96,8 @@ def load_shard(folder: Path, rank: int, layer: int = 0) -> Shard:
 
 
 def warp_top8(mass: torch.Tensor, lib: ct.CDLL) -> tuple[torch.Tensor, torch.Tensor]:
-    """背景：门控线性层产生256列，原生FP32软最大后可能有多个权重同分。
-    前因：稳定排序保留集合但可能改变Top8的槽位顺序。
-    过程：每个Warp按阈值取8列，保留本机原生核的同分顺序。
-    后果：仅适用有限输入的连续FP32概率，返回FP32值和原始64位列号。
+    """背景：门控线性层产生256列，原生FP32软最大后可能有多个权重同分。前因：稳定排序保留集合但可能改变Top8的槽位顺序。
+    过程：每个Warp按阈值取8列，保留本机原生核的同分顺序。后果：仅适用有限输入的连续FP32概率，返回FP32值和原始64位列号。
     """
     n = mass.size(0)
     assert mass.shape == (n, 256) and mass.dtype == torch.float32 and mass.is_contiguous(), "需要256列FP32概率"
@@ -115,10 +111,8 @@ def warp_top8(mass: torch.Tensor, lib: ct.CDLL) -> tuple[torch.Tensor, torch.Ten
 
 
 def select(x: torch.Tensor, gate: torch.Tensor, lib: ct.CDLL | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-    """背景：门控权重与输入在4卡复制。
-    前因：本地Top8会错误增加专家数量，局部归一化会改变贡献。
-    过程：全体256列做FP32概率计算，保留8列，再归一化和舍入。
-    后果：每次重放随输入更新专家分布，保持与原生路由相同的计算顺序。
+    """背景：门控权重与输入在4卡复制。前因：本地Top8会错误增加专家数量，局部归一化会改变贡献。
+    过程：全体256列做FP32概率计算，保留8列，再归一化和舍入。后果：每次重放随输入更新专家分布，保持与原生路由相同的计算顺序。
     """
     assert x.is_contiguous() and x.ndim == 2 and x.size(1) == WIDTH, "需要连续的2048列隐藏值"
     assert x.is_cuda and x.dtype == torch.bfloat16 and x.get_device() == torch.cuda.current_device(), "需要本卡BF16"
@@ -135,10 +129,8 @@ def select(x: torch.Tensor, gate: torch.Tensor, lib: ct.CDLL | None = None) -> t
 
 
 def sorted_layout(ids: torch.Tensor, rank: int) -> Layout:
-    """背景：非本卡专家在排序后必须落到有效段之后。
-    前因：直接按全局专家编号排序时每片都要读取自己的动态起始位置。
-    过程：把其它编号统一映射到64，稳定排序并查找64个本地段的结束位置。
-    后果：正向表按专家分组，逆向表能查到原始Top8槽对应的本地行号。
+    """背景：非本卡专家在排序后必须落到有效段之后。前因：直接按全局专家编号排序时每片都要读取自己的动态起始位置。
+    过程：把其它编号统一映射到64，稳定排序并查找64个本地段的结束位置。后果：正向表按专家分组，逆向表能查到原始Top8槽对应的本地行号。
     """
     flat = ids.flatten().int() - rank * LOCAL  # [A | 72192 | int32 | 每词8个槽位]
     mask = (flat < 0) | (flat >= LOCAL)
@@ -151,10 +143,8 @@ def sorted_layout(ids: torch.Tensor, rank: int) -> Layout:
 
 
 def count_layout(ids: torch.Tensor, rank: int, lib: ct.CDLL) -> Layout:
-    """背景：每个块覆盖256个槽位，每卡只需区分64个目标专家。
-    前因：完整通用排序会处理其它卡的槽位，额外分配键和值的临时空间。
-    过程：用Warp内同值匹配计算局部序号，按专家和块顺序做一次整型前缀和。
-    后果：得到与稳定排序相同的有效行、结束位置和全量逆向表。
+    """背景：每个块覆盖256个槽位，每卡只需区分64个目标专家。前因：完整通用排序会处理其它卡的槽位，额外分配键和值的临时空间。
+    过程：用Warp内同值匹配计算局部序号，按专家和块顺序做一次整型前缀和。后果：得到与稳定排序相同的有效行、结束位置和全量逆向表。
     """
     tokens = ids.size(0)
     assert ids.shape == (tokens, TOP) and ids.dtype == torch.long and ids.is_contiguous(), "需要连续Top8索引"
@@ -178,8 +168,7 @@ def count_layout(ids: torch.Tensor, rank: int, lib: ct.CDLL) -> Layout:
 
 def shared(x: torch.Tensor, shard: Shard, fused: ct.CDLL | None = None) -> torch.Tensor | None:
     """背景：共享专家结果要归约。前因：4卡都加入会将贡献放大4倍。
-    过程：只在指定卡计算共享分支，单步解码开启融合时改走两核零SplitK路径。
-    后果：每词共享贡献恰好加入一次且与原生逐位一致。
+    过程：只在指定卡计算共享分支，单步解码开启融合时改走两核零SplitK路径。后果：每词共享贡献恰好加入一次且与原生逐位一致。
     """
     if shard.rank != shard.layer % TP:
         return None
@@ -194,8 +183,7 @@ def shared(x: torch.Tensor, shard: Shard, fused: ct.CDLL | None = None) -> torch
 
 def move(source: torch.Tensor, layout: Layout, lib: ct.CDLL, dispatch: bool,
          out: torch.Tensor | None = None) -> torch.Tensor:
-    """背景：同一图的有效行数由每轮Top8决定。
-    前因：读取最大容量末尾的门控值会引入旧结果或未初始化内容。
+    """背景：同一图的有效行数由每轮Top8决定。前因：读取最大容量末尾的门控值会引入旧结果或未初始化内容。
     过程：派发时按原行复制2048列，激活时仅消费512列门控及对应的值。
     后果：两次输出按最大容量预留，实际写入由设备端末尾偏移控制。
     """
@@ -268,9 +256,10 @@ def merge(rows: torch.Tensor, layout: Layout, prob: torch.Tensor, extra: torch.T
 @torch.no_grad()
 def local(x: torch.Tensor, shard: Shard, mode: str, dest: torch.Tensor,
           side: torch.cuda.Stream | None = None, dsmem: ct.CDLL | None = None,
-          route_gemm: bool = False, shared_lib: ct.CDLL | None = None, ep_v9: ct.CDLL | None = None) -> Layout:
+          route_gemm: bool = False, shared_lib: ct.CDLL | None = None, ep_v9: ct.CDLL | None = None,
+          decode: bool = True) -> Layout:
     """背景：路由每步变化。前因：64词压缩采样可在路由时直接生成片表。
-    过程：两条路径均在合并前等待共享侧流。后果：调用者仍只归约一次。
+    过程：仅解码用FP8原词直读，合并前等待共享侧流。后果：预填充保留原精度。
     """
     assert mode in MODES and dest.data_ptr() != x.data_ptr(), "不允许未知路径或覆盖输入"
     main = torch.cuda.current_stream()
@@ -278,7 +267,8 @@ def local(x: torch.Tensor, shard: Shard, mode: str, dest: torch.Tensor,
     if overlap:
         assert side.device == x.device and side != main, "侧流须独立且在本卡"
         side.wait_stream(main)
-        with torch.cuda.stream(side): extra = shared(x, shard, shared_lib)
+        with torch.cuda.stream(side):
+            extra = shared(x, shard, shared_lib)
     use_vector = mode != "torch"
     v9 = ep_v9 if shard.packed is not None and use_vector and x.size(0) == 64 else None
     work = x.new_empty((120,), dtype=torch.int32) if v9 is not None else None  # [J | 120 | i32 | 有效片表]
@@ -289,11 +279,21 @@ def local(x: torch.Tensor, shard: Shard, mode: str, dest: torch.Tensor,
     else:
         ids, prob = select(x, shard.weights["gate.weight"], shard.lib if mode == "warp" else None)
         layout = count_layout(ids, shard.rank, shard.lib) if mode in ("hist", "warp") else sorted_layout(ids, shard.rank)
-    rows = (project(x, layout, shard, use_vector) if v9 is None else
-            project_v9(x, layout.order, layout.ends, shard.packed, work, clustered, v9))
-    if overlap: main.wait_stream(side); extra.record_stream(main)
-    else: extra = shared(x, shard, shared_lib)
-    if v9 is None:
+    fp8 = shard.fp8 if decode and len(x) <= b300_ep_fp8.MAX_TOKENS else None
+    if fp8 is not None:
+        rows = b300_ep_fp8.project_fp8_v10(x, layout.order, layout.ends, fp8.layer, fp8.workspace.prefix(len(x)), bm=16)
+    elif v9 is not None:
+        rows = project_v9(x, layout.order, layout.ends, shard.packed, work, clustered, v9)
+    else:
+        rows = project(x, layout, shard, use_vector)
+    if overlap:
+        main.wait_stream(side)
+        extra.record_stream(main)
+    else:
+        extra = shared(x, shard, shared_lib)
+    if fp8 is not None:
+        b300_ep_fp8.combine_fp8_v10(rows, layout.inverse, prob, extra, dest, fp8.layer.lib)
+    elif v9 is None:
         merge(rows, layout, prob, extra, dest, shard.lib, use_vector)
     else:
         merge_v9(rows, layout.inverse, prob, extra, dest, v9)

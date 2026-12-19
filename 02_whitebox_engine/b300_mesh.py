@@ -9,6 +9,7 @@ import ctypes as ct
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import time
 
 from safetensors import safe_open
 import torch
@@ -19,6 +20,7 @@ from ablation import TP
 from b300_ep import Exchange, Shard, WIDTH, allocate, bind, count_layout, local, reduce, select, shared
 from b300_infer import CAPACITY, EPS, HEAD, PREFIX, ROTARY, THETA, VOCAB, Cache, Weights, delta, full_attention, rms
 from b300_ep_grad import fast_routed
+from b300_ep_fp8 import DecodeFp8, MAX_TOKENS, allocate_workspace, bind_fp8, pack_layer
 from b300_ep_nvfp4 import LayerNvfp4
 from b300_decode import DecodePlan
 from b300_fusion import Fusion, skip_norm
@@ -140,6 +142,30 @@ def assemble_mesh(w: Weights, group: dist.ProcessGroup, packed: list[LayerNvfp4]
     return Mesh(group, layers, {})
 
 
+@torch.no_grad()
+def refresh_fp8(mesh: Mesh) -> float:
+    """背景：采样和训练共享原始分片。前因：替换量化地址会使既有图读到旧版本。
+    过程：首次量化40层并分配一份临时区，以后在当前流原位刷新两组投影。
+    后果：训练与预填充始终读原参数，返回实际刷新毫秒数。"""
+    assert not mesh.training and len(mesh.shards) == 40, "影子只属于完整采样计划"
+    stream = torch.cuda.current_stream()
+    stream.synchronize()
+    start = time.perf_counter()
+    initial = mesh.shards[0].fp8 is None
+    if initial:
+        lib = bind_fp8()
+        work = allocate_workspace(mesh.shards[0].weights["gate.weight"].new_empty((MAX_TOKENS, WIDTH)))
+    for shard in mesh.shards:
+        assert shard.packed is None and (shard.fp8 is None) == initial, "不允许混用专家格式或部分刷新"
+        up, down = shard.weights["experts.gate_up_proj"], shard.weights["experts.down_proj"]
+        if initial:
+            shard.fp8 = DecodeFp8(pack_layer(up, down, lib), work)
+        else:
+            pack_layer(up, down, out=shard.fp8.layer)
+    stream.synchronize()
+    return (time.perf_counter() - start) * 1000
+
+
 def routed_grad(x: torch.Tensor, shard: Shard) -> torch.Tensor:
     """背景：本地64个专家每批命中的总行数不同，梯度还要能回传给门控概率。
     前因：推理的裸指针融合核不会登记自动微分，保留8倍行容量又会放大训练显存。
@@ -178,7 +204,7 @@ def _exchange(x: torch.Tensor, mesh: Mesh, reverse: bool) -> torch.Tensor:
 
 
 def experts(x: torch.Tensor, mesh: Mesh, layer: int, switch: Exchange | None,
-            peer: Peer | FusedPeer | None = None) -> torch.Tensor:
+            peer: Peer | FusedPeer | None = None, decode: bool = False) -> torch.Tensor:
     """背景：完整隐状态在四卡复制，路由器按全部256个专家选择本卡槽。
     前因：分组投影后仍需合并各卡的局部和，每个词只加入一次共享专家。
     过程：训练采用可导紧凑行，采样采用全设备动态图，按开关选择归约原语。
@@ -194,27 +220,22 @@ def experts(x: torch.Tensor, mesh: Mesh, layer: int, switch: Exchange | None,
         else:
             contribution = fast_routed(local_x, shard, mesh.grad, mesh.side, mesh.train_ar)
         out = _exchange(contribution, mesh, False)
-    elif switch is None:
-        out = torch.empty_like(flat)
-        dec = mesh.decode if (mesh.decode is not None and flat.size(0) <= 64) else None
+    else:
+        out = torch.empty_like(flat) if switch is None else switch.row
+        dec = mesh.decode if flat.size(0) <= 64 else None
+        fused = dec.shared if dec is not None and decode and batch == 64 else None
         layout = local(flat, shard, mesh.route, out, mesh.side,
                        None if dec is None else dec.dsmem,
                        False if dec is None else dec.route_gemm,
-                       None if dec is None else dec.shared, None if dec is None else dec.ep_v9)
-        if mesh.route_ends is not None:
+                       fused, None if dec is None else dec.ep_v9, decode=decode)
+        if switch is None and mesh.route_ends is not None:
             mesh.route_ends.append(layout.ends)
-        if peer is None:
+        if switch is not None:
+            reduce(switch, "mc")
+        elif peer is None:
             dist.all_reduce(out, group=mesh.group)
         elif isinstance(peer, Peer):
             out = publish(out, peer)
-    else:
-        dec = mesh.decode if (mesh.decode is not None and flat.size(0) <= 64) else None
-        local(flat, shard, mesh.route, switch.row, mesh.side,
-              None if dec is None else dec.dsmem,
-              False if dec is None else dec.route_gemm,
-              None if dec is None else dec.shared, None if dec is None else dec.ep_v9)
-        reduce(switch, "mc")
-        out = switch.row
     return out.reshape(batch, length, width)  # [B,T,H | 64,141,2048 | bf16 | 连续]
 
 
@@ -265,7 +286,7 @@ def mesh_hidden(ids: torch.Tensor, w: Weights, cfg: dict, mesh: Mesh,
     phase = torch.cat((angles, angles), dim=-1)  # [T,R | 141,64 | fp32 | 两半旋转]
     cos, sin = phase.cos().to(x.dtype), phase.sin().to(x.dtype)
     assert mesh.learn_norm is None or mesh.training, "反传融合只用于训练"
-    peer = mesh.peer if position is not None else None
+    peer = mesh.peer if position is not None and len(ids) == 64 else None
     step = mesh.decode if position is not None else None
     assert peer is None or switch is None and not mesh.training, "对端交换仅用于独立解码"
     fusion = mesh.fusion
@@ -290,7 +311,7 @@ def mesh_hidden(ids: torch.Tensor, w: Weights, cfg: dict, mesh: Mesh,
             y = switch.row.reshape_as(x)  # [B,T,H | 64,141,2048 | bf16 | 连续]
         x, norm = skip(x, y, w[prefix + "post_attention_layernorm.weight"], mesh, peer)
         key = f"layers.{i + 1}.input_layernorm.weight" if i < 39 else "norm.weight"
-        x, norm = skip(x, experts(norm, mesh, i, switch, peer), w[key], mesh, peer)
+        x, norm = skip(x, experts(norm, mesh, i, switch, peer, position is not None), w[key], mesh, peer)
         if mesh.states is not None and i < 39:
             mesh.states.append(x[:, -1].clone())
     output = norm

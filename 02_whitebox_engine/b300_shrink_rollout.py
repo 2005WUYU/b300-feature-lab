@@ -189,10 +189,10 @@ class ShrinkingDecoder:
 
     @torch.no_grad()
     def __init__(self, w: dict[str, Tensor], cfg: dict, mesh: Mesh, slots: int = 256,
-                 greedy: bool = False, prefill_rows: int = 16384) -> None:
+                 greedy: bool = False, prefill_rows: int = 16384, arena: CacheArena | None = None) -> None:
         """背景：原有对端通信区可能只支持固定64行。前因：直接跨图复用会写错行或失效。
-        过程：复用权重和单步算子，以本副本NCCL通信，先捕获最大图固定分片注意力工作区。
-        后果：所有图共享一份缓存、当前位置和输入输出地址，原Mesh配置不改变。"""
+        过程：有对端区时沿用绑定流，仅64行图使用它。先捕获最大图固定注意力工作区。
+        后果：采样与贪心图可串行复用同一缓存，原Mesh配置不改变。"""
         from b300_rl import CAPACITY
 
         assert not mesh.training and mesh.group.size() == 4, "需要独立TP4采样副本"
@@ -202,7 +202,7 @@ class ShrinkingDecoder:
             # 分片区扩容会替换指针，原解码器可能仍有图绑定旧区。
             attn = replace(decode.attn, partial_o=None, partial_m=None, partial_l=None)
             decode = replace(decode, attn=attn)
-        self.mesh = replace(mesh, peer=None, method="nccl", buffers={}, route_ends=None, states=None,
+        self.mesh = replace(mesh, method="nccl", buffers={}, route_ends=None, states=None,
                             decode=decode, train_ar=None, learn_norm=None)
         self.device = w["lm_head.weight"].device
         self.cfg, self.w, self.greedy = dict(cfg), w, greedy
@@ -210,13 +210,15 @@ class ShrinkingDecoder:
         self.temperature = cfg.get("temperature", 1.0)
         self.prefill_rows, self.sizes = prefill_rows, buckets(slots)
         assert self.device == torch.device("cuda", torch.cuda.current_device()) and self.temperature > 0, "采样设备或温度错误"
-        self.arena = CacheArena.allocate(slots, self.capacity, cfg, self.device)
+        self.arena = arena or CacheArena.allocate(slots, self.capacity, cfg, self.device)
+        assert all(len(a) >= slots and a.device == self.device for a, _ in self.arena.cache.values()), "缓存槽位或设备错误"
         self.ids = torch.zeros((slots, 1), device=self.device, dtype=torch.long)
         self.logp = torch.empty(slots, device=self.device, dtype=torch.float32)
         self.pos = self.ids.new_zeros(1)
         self.graphs: dict[int, Decoder] = {}
-        stream = torch.cuda.Stream(device=self.device)
         current = torch.cuda.current_stream(self.device)
+        stream = torch.cuda.Stream(device=self.device) if mesh.peer is None else mesh.peer.stream
+        assert mesh.peer is None or stream == current, "对端解码必须在初始化流重放"
         stream.wait_stream(current)
         with torch.cuda.stream(stream):
             for size in reversed(self.sizes):
