@@ -62,7 +62,9 @@ def pack_sequences(waves: list[Responses], dp_rank: int, denominator: int, max_t
     后果：前向只用微批所需宽度，所有有效目标都有且只有一个对应隐藏状态。
     """
     width = max(b.prompt.size(1) for b in waves)
-    starts = torch.cat([torch.full_like(b.lengths, b.prompt.size(1) - 1) for b in waves])  # [B | 512 | int64 | 首预测列]
+    widths = [b.prompt_lengths if b.prompt_lengths is not None else torch.full_like(b.lengths, b.prompt.size(1))
+              for b in waves]
+    starts = torch.cat(widths).long() - 1  # [B | 1368 | int64 | 首预测列]
     lengths = torch.cat([b.lengths for b in waves])  # [B | 512 | int64 | 逐波拼接]
     spans = (starts + lengths).tolist()
     if max(spans, default=0) > max_tokens:
@@ -77,15 +79,31 @@ def pack_sequences(waves: list[Responses], dp_rank: int, denominator: int, max_t
     logp = torch.cat([b.logp for b in waves])  # [B,S | 512,384 | fp32 | 采样对数概率]
     advantage = torch.cat([b.advantage for b in waves])  # [B | 512 | fp32 | 已判分的逐行优势]
     if packed:
-        prompts = [p for b in waves for p in b.prompt.unbind()]
+        prompts = []
+        for b, sizes in zip(waves, widths, strict=True):
+            if b.prompt_lengths is None:
+                prompts.extend(b.prompt.unbind())
+                continue
+            for p, n in zip(b.prompt.unbind(), sizes.tolist(), strict=True):
+                assert 0 < n <= len(p), "提示有效长度必须落在本行内"
+                prompts.append(p[:n])  # [P | 141 | int64 | 不含通信填充]
         ids = lengths.new_tensor(local)
         packs = pack_batches([prompts[i] for i in local], words[ids], lengths[ids], logp[ids], advantage[ids], max_tokens)
         return TrainPlan(denominator, counts, loads, list(packs))
     indices = plan_microbatches([spans[i] for i in local], max_tokens)
     pieces = []
     for b in waves:
-        ids = torch.cat((b.prompt, b.words[:, :-1]), dim=1)  # [B,T | 64,596 | int64 | 最后一个回答词不输入]
-        pieces.append(F.pad(ids, (0, width - b.prompt.size(1))))
+        if b.prompt_lengths is None:
+            ids = torch.cat((b.prompt, b.words[:, :-1]), dim=1)  # [B,T | 64,596 | int64 | 最后一个回答词不输入]
+            ids = F.pad(ids, (0, width - b.prompt.size(1)))
+        else:
+            ids = F.pad(b.prompt, (0, width - b.prompt.size(1) + words.size(1) - 1))
+            column = torch.arange(ids.size(1), device=ids.device)
+            sizes = b.prompt_lengths.long()[:, None]  # [B,1 | 1368,1 | int64 | 每行首回答列]
+            assert ((sizes > 0) & (sizes <= b.prompt.size(1))).all(), "逐行提示长度越界"
+            ids.masked_fill_(column >= sizes, 0)
+            ids.scatter_(1, sizes + column[:words.size(1) - 1], b.words[:, :-1])
+        pieces.append(ids)
     inputs = torch.cat(pieces)  # [B,T | 512,601 | int64 | 各提示从第0列开始]
     columns = torch.arange(words.size(1), device=words.device)
     batches = []
@@ -117,7 +135,7 @@ def plan_training(waves: list[Responses], dp: dist.ProcessGroup, prune: bool, ma
     if not torch.stack([b.advantage.any() for b in waves]).any().item():
         return TrainPlan(denominator, (0, 0), (0, 0), [])
     if prune:
-        kept = [prune_zero_advantage(b.prompt, b.words, b.logp, b.lengths, b.advantage) for b in waves]
+        kept = [prune_zero_advantage(b.prompt, b.words, b.logp, b.lengths, b.advantage, b.prompt_lengths) for b in waves]
         assert sum(n for _, n in kept) == denominator, "剪枝前有效词数与DP分母不一致"
         waves = [batch for batch, _ in kept]
     return pack_sequences(waves, dp.rank(), denominator, max_tokens, packed)

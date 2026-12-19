@@ -34,6 +34,7 @@ class Decoder:
     switch: tuple | None
     capacity: int = CAPACITY
     temperature: float = 1.0
+    alive: torch.Tensor | None = None
 
 
 def draw(hidden: torch.Tensor, table: torch.Tensor, group: dist.ProcessGroup, greedy: bool,
@@ -63,14 +64,18 @@ def draw(hidden: torch.Tensor, table: torch.Tensor, group: dist.ProcessGroup, gr
 def advance(d: Decoder, w: Weights, cfg: dict, group: dist.ProcessGroup, greedy: bool) -> None:
     """背景：提示141个词时，首个回答词在位置141写入KV与递推状态。
     前因：提前推进位置或把同一词写两次都会改变下一词分布。
-    过程：先消费缓冲区中的词，记录新词与概率，最后在设备上将位置加1。
-    后果：每次图重放推进一个位置，无需在循环中读取设备标量。
+    过程：先消费当前词并记录新词与概率，共享位置加1，逐行位置只累加存活标记。
+    后果：逐行解码最多推进到最后一个缓存位置，图重放无需回读设备标量。
     """
     h = forward(d.ids, w, cfg, group, d.cache, d.pos, d.plan, d.switch)  # [B,1,H | 64,1,2560或2048 | bf16 | 单位置]
     ids, prob = draw(h[:, 0], w["lm_head.weight"], group, greedy, d.temperature)
     d.ids[:, 0].copy_(ids)
     d.logp.copy_(prob)
-    d.pos.add_(1)
+    if d.alive is None:
+        d.pos.add_(1)
+    else:
+        d.pos.add_(d.alive.to(d.pos.dtype))
+        d.pos.clamp_(max=d.capacity - 1)
 
 
 @torch.no_grad()

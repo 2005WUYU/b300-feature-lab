@@ -18,7 +18,7 @@ import torch.nn.functional as F
 
 from ablation import TP
 from b300_ep import Exchange, Shard, WIDTH, allocate, bind, count_layout, local, reduce, select, shared
-from b300_infer import CAPACITY, EPS, HEAD, PREFIX, ROTARY, THETA, VOCAB, Cache, Weights, delta, full_attention, rms
+from b300_infer import CAPACITY, EPS, HEAD, PREFIX, ROTARY, THETA, VOCAB, Cache, Weights, delta, full_attention, rms, rotary_phase
 from b300_ep_grad import fast_routed
 from b300_ep_fp8 import DecodeFp8, MAX_TOKENS, allocate_workspace, bind_fp8, pack_layer
 from b300_ep_nvfp4 import LayerNvfp4
@@ -266,7 +266,9 @@ def mesh_hidden(ids: torch.Tensor, w: Weights, cfg: dict, mesh: Mesh,
     """
     assert ids.ndim == 2 and 0 < ids.size(1) <= cfg.get("capacity", CAPACITY) and ids.dtype == torch.long, "只接受无填充的二维词号"
     assert not mesh.training or cache is None, "训练禁止采样缓存"
-    assert position is None or (ids.size(1) == 1 and cache and position.shape == (1,)), "单步解码缓存错误"
+    assert position is None or (ids.size(1) == 1 and cache and position.shape in ((1,), (len(ids),))), "单步需要缓存和共享或逐行位置"
+    if position is not None and any(shard.fp8 is not None for shard in mesh.shards):
+        assert len(ids) <= MAX_TOKENS, f"FP8解码工作区仅容纳{MAX_TOKENS}行，禁止超限回退BF16"
     assert mesh.method in ("nccl", "mc", "hybrid"), "未知通信方式"
     assert not mesh.training or mesh.method == "nccl", "训练需可导归约"
     group = mesh.group
@@ -280,17 +282,16 @@ def mesh_hidden(ids: torch.Tensor, w: Weights, cfg: dict, mesh: Mesh,
             assert not torch.cuda.is_current_stream_capturing(), "多播区需在图外预热"
             mesh.buffers[rows] = allocate(x.reshape(rows, WIDTH), mesh.shards[0], group)  # [T,H | 9024,2048 | bf16 | 连续]
         switch = mesh.buffers[rows]
-    freq = torch.arange(0, ROTARY, 2, dtype=torch.float32, device=ids.device)
-    positions = torch.arange(ids.size(1), dtype=torch.float32, device=ids.device) if position is None else position.float()
-    angles = torch.outer(positions, 1.0 / (THETA ** (freq / ROTARY)))
-    phase = torch.cat((angles, angles), dim=-1)  # [T,R | 141,64 | fp32 | 两半旋转]
-    cos, sin = phase.cos().to(x.dtype), phase.sin().to(x.dtype)
+    cos, sin = rotary_phase(x, position, cfg.get("capacity", CAPACITY))
     assert mesh.learn_norm is None or mesh.training, "反传融合只用于训练"
     peer = mesh.peer if position is not None and len(ids) == 64 else None
     step = mesh.decode if position is not None else None
     assert peer is None or switch is None and not mesh.training, "对端交换仅用于独立解码"
     fusion = mesh.fusion
     assert fusion is None or not mesh.training and not torch.is_grad_enabled(), "融合仅供无梯度前向"
+    # 相位融合按词号读取[T,64]，逐行解码的[B,1,1,64]需由rotate沿头轴广播。
+    if position is not None and position.numel() > 1:
+        fusion = None
     x, norm = skip(x, None, w["layers.0.input_layernorm.weight"], mesh)
     for i, kind in enumerate(cfg["layer_types"]):
         prefix = f"layers.{i}."

@@ -1,11 +1,12 @@
 // 【本文件在全系统中的位置与建议Review阅读顺序】【建议Review阅读顺序第1/2步】
-// 背景：35B单步解码中FullAttention每卡为4个Q头共享1个KV头，头宽256且缓存容量256。
+// 背景：35B单步解码中FullAttention每卡为4个Q头共享1个KV头，头宽256且各行可有独立缓存位置。
 // 前因：原生带掩码SDPA退化为未融合FP32路径，重复展开KV四倍并额外发起28个内核。
 // 过程：融合KV缓存原位更新、256位宽加载、转置洗牌Softmax与BF16门控，提供单CTA与分片KV双路径。
 // 后果：整层解码收敛至1或2次启动并兼容CUDA图重放，可在B300上直接做ABBA对照。
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 #include <cmath>
+#include <type_traits>
 #include <cstdint>
 namespace decode_attn {
 using B2 = __nv_bfloat162;
@@ -13,7 +14,6 @@ using Wide = ulonglong4_32a;
 constexpr unsigned FULL_MASK = 0xffffffffu;
 constexpr int TILE_T = 8, MAX_SPLITS = 16;
 constexpr float SCALE_LOG2E = 0.0625f * 1.4426950408889634f, NEG_LOG2E = -1.4426950408889634f;
-
 // 【执行线程范围】各线程独立计算以2为底的近似指数，用于在线Softmax缩放与门控Sigmoid。
 // 【片上物理坐标】输入与输出各占1个FP32寄存器，直接映射到B300的MUFU.EX2单元。
 // 【硬件同步不变量】无跨线程依赖，Softmax分支仅传入非正差值，门控分支对溢出饱和归零。
@@ -25,7 +25,6 @@ __device__ __forceinline__ float exp2_fast(float x) {
     );
     return y;
 }
-
 // 【执行线程范围】各线程独立计算FP32近似倒数，用于Softmax归一化与门控Sigmoid。
 // 【片上物理坐标】输入与输出各占1个FP32寄存器，直接发射单条MUFU.RCP指令。
 // 【硬件同步不变量】输入严格大于等于1或正无穷，输出满足BF16输出精度且不产生NaN。
@@ -37,7 +36,6 @@ __device__ __forceinline__ float rcp_fast(float x) {
     );
     return y;
 }
-
 // 【执行线程范围】多KV组CTA中同一组的4个Warp共128线程执行组内同步。
 // 【片上物理坐标】每组独占编号1至4的命名屏障，与CTA级0号屏障隔离。
 // 【硬件同步不变量】写入共享KV片后与覆盖前分别调用，确保组内4个Q头Warp可见且各组互不阻塞。
@@ -47,7 +45,6 @@ __device__ __forceinline__ void sync_group(int barrier_id) {
                  : "r"(barrier_id) // %0为1至4的组内命名屏障编号
                  : "memory");
 }
-
 // 背景：32线程各读8列。前因：KV共享片分置高低128位。过程：按半束重排查询并乘缩放。后果：点积直接使用以2为底的指数。
 __device__ __forceinline__ void load_q_scaled(
     const uint4* __restrict__ q, int b, int h, int nh, int lane, float (&q_f)[8]) {
@@ -59,19 +56,20 @@ __device__ __forceinline__ void load_q_scaled(
         q_f[2 * i + 1] = __uint_as_float(qp[i] & 0xffff0000u) * SCALE_LOG2E;
     }
 }
-
 // 背景：缓存含过去位置。前因：本词尚未写入。过程：当词号等于pos时直接读取新值。后果：仅第0组查询写回，无跨块读写竞争。
+template<typename Row>
 __device__ __forceinline__ void load_kv_tile(
     Wide* kc, Wide* vc, const Wide* __restrict__ kn, const Wide* __restrict__ vn,
-    int b, int cap, int pos, int tile, int lt, int lc, bool wr, Wide& kb, Wide& vb) {
-    const int t = tile * TILE_T + lt, idx = (b * cap + t) * 16 + lc;
+    Row b, int cap, int pos, int tile, int lt, int lc, bool wr, Wide& kb, Wide& vb) {
+    // 4096行×65536词×16段的末段编号为2^32-1，标量用32位无符号数，逐行用64位避免单分片溢出寄存器。
+    const int t = tile * TILE_T + lt;
+    const Row idx = (b * cap + t) * 16 + lc;
     if (t < pos) { kb = kc[idx]; vb = vc[idx]; }
     else if (t == pos) {
         kb = kn[b * 16 + lc]; vb = vn[b * 16 + lc];
         if (wr) { kc[idx] = kb; vc[idx] = vb; }
     }
 }
-
 // 背景：每次处理8个键。前因：末片未必满8个词。过程：每4线程负责1个词，跨束内分组做最大值与指数和。后果：无效词不参与归一化或加权。
 template<bool Full>
 __device__ __forceinline__ void compute_tile_step(
@@ -90,9 +88,7 @@ __device__ __forceinline__ void compute_tile_step(
                 d1 = fmaf(q_f[2 * i + 1], __uint_as_float(kp[i] & 0xffff0000u), d1);
             }
             s[j] = d0 + d1;
-        } else {
-            s[j] = 0.0f;
-        }
+        } else s[j] = 0.0f;
     }
     const int b4 = (lane >> 4) & 1, b3 = (lane >> 3) & 1, b2 = (lane >> 2) & 1;
     float t[4], u[2];
@@ -103,8 +99,7 @@ __device__ __forceinline__ void compute_tile_step(
     for (int k = 0; k < 2; ++k)
         u[k] = (b3 ? t[k + 2] : t[k]) + __shfl_xor_sync(FULL_MASK, b3 ? t[k] : t[k + 2], 8);
     float v = (b2 ? u[1] : u[0]) + __shfl_xor_sync(FULL_MASK, b2 ? u[0] : u[1], 4);
-    v += __shfl_xor_sync(FULL_MASK, v, 2);
-    v += __shfl_xor_sync(FULL_MASK, v, 1);
+    v += __shfl_xor_sync(FULL_MASK, v, 2); v += __shfl_xor_sync(FULL_MASK, v, 1);
     const int tok_j = lane >> 2;
     if constexpr (!Full) { if (tok_j >= n_tok) v = -INFINITY; }
     float mt = fmaxf(v, __shfl_xor_sync(FULL_MASK, v, 16));
@@ -114,8 +109,7 @@ __device__ __forceinline__ void compute_tile_step(
     const float alpha = (l_val > 0.0f) ? exp2_fast(m_val - m_new) : 0.0f;
     const float pv = (Full || tok_j < n_tok) ? exp2_fast(v - m_new) : 0.0f;
     float lt = pv + __shfl_xor_sync(FULL_MASK, pv, 16);
-    lt += __shfl_xor_sync(FULL_MASK, lt, 8);
-    lt += __shfl_xor_sync(FULL_MASK, lt, 4);
+    lt += __shfl_xor_sync(FULL_MASK, lt, 8); lt += __shfl_xor_sync(FULL_MASK, lt, 4);
     l_val = fmaf(l_val, alpha, lt); m_val = m_new;
     #pragma unroll
     for (int i = 0; i < 8; ++i) o_f[i] *= alpha;
@@ -133,7 +127,6 @@ __device__ __forceinline__ void compute_tile_step(
         }
     }
 }
-
 // 背景：两片指数基准不同。前因：直接加分母会放大较小片。过程：取共同最大值并缩放。后果：分子分母沿用相同系数。
 __device__ __forceinline__ void merge_weights(
     float& m_max, float& l_sum, float ms, float ls, float& a, float& bw) {
@@ -141,7 +134,6 @@ __device__ __forceinline__ void merge_weights(
     a = (l_sum > 0.0f) ? exp2_fast(m_max - m_new) : 0.0f; bw = exp2_fast(ms - m_new);
     l_sum = fmaf(l_sum, a, bw * ls); m_max = m_new;
 }
-
 // 背景：每头查询后跟256列门。前因：提前融合舍入会改变BF16乘积。过程：分别舍入注意力与门值。后果：末维连续供输出投影。
 __device__ __forceinline__ void write_gated_out(
     const uint4* __restrict__ proj, uint4* __restrict__ out,
@@ -149,8 +141,7 @@ __device__ __forceinline__ void write_gated_out(
     const int col_u4 = (lane & 15) * 2 + (lane >> 4), hi = b * nh + h;
     const uint4 g_u4 = proj[(hi * 2 + 1) * 32 + col_u4];
     const uint32_t* gp = reinterpret_cast<const uint32_t*>(&g_u4);
-    uint4 o_u4;
-    B2* op = reinterpret_cast<B2*>(&o_u4);
+    uint4 o_u4; B2* op = reinterpret_cast<B2*>(&o_u4);
     #pragma unroll
     for (int i = 0; i < 4; ++i) {
         const float s0 = rcp_fast(1.0f + exp2_fast(__uint_as_float(gp[i] << 16) * NEG_LOG2E));
@@ -160,12 +151,11 @@ __device__ __forceinline__ void write_gated_out(
     }
     out[hi * 32 + col_u4] = o_u4;
 }
-
 // 背景：每组4束共享8个词。前因：单缓冲不能提前覆盖。过程：预取下一片，单缓冲覆盖前同步本组。后果：空组不读取缓存。
-template<int Groups, int Stages>
+template<int Groups, int Stages, typename Row>
 __device__ __forceinline__ void run_groups(
     Wide* kc, Wide* vc, const Wide* __restrict__ kn, const Wide* __restrict__ vn,
-    uint4 (*sk)[TILE_T][32], uint4 (*sv)[TILE_T][32], int b, int cap, int pos,
+    uint4 (*sk)[TILE_T][32], uint4 (*sv)[TILE_T][32], Row b, int cap, int pos,
     int ts, int te, int lt, int lc, int lane, bool wr, int grp,
     const float (&q_f)[8], float (&o_f)[8], float& mv, float& lv) {
     if (ts >= te) return;
@@ -184,7 +174,6 @@ __device__ __forceinline__ void run_groups(
         if constexpr (Stages == 1) { if (tile + 1 < te) sync_group(grp + 1); }
     }
 }
-
 // 【执行线程范围】每CTA含Groups组共128乘Groups线程，每组4个Warp分别计算1个查询头。
 // 【片上物理坐标】每组256位宽加载8词KV并拆高低128位消Bank冲突，多组CTA终段复用共享区归约。
 // 【硬件同步不变量】单组用双缓冲与0号屏障，多组用命名屏障1至4；仅命中pos的唯一分片写回缓存。
@@ -195,7 +184,7 @@ __device__ __forceinline__ void run_groups(
 __device__ __forceinline__ void pdl_trigger() { asm volatile("griddepcontrol.launch_dependents;" ::: "memory"); }
 __device__ __forceinline__ void pdl_wait() { asm volatile("griddepcontrol.wait;" ::: "memory"); }
 
-template<int Groups, int Stages, int FixedSplits, bool WritePartial>
+template<int Groups, int Stages, int FixedSplits, bool WritePartial, bool VarPos>
 __global__ __launch_bounds__(Groups * 128, FixedSplits == 2 ? 1 : 8 / Groups) void decode_attn_kernel(
     const uint4* __restrict__ q, const Wide* __restrict__ kn, const Wide* __restrict__ vn,
     const uint4* __restrict__ proj, Wide* kc, Wide* vc, const int64_t* __restrict__ position,
@@ -207,9 +196,18 @@ __global__ __launch_bounds__(Groups * 128, FixedSplits == 2 ? 1 : 8 / Groups) vo
         struct { float o[RedG][4][8][32]; float m[RedG][4]; float l[RedG][4]; } red;
     };
     __shared__ SmemBuf smem;
-    const int64_t pos64 = *position;
-    if (pos64 < 0 || pos64 >= cap) return;
-    const int pos = static_cast<int>(pos64), b = blockIdx.x, sp = FixedSplits == 1 ? 0 : int(blockIdx.y);
+    const std::conditional_t<VarPos, int64_t, uint32_t> b = blockIdx.x;
+    const int64_t pos64 = VarPos ? position[b] : *position;
+    // 整个CTA同槽退出，仅第0组每头32线程清零256列，分片只清分母，归并核跳过分子。
+    if (pos64 < 0 || pos64 >= cap) {
+        const int h = blockIdx.z * 4 + (threadIdx.x >> 5);
+        if (VarPos && threadIdx.x < 128 && h < nh) {
+            if constexpr (!WritePartial) out[(b * nh + h) * 32 + threadIdx.x % 32] = uint4{};
+            else if (threadIdx.x % 32 == 0) pl[(b * splits_arg + blockIdx.y) * nh + h] = 0.0f;
+        }
+        return;
+    }
+    const int pos = static_cast<int>(pos64), sp = FixedSplits == 1 ? 0 : int(blockIdx.y);
     const int splits = FixedSplits > 0 ? FixedSplits : splits_arg;
     const int grp = Groups > 1 ? (threadIdx.x >> 7) : 0, ltid = threadIdx.x & 127;
     const int hl = ltid >> 5, lane = ltid & 31, h = blockIdx.z * 4 + hl;
@@ -258,18 +256,21 @@ __global__ __launch_bounds__(Groups * 128, FixedSplits == 2 ? 1 : 8 / Groups) vo
         }
     }
 }
-
 // 【执行线程范围】分片KV阶段2每个CTA为单Warp处理1个样本的1个查询头。
 // 【片上物理坐标】在ACQBULK前先完成独立proj门控加载与8路Sigmoid，再合并分片写出。
 // 【硬件同步不变量】经PDL属性与阶段1尾端重叠，读po/pm/pl前以griddepcontrol.wait同步。
+template<bool VarPos>
 __global__ __launch_bounds__(32, 8) void decode_combine_kernel(
     const float4* __restrict__ po, const float* __restrict__ pm, const float* __restrict__ pl,
     const uint4* __restrict__ proj, const int64_t* __restrict__ position, uint4* __restrict__ out,
     int nh, int cap, int splits) {
-    const int64_t pos64 = *position;
-    if (pos64 < 0 || pos64 >= cap) return;
     const int idx = blockIdx.x, b = idx / nh, h = idx % nh, lane = threadIdx.x;
     const int col_u4 = (lane & 15) * 2 + (lane >> 4), hi = b * nh + h;
+    const int64_t pos64 = VarPos ? position[b] : *position;
+    if (pos64 < 0 || pos64 >= cap) {
+        if constexpr (VarPos) out[hi * 32 + col_u4] = uint4{};
+        return;
+    }
     B2 sig_b2[4];
     const uint4 g_u4 = proj[(hi * 2 + 1) * 32 + col_u4];
     const uint32_t* gp = reinterpret_cast<const uint32_t*>(&g_u4);
@@ -295,45 +296,34 @@ __global__ __launch_bounds__(32, 8) void decode_combine_kernel(
         o_f[6] = fmaf(bw, p1.z, o_f[6] * a); o_f[7] = fmaf(bw, p1.w, o_f[7] * a);
     }
     const float inv_l = rcp_fast(l_sum);
-    uint4 o_u4;
-    B2* op = reinterpret_cast<B2*>(&o_u4);
+    uint4 o_u4; B2* op = reinterpret_cast<B2*>(&o_u4);
     #pragma unroll
     for (int i = 0; i < 4; ++i) op[i] = __hmul2_rn(__floats2bfloat162_rn(o_f[2 * i] * inv_l, o_f[2 * i + 1] * inv_l), sig_b2[i]);
     out[hi * 32 + col_u4] = o_u4;
 }
-
 // 背景：一层有4个查询头。前因：分片需要第二次归约。过程：按主机模式选择实例。后果：位置仍由每次图重放读取。
-extern "C" int decode_attn_launch(
-    const void* q, const void* kn, const void* vn, const void* proj, void* kc, void* vc,
-    const void* pos, void* out, void* po, void* pm, void* pl,
-    int batch, int nh, int cap, int splits, cudaStream_t stream) {
-    const auto addr = uintptr_t(q) | uintptr_t(kn) | uintptr_t(vn) | uintptr_t(proj)
-                    | uintptr_t(kc) | uintptr_t(vc) | uintptr_t(out);
+template<bool VarPos>
+int launch(const uint4* q, const Wide* kn, const Wide* vn, const uint4* proj, Wide* kc, Wide* vc,
+           const int64_t* pos, uint4* out, float4* po, float* pm, float* pl,
+           int batch, int nh, int cap, int splits, cudaStream_t stream) {
+    const auto addr = uintptr_t(q) | uintptr_t(kn) | uintptr_t(vn) | uintptr_t(proj) | uintptr_t(kc) | uintptr_t(vc) | uintptr_t(out);
     if (!q || !kn || !vn || !proj || !kc || !vc || !pos || !out || batch < 1 || batch > 4096
         || nh < 1 || nh > 64 || cap < 1 || cap > 65536 || splits < 1 || splits > MAX_SPLITS
         || (addr % 32) || (uintptr_t(pos) % 8)) return cudaErrorInvalidValue;
     const dim3 grid(batch, splits, (nh + 3) / 4);
     if (splits == 1) {
-        decode_attn_kernel<4, 1, 1, false><<<grid, 512, 0, stream>>>((const uint4*)q, (const Wide*)kn,
-            (const Wide*)vn, (const uint4*)proj, (Wide*)kc, (Wide*)vc, (const int64_t*)pos,
-            (uint4*)out, nullptr, nullptr, nullptr, nh, cap, 1);
+        decode_attn_kernel<4, 1, 1, false, VarPos><<<grid, 512, 0, stream>>>(
+            q, kn, vn, proj, kc, vc, pos, out, nullptr, nullptr, nullptr, nh, cap, 1);
         return cudaGetLastError();
     }
     if (!po || !pm || !pl || (uintptr_t(po) % 16) || ((uintptr_t(pm) | uintptr_t(pl)) % 4))
         return cudaErrorInvalidValue;
-    if (splits == 2) {
-        decode_attn_kernel<4, 1, 2, true><<<grid, 512, 0, stream>>>((const uint4*)q, (const Wide*)kn,
-            (const Wide*)vn, (const uint4*)proj, (Wide*)kc, (Wide*)vc, (const int64_t*)pos,
-            (uint4*)out, (float4*)po, (float*)pm, (float*)pl, nh, cap, 2);
-    } else if (splits == 4) {
-        decode_attn_kernel<2, 2, 4, true><<<grid, 256, 0, stream>>>((const uint4*)q, (const Wide*)kn,
-            (const Wide*)vn, (const uint4*)proj, (Wide*)kc, (Wide*)vc, (const int64_t*)pos,
-            (uint4*)out, (float4*)po, (float*)pm, (float*)pl, nh, cap, 4);
-    } else {
-        decode_attn_kernel<1, 2, 0, true><<<grid, 128, 0, stream>>>((const uint4*)q, (const Wide*)kn,
-            (const Wide*)vn, (const uint4*)proj, (Wide*)kc, (Wide*)vc, (const int64_t*)pos,
-            (uint4*)out, (float4*)po, (float*)pm, (float*)pl, nh, cap, splits);
-    }
+    if (splits == 2) decode_attn_kernel<4, 1, 2, true, VarPos><<<grid, 512, 0, stream>>>(
+            q, kn, vn, proj, kc, vc, pos, out, po, pm, pl, nh, cap, 2);
+    else if (splits == 4) decode_attn_kernel<2, 2, 4, true, VarPos><<<grid, 256, 0, stream>>>(
+            q, kn, vn, proj, kc, vc, pos, out, po, pm, pl, nh, cap, 4);
+    else decode_attn_kernel<1, 2, 0, true, VarPos><<<grid, 128, 0, stream>>>(
+            q, kn, vn, proj, kc, vc, pos, out, po, pm, pl, nh, cap, splits);
     const cudaError_t err = cudaGetLastError();
     if (err != cudaSuccess) return err;
     cudaLaunchConfig_t cfg = {};
@@ -342,7 +332,19 @@ extern "C" int decode_attn_launch(
     attr[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
     attr[0].val.programmaticStreamSerializationAllowed = 1;
     cfg.attrs = attr; cfg.numAttrs = 1;
-    return cudaLaunchKernelEx(&cfg, decode_combine_kernel, (const float4*)po, (const float*)pm,
-        (const float*)pl, (const uint4*)proj, (const int64_t*)pos, (uint4*)out, nh, cap, splits);
+    return cudaLaunchKernelEx(&cfg, decode_combine_kernel<VarPos>, po, pm, pl, proj, pos, out, nh, cap, splits);
+}
+
+extern "C" int decode_attn_launch(
+    const void* q, const void* kn, const void* vn, const void* proj, void* kc, void* vc,
+    const void* pos, void* out, void* po, void* pm, void* pl, int batch, int nh, int cap, int splits, cudaStream_t stream) {
+    return launch<false>((const uint4*)q, (const Wide*)kn, (const Wide*)vn, (const uint4*)proj, (Wide*)kc, (Wide*)vc,
+        (const int64_t*)pos, (uint4*)out, (float4*)po, (float*)pm, (float*)pl, batch, nh, cap, splits, stream);
+}
+extern "C" int decode_attn_launch_varpos(
+    const void* q, const void* kn, const void* vn, const void* proj, void* kc, void* vc,
+    const void* pos, void* out, void* po, void* pm, void* pl, int batch, int nh, int cap, int splits, cudaStream_t stream) {
+    return launch<true>((const uint4*)q, (const Wide*)kn, (const Wide*)vn, (const uint4*)proj, (Wide*)kc, (Wide*)vc,
+        (const int64_t*)pos, (uint4*)out, (float4*)po, (float*)pm, (float*)pl, batch, nh, cap, splits, stream);
 }
 } // namespace decode_attn

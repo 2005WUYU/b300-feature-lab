@@ -5,6 +5,8 @@
 后果：仅用于无梯度单步解码前向，返回融合门控后的连续输出以直连o_proj。
 """
 
+import builtins
+from collections.abc import Callable
 import ctypes as ct
 from dataclasses import dataclass
 import os
@@ -27,6 +29,7 @@ class DecodeAttn:
     partial_o: torch.Tensor | None = None
     partial_m: torch.Tensor | None = None
     partial_l: torch.Tensor | None = None
+    varpos: Callable[..., int] | None = None
 
 
 LIB = Path(os.environ.get("B300_KERNEL_DIR", LAB / "cache")) / "decode_attn.so"
@@ -61,10 +64,15 @@ def create(mode: str = "off", max_batch: int = 256, num_heads: int = 4,
     ptr, num = ct.c_void_p, ct.c_int
     lib.decode_attn_launch.argtypes = [ptr] * 11 + [num] * 4 + [ptr]
     lib.decode_attn_launch.restype = num
+    # 旧库仅导出共享位置入口，按固定符号名只读查询，逐行调用时才要求重编译。
+    varpos = builtins.getattr(lib, "decode_attn_launch_varpos", None)
+    if varpos is not None:
+        varpos.argtypes = lib.decode_attn_launch.argtypes
+        varpos.restype = num
     if splits == 1:
-        return DecodeAttn(lib, splits)
+        return DecodeAttn(lib, splits, varpos=varpos)
     po, pm, pl = allocate_workspace(max_batch, splits, num_heads, torch.cuda.current_device())
-    return DecodeAttn(lib, splits, po, pm, pl)
+    return DecodeAttn(lib, splits, po, pm, pl, varpos)
 
 
 def check_bf16(tensors: tuple[torch.Tensor, ...], device: int) -> list[int]:
@@ -95,8 +103,12 @@ def decode_attn(q: torch.Tensor, k_new: torch.Tensor, v_new: torch.Tensor,
     assert projected.shape == (batch, 1, num_heads * HEAD_DIM * 2), "投影张量须按每头512维交错排列"
     assert k_cache.shape == v_cache.shape == (batch, 1, capacity, HEAD_DIM), "KV缓存形状与容量不符"
     device = torch.cuda.current_device()
-    assert position.is_cuda and position.get_device() == device and position.dtype == torch.int64, "position须为同卡INT64标量"
-    assert position.numel() == 1 and position.is_contiguous() and position.data_ptr() % 8 == 0, "position须为8字节对齐单元素"
+    assert position.shape in ((1,), (batch,)), "位置须为全批共享的1个元素或每行1个元素"
+    assert position.is_cuda and position.get_device() == device and position.dtype == torch.int64, "位置须为同卡INT64张量"
+    assert position.is_contiguous() and position.data_ptr() % 8 == 0, "位置须连续且按8字节对齐"
+    launch = plan.lib.decode_attn_launch if position.numel() == 1 else plan.varpos
+    if launch is None:
+        raise RuntimeError("逐行解码需要decode_attn_launch_varpos，请重新编译decode_attn.so")
     if out is None:
         out = q.new_empty((batch, 1, num_heads * HEAD_DIM))
     else:
@@ -112,7 +124,7 @@ def decode_attn(q: torch.Tensor, k_new: torch.Tensor, v_new: torch.Tensor,
         assert plan.partial_o is not None and plan.partial_m is not None and plan.partial_l is not None, "分片工作区未初始化"
         po_ptr, pm_ptr, pl_ptr = plan.partial_o.data_ptr(), plan.partial_m.data_ptr(), plan.partial_l.data_ptr()
     stream = torch.cuda.current_stream().cuda_stream
-    status = plan.lib.decode_attn_launch(
+    status = launch(
         ptrs[0], ptrs[1], ptrs[2], ptrs[3], ptrs[4], ptrs[5], position.data_ptr(), ptrs[6],
         po_ptr, pm_ptr, pl_ptr, batch, num_heads, capacity, plan.splits, stream,
     )

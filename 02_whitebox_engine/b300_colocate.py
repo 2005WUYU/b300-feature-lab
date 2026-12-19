@@ -189,19 +189,21 @@ class ColocateAdam:
 
 @dataclass(frozen=True)
 class Responses:
-    """同一提示宽度的整批评分结果，五个张量的首维均按原回答顺序排列。"""
+    """首维均按原回答顺序排列，变宽提示的有效前缀由逐行长度指定。"""
     prompt: torch.Tensor
     words: torch.Tensor
     logp: torch.Tensor
     lengths: torch.Tensor
     advantage: torch.Tensor
+    prompt_lengths: torch.Tensor | None = None
 
 
 def split_minibatches(waves: list[Responses], count: int, group_size: int = 8) -> list[list[Responses]]:
     """背景：每题的八条回答共用优势。前因：按词或任意行切分会把同一题分给不同版本。
     过程：按题号等分，边界落在波内时同步切分所有字段。后果：各批独立归一化且不重复用题。"""
     groups = sum(len(w.prompt) for w in waves) // group_size
-    assert 1 <= count <= groups and all(len(w.prompt) % group_size == 0 for w in waves), "每个小批至少一题完整回答"
+    assert count >= 1 and groups and all(len(w.prompt) % group_size == 0 for w in waves), "每个小批至少一题完整回答"
+    count = min(count, groups)
     if count == 1:
         return [waves]
     result = [[] for _ in range(count)]
@@ -213,13 +215,15 @@ def split_minibatches(waves: list[Responses], count: int, group_size: int = 8) -
             last = min((i + 1) * groups // count * group_size, end)
             if first < last:
                 s = slice(first - offset, last - offset)
-                batch.append(Responses(w.prompt[s], w.words[s], w.logp[s], w.lengths[s], w.advantage[s]))
+                widths = None if w.prompt_lengths is None else w.prompt_lengths[s]
+                batch.append(Responses(w.prompt[s], w.words[s], w.logp[s], w.lengths[s], w.advantage[s], widths))
         offset = end
     return result
 
 
 def prune_zero_advantage(prompt: torch.Tensor, words: torch.Tensor, logp: torch.Tensor,
-                         lengths: torch.Tensor, advantage: torch.Tensor) -> tuple[Responses, int]:
+                         lengths: torch.Tensor, advantage: torch.Tensor,
+                         prompt_lengths: torch.Tensor | None = None) -> tuple[Responses, int]:
     """背景：两种优势模式都用原批有效回答词总数归一化。
     前因：零优势的每个词贡献为零，但删掉它的长度会放大其他梯度。
     过程：先保留完整分母，再用同一行索引筛选提示、回答、概率、长度与优势。
@@ -229,7 +233,8 @@ def prune_zero_advantage(prompt: torch.Tensor, words: torch.Tensor, logp: torch.
     assert words.shape == logp.shape and words.ndim == prompt.ndim == 2, "回答或提示形状错误"
     total = int(lengths.sum().item())
     keep = torch.nonzero(advantage != 0, as_tuple=True)[0]
-    return Responses(prompt[keep], words[keep], logp[keep], lengths[keep], advantage[keep]), total
+    widths = None if prompt_lengths is None else prompt_lengths[keep]
+    return Responses(prompt[keep], words[keep], logp[keep], lengths[keep], advantage[keep], widths), total
 
 
 def balance_dp2_sequences(

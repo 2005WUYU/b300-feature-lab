@@ -194,15 +194,13 @@ def judge(tokenizer: object, tokens: torch.Tensor, batch: list, greedy: bool, eo
     """
     items, lengths, rewards = [], [], []
     sizes = limits.tolist() if limits is not None else None
-    if task == "hard_math":
-        from hard_math_data import verify
-    for i, ids in enumerate(tokens.tolist()):
+    pairs = []
+    for i, row_ids in enumerate(tokens.cpu().unbind()):
         j = i if greedy else i // GROUP
         if j >= len(batch):
             break
         index, _, row, overlap = batch[j]
-        if sizes is not None:
-            ids = ids[:sizes[i]]
+        ids = row_ids.tolist() if sizes is None else row_ids[:sizes[i]].tolist()
         if task == "hard_math" and sizes is not None:
             length = len(ids)
             answer = ids[:-1] if ids[-1] == eos else ids
@@ -210,7 +208,8 @@ def judge(tokenizer: object, tokens: torch.Tensor, batch: list, greedy: bool, eo
         else:
             text, length = completion(tokenizer, ids, eos, task == "gsm8k", task == "hard_math")
         if task == "hard_math":
-            reward = float(verify(text, row.answer))
+            pairs.append((text, row.answer))
+            reward = 0.
         else:
             reward = gsm8k(text, row["answer"]) if task == "gsm8k" else countdown(text, row["nums"], row["target"])
         items.append(dict(index=index, reward=reward, text=text, length=length, overlap=overlap))
@@ -218,9 +217,18 @@ def judge(tokenizer: object, tokens: torch.Tensor, batch: list, greedy: bool, eo
             items[-1].update(source=row.source, source_index=row.index)
         lengths.append(length)
         rewards.append(reward)
+    if pairs:
+        import hard_math_data as math_data
+
+        if hasattr(math_data, "verify_batch"):
+            rewards = list(map(float, math_data.verify_batch(pairs, timeout=2.0)))
+        else:
+            rewards = [float(math_data.verify(t, a)) for t, a in pairs]
+        for item, value in zip(items, rewards, strict=True):
+            item["reward"] = value
     if greedy:
         return items, None, None
-    reward = torch.tensor(rewards, device=tokens.device).view(QUESTIONS, GROUP)  # [Q,G | 8,8 | fp32 | 同题相邻]
+    reward = torch.tensor(rewards, device=tokens.device).view(len(batch), GROUP)  # [Q,G | 171,8 | fp32 | 同题相邻]
     adv = advantages(reward, adv_mode).flatten()  # [B | 64 | fp32 | 题目优先]
     return items, torch.tensor(lengths, device=tokens.device), adv
 
@@ -232,20 +240,20 @@ def prompt_batch(rank: int, item: tuple) -> tuple:
     后果：各卡使用完全相同的连续提示，训练时同题连续复制8次。
     """
     phase, batch = item
-    size = len(batch[0][1]) if batch else 0
-    meta = torch.tensor([size, int(phase != "train")], device="cuda")
+    size = max((len(b[1]) for b in batch), default=0)
+    meta = torch.tensor([size, int(phase != "train"), len(batch)], device="cuda")
     dist.broadcast(meta, 0)
-    width, greedy = meta.tolist()
+    width, greedy, count = meta.tolist()
     if not width:
         return None, False
     if rank == 0:
-        rows = [b[1] for b in batch]
+        rows = [b[1] + [-1] * (width - len(b[1])) for b in batch]
         if greedy:
             rows += [rows[0]] * (BATCH - len(rows))
-        else:
-            rows = [r for r in rows for _ in range(GROUP)]
-        prompt = torch.tensor(rows, device="cuda")  # [B,P | 64,141 | int64 | 每批等长]
+        prompt = torch.tensor(rows, device="cuda")  # [Q,P | 171,512 | int64 | 右侧负号仅供通信]
     else:
-        prompt = torch.empty((BATCH, width), dtype=torch.long, device="cuda")
+        prompt = torch.empty((BATCH if greedy else count, width), dtype=torch.long, device="cuda")
     dist.broadcast(prompt, 0)
+    if not greedy:
+        prompt = prompt.repeat_interleave(GROUP, dim=0)  # [B,P | 1368,512 | int64 | 同题相邻]
     return prompt, bool(greedy)

@@ -10,6 +10,7 @@ import math
 from pathlib import Path
 
 from ablation import DENSE, MOE
+from grpo_log import BATCH
 from b300_grpo_head import validate_policy
 from b300_rl import CAPACITY
 from countdown_data import GSM_TEST, QUESTIONS, STEPS
@@ -103,6 +104,35 @@ def training_arguments(parser: argparse.ArgumentParser, lr: float, *, colocate: 
                         help="只保留最佳已训练版本，关闭时保留每轮评估的不同版本")
 
 
+def colocate_arguments(parser: argparse.ArgumentParser) -> None:
+    """背景：只有同址入口使用槽池。前因：共享解析会改变旧入口可接受的选项。
+    过程：单独注册采样、训练和恢复参数。后果：旧入口仍只支持原任务和原批量。"""
+    import b300_decode
+    from b300_peer import MODES as PEER_MODES
+
+    parser.add_argument("--expert-zero1", action="store_true", help="按层奇偶划分路由专家的FP32状态")
+    parser.add_argument("--prune-zero-adv", action="store_true", help="保留原分母，移除零优势回答")
+    parser.add_argument("--max-train-tokens", type=int, default=16384, help="每微批含提示和右填充的输入上限")
+    parser.add_argument("--logical-batch", type=int, choices=(64, 128, 256, 512, 1024, 2048, 4096), default=BATCH)
+    parser.add_argument("--check-replicas", action="store_true", help="启动及每次更新后检查完整分片的双通道指纹")
+    parser.add_argument("--tis", action="store_true", help="使用与原策略头一致的截断重要性权重")
+    b300_decode.arguments(parser, colocate=True)
+    parser.add_argument("--decode-reduce", choices=PEER_MODES, default="nccl", help="仅64行图使用对端归约")
+    parser.add_argument("--ep-fp8-v10", action="store_true", help="解码使用原位刷新的逐通道E4M3专家")
+    parser.add_argument("--packed-train", action="store_true", help="变长打包并仅保存有效专家行")
+    parser.add_argument("--packed-attn", choices=("auto", "fa4", "sdpa"), default="auto")
+    parser.add_argument("--ppo-minibatches", type=int, default=1, help="每轮按题分批，多批冻结旧策略并校正行为概率")
+    parser.add_argument("--shrink-rollout", action="store_true", help="按终止标记缩批，评估与采样共享缓存")
+    parser.add_argument("--decode-slots", type=int, default=None, choices=(16, 32, 64, 128, 256, 512))
+    parser.add_argument("--save-state-dir", type=Path, help="中测及结束时轮换保存每卡优化器和数据游标")
+    parser.add_argument("--resume-state", type=Path, help="从状态目录按累计采样批数续训")
+    parser.add_argument("--run-dir", type=Path, help="运行目录的父目录，默认使用本地实验目录")
+    parser.add_argument("--rolling-pool", action="store_true", help="整轮按八条回答补入空槽")
+    parser.add_argument("--clean-v11", action="store_true", help="使用去污染的竞赛数学题集")
+    parser.add_argument("--epochs", type=int, default=0, help="按完整训练集洗牌轮数运行，保留每轮尾批")
+    parser.add_argument("--state-every", type=int, default=0, help="每N次更新保存状态，0沿用中测间隔")
+
+
 def validate(args: argparse.Namespace) -> None:
     """背景：GSM8K使用独立测试文件，训练可跨多轮，Countdown保持原切分。
     前因：题号上界和调度分母不能由单个切分推断。
@@ -112,7 +142,8 @@ def validate(args: argparse.Namespace) -> None:
     size = GSM_TEST if args.task == "gsm8k" else TEST
     if args.task == "hard_math":
         size = MATH_SPLITS[args.eval_split]
-    assert args.steps > 0 and (args.task != "countdown" or args.steps <= TRAIN // QUESTIONS), "训练批数超出数据切分"
+    epochs = vars(args).get("epochs", 0)
+    assert epochs or args.steps > 0 and (args.task != "countdown" or args.steps <= TRAIN // QUESTIONS), "训练批数超出数据切分"
     assert args.task == "countdown" or not args.equations, "中间等式示例仅用于Countdown"
     assert 0 <= args.evaluate and args.response < args.capacity, "评估数不能为负，回答上限必须为提示预留位置"
     if args.max_eval_prompts is not None:
@@ -120,9 +151,18 @@ def validate(args: argparse.Namespace) -> None:
         args.evaluate = min(args.evaluate or size, args.max_eval_prompts, size)
     assert args.evaluate <= size, f"测试切分只有{size}题"
     maximum = args.steps * vars(args).get("ppo_minibatches", 1)
-    assert 0 <= args.updates <= maximum and args.eval_every >= 0, "更新目标与批数不匹配"
+    if "rolling_pool" in vars(args):
+        assert args.epochs >= 0 and args.state_every >= 0, "轮数和状态间隔不得为负"
+        assert args.task == "hard_math" or not (args.rolling_pool or args.clean_v11 or args.epochs), "这些选项仅用于竞赛数学"
+        assert not args.rolling_pool or args.packed_train, "滚动采样需要--packed-train"
+        assert not (args.rolling_pool or args.epochs) or args.capacity <= 65536, "变长采样缓存最多65536词"
+        assert not args.epochs or not args.updates, "指定整轮训练时不能按更新数提前结束"
+        if args.decode_slots is None:
+            args.decode_slots = 256 if args.rolling_pool else 64
+    assert (epochs or 0 <= args.updates <= maximum) and args.eval_every >= 0, "更新目标与批数不匹配"
     assert not args.eval_every or args.evaluate, "中测需要指定评估题数"
-    assert 0 <= args.warmup_updates <= (args.updates or maximum), "预热长度超出更新目标"
+    # 整轮的尾批可能少于指定小批数，真实上限待分词和切批后核对。
+    assert args.warmup_updates >= 0 and (epochs or args.warmup_updates <= (args.updates or maximum)), "预热长度超出更新目标"
     assert math.isfinite(args.lr) and args.lr > 0 and 0 <= args.min_lr <= args.lr, "学习率范围无效"
     validate_policy(args.temperature, args.ppo_clip_low, args.ppo_clip_high)
     assert math.isfinite(args.grad_clip) and args.grad_clip >= 0, "裁剪上限必须有限且非负"
@@ -130,7 +170,9 @@ def validate(args: argparse.Namespace) -> None:
     if args.save_dir is not None:
         assert args.model == MOE, "检查点导出仅支持35B训练分片"
         assert not args.save_dir.resolve().is_relative_to(args.model_dir.resolve()), "导出目录不能写入源模型"
-        assert not (args.save_dir / "best").exists() and not (args.save_dir / "best").is_symlink(), "导出目录已有最佳模型"
+        best = args.save_dir / "best"
+        if best.exists() or best.is_symlink():
+            assert vars(args).get("resume_state") and best.is_symlink(), "仅续训可复用已有最佳链接"
 
 
 def validate_engine(args: argparse.Namespace) -> None:

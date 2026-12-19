@@ -30,18 +30,10 @@ from b300_linear import Projections, linear, pack_input
 from prepare_assets import LAB
 
 VOCAB = 248320
-HEADS = 16
-HEAD = 256
-ROTARY = 64
-LINEAR_HEAD = 128
-KEY_HEADS = 16
-VALUE_HEADS = 32
-KEYS = KEY_HEADS * LINEAR_HEAD
-VALUES = VALUE_HEADS * LINEAR_HEAD
-DENSE_WIDTH = 2560
-DENSE_MLP = 9216
-DENSE_LAYERS = 32
-DENSE_KV = 4
+HEADS, HEAD, ROTARY = 16, 256, 64
+LINEAR_HEAD, KEY_HEADS, VALUE_HEADS = 128, 16, 32
+KEYS, VALUES = KEY_HEADS * LINEAR_HEAD, VALUE_HEADS * LINEAR_HEAD
+DENSE_WIDTH, DENSE_MLP, DENSE_LAYERS, DENSE_KV = 2560, 9216, 32, 4
 EPS = 1e-6
 THETA = 10_000_000
 Weights = dict[str, torch.Tensor]
@@ -87,11 +79,8 @@ def load_text(folder: Path, device: torch.device) -> tuple[dict, Weights]:
 
 
 def rms(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
-    """背景：普通RMSNorm的零权重表示单位增益。
-    前因：把零权重直接相乘会把整行归零。
-    过程：沿最后一维用FP32算均方与倒数平方根，再乘1加权重。
-    后果：只在最后回写BF16，DeltaNet内部使用另一种归一化。
-    """
+    """背景：普通RMSNorm零权重表示单位增益。前因：直接乘零会清空整行。
+    过程：用FP32求末维均方的倒数平方根，再乘1加权重。后果：最后才回写BF16，DeltaNet另用门控归一化。"""
     assert x.dtype == torch.bfloat16 and x.shape[-1] == weight.numel(), "普通RMSNorm末维必须与权重相同"
     values = x.float()  # [B,T,H | 1,16,2560或每头256 | fp32 | 末维连续]
     scale = torch.rsqrt(values.square().mean(-1, keepdim=True) + EPS)  # [B,T,1 | 1,16,1 | fp32 | 末维广播]
@@ -177,12 +166,25 @@ def delta(x: torch.Tensor, w: Weights, prefix: str, cache: Cache | None,
     return linear(combined, w, prefix + "out_proj.weight", projections)
 
 
+def rotary_phase(x: torch.Tensor, position: torch.Tensor | None, capacity: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """背景：64行单步可各有1个位置。前因：直接广播二维相位会将64行误作64个词。
+    过程：按行限制位置并复制32个角度，补齐头轴和词轴。后果：逐行只跨头广播，共享位置仍用二维相位。"""
+    freq = torch.arange(0, ROTARY, 2, dtype=torch.float32, device=x.device)  # [R/2 | 32 | fp32 | 连续]
+    per_row = position is not None and position.numel() > 1
+    if position is None:
+        positions = torch.arange(x.size(1), dtype=torch.float32, device=x.device)  # [T | 141 | fp32 | 连续]
+    else:
+        positions = position.clamp(0, capacity - 1).float() if per_row else position.float()  # [B | 64或1 | fp32 | 连续]
+    angles = torch.outer(positions, 1.0 / (THETA ** (freq / ROTARY)))  # [B或T,R/2 | 64,32 | fp32 | 行主序]
+    phase = torch.cat((angles, angles), dim=-1)  # [B或T,R | 64,64 | fp32 | 两半旋转]
+    if per_row:
+        phase = phase[:, None, None, :]  # [B,1,1,R | 64,1,1,64 | fp32 | 头轴广播]
+    return phase.cos().to(x.dtype), phase.sin().to(x.dtype)
+
+
 def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
-    """背景：每个256维头只旋转前64维。
-    前因：若交换全部128维半头，会把无需编码的192维混进旋转。
-    过程：前64维拆成两个32维分量，应用旋转矩阵，其余值直接拼回。
-    后果：每个位置仍保留完整256维，Q与K使用相同相位。
-    """
+    """背景：每头只旋转前64维。前因：交换全部半头会混入无需编码的192维。
+    过程：前64维拆成两个32维分量旋转并拼回。后果：Q与K使用相同相位并保留完整256维。"""
     front, tail = x.split((ROTARY, HEAD - ROTARY), dim=-1)  # [B,N,T,D | 1,16,16,64或192 | bf16 | 头内视图]
     left, right = front.chunk(2, dim=-1)  # [B,N,T,D/2 | 1,16,16,32 | bf16 | 头内视图]
     twisted = torch.cat((-right, left), dim=-1)  # [B,N,T,R | 1,16,16,64 | bf16 | 头内连续]
@@ -194,11 +196,8 @@ def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, 
                    projections: Projections | None = None, fusion: Fusion | None = None,
                    prefill: Attention | None = None, gate_first: bool = False,
                    step: DecodePlan | None = None, out_ar: object | None = None, capacity: int = CAPACITY) -> torch.Tensor:
-    """背景：Q投影每头512维，前256维是查询，后256维是输出门。
-    前因：先在整行对半切分会把不同头的门与查询混合。
-    过程：逐头分离并归一化Q与K，做部分旋转和因果注意力，再乘原始门的Sigmoid。
-    后果：16个头合成4096维，最后投影回残差宽度。
-    """
+    """背景：每头交错存放256维查询与256维门。前因：整行对半切分会混合各头。
+    过程：逐头归一化并旋转QK，按行更新缓存并计算因果注意力。后果：乘门的Sigmoid后投影回残差宽度。"""
     batch, tokens, _ = x.shape
     common = pack_input(x, projections) if projections and projections.reuse else None
     projected = linear(x, w, prefix + "q_proj.weight", projections, common)  # [B,T,2ND | 1,16,8192 | bf16 | 逐头交错]
@@ -230,12 +229,23 @@ def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, 
         elif step is not None and step.attn is not None:
             joined = decode_attn(q, k, v, projected, keys, values, position, step.attn)  # [B,T,ND | 64,1,1024 | bf16 | 头内连续]
             return linear(joined, w, prefix + "o_proj.weight", projections)
-        else:
+        elif position.numel() == 1:
             keys.index_copy_(2, position, k)
             values.index_copy_(2, position, v)
             k, v = keys, values
             mask = torch.arange(capacity, device=x.device) <= position  # [T | 256或512或768 | bool | 屏蔽未写入位置]
             mask = mask[None, None, None, :]  # [B,H,Q,T | 1,1,1,256或512或768 | bool | 广播]
+        else:
+            assert position.shape == (batch,) and tokens == 1, "单步解码每行只能写入一个位置"
+            rows = torch.arange(batch, device=x.device)  # [B | 64 | int64 | 连续]
+            safe_pos = position.clamp(0, capacity - 1)  # [B | 64 | int64 | 逐行限界]
+            valid = (position == safe_pos)[:, None, None]  # [B,1,1 | 64,1,1 | bool | 头和列广播]
+            # 位置为-1或8192的行保留边界原值，整行屏蔽，避免无效槽覆盖第0或8191词。
+            keys[rows, :, safe_pos, :] = torch.where(valid, k[:, :, 0, :], keys[rows, :, safe_pos, :])  # [B,K,D | 64,1,256 | bf16 | 逐行写回]
+            values[rows, :, safe_pos, :] = torch.where(valid, v[:, :, 0, :], values[rows, :, safe_pos, :])  # [B,K,D | 64,1,256 | bf16 | 逐行写回]
+            k, v = keys, values
+            visible = torch.arange(capacity, device=x.device)[None, :] <= safe_pos[:, None]  # [B,T | 64,8192 | bool | 词连续]
+            mask = visible[:, None, None, :] & valid[..., None]  # [B,1,1,T | 64,1,1,8192 | bool | 头轴广播]
     # 手写预填充核只支持256词，长提示回到因果SDPA，单步解码独立使用完整缓存。
     if prefill is not None and position is None and 1 < tokens <= 256:
         attention = attend(q, k, v, prefill)
@@ -257,24 +267,16 @@ def full_attention(x: torch.Tensor, w: Weights, prefix: str, cos: torch.Tensor, 
 def dense_hidden(ids: torch.Tensor, w: Weights, cfg: dict, group: torch.distributed.ProcessGroup | None = None,
                  cache: Cache | None = None, position: torch.Tensor | None = None,
                  plan: Plan | Projections | None = None, switch: tuple | None = None) -> torch.Tensor:
-    """背景：4B有32层，每4层依次执行3次DeltaNet和1次FullAttention。
-    前因：35B每层需要专家路由，不能进入此稠密MLP路径。
-    过程：先校验结构，再按真实顺序执行两次归一化、子层与残差相加。
-    后果：只返回隐藏状态，调用者自行选择需要投影的Token以限制词表显存。
-    """
+    """背景：4B每4层含3次DeltaNet和1次完整注意力。前因：35B需要额外专家路由。
+    过程：校验稠密结构并逐层执行归一化、子层与残差相加。后果：只返回隐藏状态供选择性词表投影。"""
     assert cfg["model_type"] == "qwen3_5_text" and cfg["hidden_size"] == DENSE_WIDTH, "只支持4B稠密文本主干"
     assert cfg["intermediate_size"] == DENSE_MLP and cfg["num_key_value_heads"] == DENSE_KV, "4B要求9216维MLP和4个KV头"
     assert cfg["layer_types"] == (["linear_attention"] * 3 + ["full_attention"]) * (DENSE_LAYERS // 4), "注意力顺序必须为3比1"
     assert ids.ndim == 2 and ids.size(1) and ids.dtype == torch.long, "只接受非空无填充的二维Token编号"
-    assert position is None or (ids.size(1) == 1 and cache and position.shape == (1,)), "单步需要有效缓存及1个位置"
+    assert position is None or (ids.size(1) == 1 and cache and position.shape in ((1,), (len(ids),))), "单步需要缓存和共享或逐行位置"
     assert cache is None or (ids.size(1) <= cfg.get("capacity", CAPACITY) and not torch.is_grad_enabled()), "缓存只用于限长采样"
     x = embed(ids, w["embed_tokens.weight"], group)  # [B,T,H | 1,16,2560 | bf16 | 末维连续]
-    frequencies = torch.arange(0, ROTARY, 2, device=x.device, dtype=torch.float32)  # [R/2 | 32 | fp32 | 连续]
-    inv = 1.0 / (THETA ** (frequencies / ROTARY))  # [R/2 | 32 | fp32 | 连续]
-    positions = torch.arange(ids.size(1), dtype=torch.float32, device=x.device) if position is None else position.float()
-    angles = torch.outer(positions, inv)  # [T,R/2 | 16,32 | fp32 | 行主序]
-    phase = torch.cat((angles, angles), dim=-1)  # [T,R | 16,64 | fp32 | 末维连续]
-    cos, sin = phase.cos().to(x.dtype), phase.sin().to(x.dtype)  # [T,R | 16,64 | bf16 | 广播]
+    cos, sin = rotary_phase(x, position, cfg.get("capacity", CAPACITY))
     projections = plan if isinstance(plan, Projections) else None
     for layer, kind in enumerate(cfg["layer_types"]):
         prefix = f"layers.{layer}."
@@ -298,7 +300,6 @@ def dense_hidden(ids: torch.Tensor, w: Weights, cfg: dict, group: torch.distribu
             down = mlp(norm, prefix, plan)
         x = x + exchange(down, group, False, switch)
     return rms(x, w["norm.weight"])
-
 
 if __name__ == "__main__":
     from transformers import AutoTokenizer, Qwen3_5ForCausalLM, Qwen3_5TextConfig

@@ -1,5 +1,5 @@
-"""【建议Review阅读顺序第2/2步】竞赛数学题库、变长提示和带超时的训练判分入口。
-背景：DeepScaleR已去重去污染，三个外部测试集只用于评估。
+"""【本文件在全系统中的位置与建议Review阅读顺序】【建议Review阅读顺序第2/3步】题库与判分，随后读check_v11_data_cpu.py。
+背景：DeepScaleR仍含近重复题和矛盾标签，三个外部测试集只用于评估。
 前因：混用文件行号、按长度丢弃尾组或执行不可信表达式都会影响训练。
 过程：按来源记录原始行号，独立划分验证集，提取最终标记并隔离符号判分。
 后果：训练抽样可复现，提示不含解答，异常和超时均计为错误。
@@ -8,19 +8,20 @@ from __future__ import annotations
 
 import atexit
 from collections import defaultdict
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import random
 import re
-import select
-import subprocess
-import sys
 import threading
-import time
 
 import pyarrow.parquet as pq
+from hard_math_expr import Worker
 
 DATA = Path(__file__).resolve().parents[1] / ".lab/datasets/hard_math"
 TRAIN = "DeepScaleR-clean"
@@ -28,7 +29,13 @@ COUNTS = {TRAIN: 39094, "MATH-500": 500, "AIME_2024": 30, "AIME_2025": 30}
 BOXED = re.compile(r"\\(?:boxed|fbox)\s*\{")
 FALLBACK = re.compile(r"####|<answer>", re.I)
 INTEGER = re.compile(r"[+-]?[0-9]+")
-WORKER = Path(__file__).with_name("hard_math_expr.py").resolve()
+# 固定原文件行号，避免运行时判分超时改变清单。check_v11_data_cpu.py逐组复核冲突和保留项。
+# 例如2^16除以500余36，保留18976，排除写成536的16655。两种公比±1/4都成立，隔离两个单解标签。
+V11_LABEL_EXCLUSIONS = frozenset({
+    307, 803, 2092, 2818, 9680, 9840, 12164, 12338, 12555, 16496, 16655, 17137, 18369, 20994, 21401, 22577,
+    23039, 24381, 24794, 24933, 25027, 25236, 25609, 25905, 25926, 26233, 26700, 26905, 27357,
+    27602, 27618, 27661, 27767, 28024, 28134, 28320, 28517, 29182, 29190, 30628, 31493, 31512, 32065,
+})
 
 
 @dataclass(frozen=True)
@@ -76,11 +83,65 @@ def problem_key(text: str) -> str:
     return re.sub(r"\\(?:left|right|,|!|;|:|[()\[\]])|[\s$]", "", text).casefold().strip(".")
 
 
-def load_dataset(seed: int = 0, validation_size: int = 512, folder: Path = DATA) -> HardMath:
+def canonical_prompt(key: str) -> str:
+    """背景：36361与3674使用不同分数指令。前因：先删反斜线会保留额外的d并破坏邻近片段。
+    过程：在原分组键上统一分数、省略号和不等号。后果：只影响V11复核，旧版分组不变。"""
+    key = re.sub(r"\\[dt]frac", r"\\frac", key)
+    key = re.sub(r"\\[cl]dots", r"\\dots", key)
+    return key.replace(r"\leq", r"\le").replace(r"\geq", r"\ge")
+
+
+def prompt_grams(text: str) -> set[str]:
+    """背景：公式定界符和标点会改变原串。前因：逐词比较易受空格干扰。
+    过程：仅保留字母数字，抽取连续5字符，如abcdef产生abcde与bcdef。后果：短题保留整串作精确比较。"""
+    key = re.sub("[^a-z0-9]", "", text)
+    return {key[i:i+5] for i in range(max(1, len(key)-4))}
+
+
+def evaluation_overlaps(train: Sequence[Problem], reserved: Sequence[Problem]) -> set[int]:
+    """背景：26534与验证题28432只在局部措辞上不同。前因：精确键无法发现这类泄漏。
+    过程：Jaccard至少4/5要求100个片段中至少80个相同，任取21个必命中，优先查低频片段。
+    后果：倒排索引不改变交并比判定，题干高度相似但数字不同的题也隔离。"""
+    reference = [prompt_grams(canonical_prompt(problem_key(row.problem))) for row in reserved]
+    postings = defaultdict(list)
+    for i, grams in enumerate(reference):
+        for gram in grams:
+            postings[gram].append(i)
+    overlaps = set()
+    for row in train:
+        grams = prompt_grams(canonical_prompt(problem_key(row.problem)))
+        minimum = (4 * len(grams) + 4) // 5
+        matches = [postings[g] for g in grams if g in postings]
+        if len(matches) < minimum:
+            continue
+        candidates = set()
+        for group in sorted(matches, key=len)[:len(matches)-minimum+1]:
+            candidates.update(group)
+        for i in candidates:
+            other = reference[i]
+            if minimum <= len(other) <= len(grams) * 5 // 4:
+                shared = len(grams & other)
+                if 5 * shared >= 4 * (len(grams) + len(other) - shared):
+                    overlaps.add(row.index)
+                    break
+    return overlaps
+
+
+def dataset_digest(data: HardMath) -> str:
+    """背景：续训依赖题序和答案。前因：行数相同也可能更换标签。
+    过程：先训练再验证，每行将来源、原行号和答案编码为紧凑UTF-8的JSON数组并追加换行。后果：SHA-256保留顺序差异。"""
+    digest = hashlib.sha256()
+    for row in data.train + data.validation:
+        record = json.dumps([row.source, row.index, row.answer], ensure_ascii=False, separators=(",", ":"))
+        digest.update((record + "\n").encode())
+    return digest.hexdigest()
+
+
+def load_dataset(seed: int = 0, validation_size: int = 512, folder: Path = DATA, *, clean_v11: bool = False) -> HardMath:
     """背景：外部评估集固定，验证题只能来自去污染训练文件。
     前因：把四个文件拼接后再随机划分会引入测试题。
-    过程：隔离空标签、缺括号答案和外部重合题，仅洗牌训练来源，按题干成组取验证题。
-    后果：每条来源记录均可核查，隔离题不参与抽样，评估集原序不变。"""
+    过程：先按旧规则分组，V11固定种子0划出验证集，再从训练部分移出重合题和冲突标签。
+    后果：默认512条验证题及其顺序不变，隔离行不参与抽样，评估集原序不变。"""
     held = {name: read_problems(name, folder) for name in COUNTS if name != TRAIN}
     reserved = {problem_key(row.problem) for data in held.values() for row in data}
     groups, excluded = defaultdict(list), []
@@ -91,13 +152,22 @@ def load_dataset(seed: int = 0, validation_size: int = 512, folder: Path = DATA)
         else:
             groups[key].append(row)
     blocks = list(groups.values())
-    random.Random(seed).shuffle(blocks)
+    random.Random(0 if clean_v11 else seed).shuffle(blocks)
     train, validation = [], []
     for group in blocks:
         target = validation if len(validation) + len(group) <= validation_size else train
         target.extend(group)
     if len(validation) != validation_size or not train:
         raise ValueError("invalid validation size")
+    if clean_v11:
+        evaluation = validation + [row for rows in held.values() for row in rows]
+        overlaps = evaluation_overlaps(train, evaluation)
+        labels = V11_LABEL_EXCLUSIONS.intersection(row.index for row in train)
+        logging.getLogger(__name__).info("V11 overlaps=%d labels=%d label_indices=%s",
+                                         len(overlaps), len(labels), sorted(labels))
+        removed = overlaps | labels
+        excluded.extend(row for row in train if row.index in removed)
+        train = [row for row in train if row.index not in removed]
     return HardMath(tuple(train), tuple(validation), held, tuple(excluded))
 
 
@@ -151,78 +221,113 @@ def extract_answer(solution: str) -> str | None:
     return last.removesuffix("<|im_end|>").removesuffix("<|endoftext|>").strip() or None
 
 
-class Verifier:
-    """复用独立CPU子进程，超时即回收。主线程和后台线程均不修改进程信号。"""
+def answer_text(raw: str) -> str | None:
+    """背景：参考答案也可能带框。前因：二次提取不能接受空框。
+    过程：仅对有标记的文本再提取一层。后果：裸分数和内嵌答案框都可进入判分。"""
+    text = raw.strip()
+    return extract_answer(text) if BOXED.search(text) or FALLBACK.search(text) else text
 
-    def __init__(self) -> None:
-        """背景：数值答案占多数。前因：每题启动一次SymPy会增加判分时延。
-        过程：仅初始化串行访问锁和进程归属。后果：首次非整数答案才启动解释器。"""
-        self.lock = threading.Lock()
+
+class Verifier:
+    """进程按需启动，整数直接比较，非整数按比较次数轮流分配。"""
+
+    def __init__(self, workers: int = 4, recycle_every: int = 2500) -> None:
+        """背景：符号比较耗时不固定。前因：单进程会串行等待化简。
+        过程：默认分配4个独立实例和每个2500次配额。后果：统计锁只覆盖分配，不阻塞其他实例计算。"""
+        if workers < 1 or recycle_every < 1:
+            raise ValueError("workers and recycle_every must be positive")
         self.owner = os.getpid()
-        self.proc: subprocess.Popen | None = None
+        self.lock = threading.Lock()
+        self.workers = [Worker(recycle_every) for _ in range(workers)]
+        self.stats = dict(calls=0, fast_int=0, sympy=0, canary_failures=0)
 
     def close(self) -> None:
-        """背景：超时的符号化简可能仍占用CPU。前因：仅放弃返回值会留下后台工作。
-        过程：只结束本进程创建的专用判分器并回收管道。后果：下一题可从干净进程重新开始。"""
-        proc, self.proc = self.proc, None
-        if proc is not None and self.owner == os.getpid():
-            proc.kill()
-            proc.wait()
-            proc.stdin.close()
-            proc.stdout.close()
+        """背景：子进程可能继承父进程的管道。前因：错误终止会中断父进程判分。
+        过程：仅在所属进程内逐个加锁回收。后果：重复关闭不影响下一次使用。"""
+        if self.owner == os.getpid():
+            for worker in self.workers:
+                with worker.lock:
+                    worker.close()
 
-    def check(self, given: str, gold: str, timeout: float) -> bool:
-        """背景：任意嵌套算式可能导致运行时间过长。前因：进程内计时器无法中止所有本地调用。
-        过程：短整数直接比较，其他输入交给固定路径的子进程，通过管道等候单字节结果。
-        后果：超时、异常或进程退出均失败关闭，避免旧回复被下一题读取。"""
-        if not given or not gold or max(len(given), len(gold)) > 2048 or not 0 < timeout <= 60:
-            return False
-        if INTEGER.fullmatch(given) and INTEGER.fullmatch(gold):
-            return int(given) == int(gold)
+    def check(self, given: str | None, gold: str | int, timeout: float = 2.0) -> bool:
+        """背景：一次判分可能发生两次进程通信。前因：重试不能增加样本计数。
+        过程：按输入计数，限制长度和时限，短整数直接比较，其余轮流使用独立进程。
+        后果：语法错误与故障都不给奖励，故障计数由各进程单独保留。"""
         if self.owner != os.getpid():
-            self.__init__()
+            self.__init__(len(self.workers), self.workers[0].recycle_every)
         with self.lock:
-            try:
-                deadline = time.monotonic() + timeout
-                if self.proc is None:
-                    self.proc = subprocess.Popen([sys.executable, "-I", "-B", "-u", str(WORKER)],
-                                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-                proc = self.proc
-                payload = json.dumps([given, gold], ensure_ascii=False).encode() + b"\n"
-                proc.stdin.write(payload)
-                proc.stdin.flush()
-                remaining = deadline - time.monotonic()
-                if remaining > 0 and select.select([proc.stdout], [], [], remaining)[0]:
-                    result = proc.stdout.readline()
-                    if time.monotonic() <= deadline and result in (b"0\n", b"1\n"):
-                        return result == b"1\n"
-            except (OSError, ValueError, OverflowError):
-                pass
-            self.close()
+            self.stats["calls"] += 1
+        if not isinstance(given, str) or not isinstance(gold, (str, int)):
             return False
+        if not isinstance(timeout, (int, float)) or not 0 < timeout <= 60:
+            return False
+        try:
+            left, right = answer_text(given), answer_text(str(gold))
+            if not left or not right or max(len(left), len(right)) > 2048:
+                return False
+            with self.lock:
+                if INTEGER.fullmatch(left) and INTEGER.fullmatch(right):
+                    self.stats["fast_int"] += 1
+                    return int(left) == int(right)
+                worker = self.workers[self.stats["sympy"] % len(self.workers)]
+                self.stats["sympy"] += 1
+            return worker.check(left, right, timeout)
+        except (ValueError, OverflowError):
+            return False
+
+    def verify_batch(self, pairs: Sequence[tuple[str, str | int]], timeout: float = 2.0) -> list[float]:
+        """背景：训练回答与标准答案按位置配对。前因：第3题可能比第1题先返回。
+        过程：逐题要求显式答案标记，线程池按输入顺序读取结果。后果：奖励与原序列一一对应。"""
+        if self.owner != os.getpid():
+            self.__init__(len(self.workers), self.workers[0].recycle_every)
+        with ThreadPoolExecutor(max_workers=len(self.workers)) as pool:
+            scores = pool.map(lambda pair: self.check(extract_answer(pair[0]), pair[1], timeout), pairs)
+            return list(map(float, scores))
+
+    def verifier_stats(self) -> dict[str, int]:
+        """背景：进程重启会清空内部计数。前因：训练需要跨回收累计的故障数据。
+        过程：复制请求计数并汇总各实例记录。后果：调用者修改返回值不影响内部状态。"""
+        with self.lock:
+            return dict(self.stats, timeouts=sum(w.timeouts for w in self.workers),
+                        restarts=sum(w.restarts for w in self.workers), recycles=sum(w.recycles for w in self.workers))
+
+    def run_verifier_canaries(self) -> bool:
+        """背景：判分器可能持续输出同一值。前因：只测正例不能识别错误奖励。
+        过程：逐对核验百分数、分数、根式和开闭区间。后果：记录失败题数并返回本轮整体结果。"""
+        cases = [("50%", "50", False), ("50%", "0.5", True), (r"\frac{1}{2}", "2/4", True),
+                 (r"\sqrt{8}", r"2\sqrt{2}", True), ("[0,1/2)", "[0,0.5)", True), ("[0,1)", "(0,1)", False)]
+        failures = sum(self.check(a, b) != expected for a, b, expected in cases)
+        with self.lock:
+            self.stats["canary_failures"] += failures
+        return failures == 0
 
 
 VERIFIER = Verifier()
 atexit.register(VERIFIER.close)
 
 
+def verify_batch(pairs: Sequence[tuple[str, str | int]], timeout: float = 2.0) -> list[float]:
+    """背景：批量回答需要对应原采样位置。前因：并行判分完成顺序不同。
+    过程：按verify的答案标记要求调用共享池。后果：输出按输入顺序排列的浮点奖励。"""
+    return VERIFIER.verify_batch(pairs, timeout)
+
+
+def verifier_stats() -> dict[str, int]:
+    """背景：单题和批量判分共用进程。前因：分开统计会漏记故障。
+    过程：读取共享池累计计数。后果：日志可直接记录本进程的完整快照。"""
+    return VERIFIER.verifier_stats()
+
+
+def run_verifier_canaries() -> bool:
+    """背景：训练依靠同一组判分进程。前因：另建测试池不能发现当前故障。
+    过程：在共享池核验已知正负例。后果：调用方可据返回值判断判分是否正常。"""
+    return VERIFIER.run_verifier_canaries()
+
+
 def grade_answer(given: str | None, gold: str | int, timeout: float = 2.0) -> bool:
-    """背景：提取后的标量与数据集标准答案都可能仍带外框。前因：空答案不能互相匹配。
-    过程：统一剥离剩余标记，随后执行隔离的精确比较。后果：非法输入只影响当前奖励。"""
-    try:
-        if not isinstance(given, str) or not isinstance(gold, (str, int)):
-            return False
-        values = []
-        for raw in (given, str(gold)):
-            answer = raw.strip()
-            if BOXED.search(answer) or "####" in answer or "<answer>" in answer.lower():
-                answer = extract_answer(answer)
-            if not answer:
-                return False
-            values.append(answer)
-        return VERIFIER.check(values[0], values[1], timeout)
-    except Exception:
-        return False
+    """背景：调用者已提取标量。前因：再次要求答案标记会拒绝裸值。
+    过程：直接调用共享池比较两侧答案。后果：保留原有布尔返回值。"""
+    return VERIFIER.check(given, gold, timeout)
 
 
 def verify(solution: str, gold: str | int, timeout: float = 2.0) -> bool:

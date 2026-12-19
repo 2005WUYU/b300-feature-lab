@@ -1,4 +1,4 @@
-"""【建议Review阅读顺序第1/2步】独立进程内使用有限算术文法构造SymPy表达式。
+"""【本文件在全系统中的位置与建议Review阅读顺序】【建议Review阅读顺序第1/3步】隔离判分，随后读hard_math_data.py。
 背景：生成文本不可信，任意字符串解析和无界化简都不适合作为训练奖励。
 前因：合法答案含嵌套根式、隐式乘法和区间，删除所有括号或逗号会造成误判。
 过程：逐记号构造数字、符号和白名单算子，保留有序坐标及端点类型。
@@ -7,9 +7,15 @@
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 import re
 import resource
+import select
+import subprocess
 import sys
+import threading
+import time
 
 import sympy as sp
 
@@ -39,6 +45,7 @@ def normalize(text: str) -> str:
     text = text.replace(r"\%", "%").replace("{,}", ",")
     text = re.sub(r"\^\s*(?:\{\\circ\}|\\circ)|°", "", text)
     text = re.sub(r"\\(?:text|mbox|mathrm)\s*\{\s*([^{}]*?)\s*\}", r" \1", text)
+    text = re.sub(r"^\\mathbf\{([+-]?\d+)\}$", r"\1", text)
     units = r"(?:degrees?|cm|mm|km|m|ft|yd|feet|inches|meters?|units?|dollars?|cents?|hours?|minutes?|seconds?)"
     text = re.sub(r"(?<=\d|\})\s+" + units + r"\.?\s*(?:\^\{?[23]\}?)?\s*$", "", text)
     text = re.sub(r"\{(\d{1,3}(?:,\s*\d{3})+)\}", lambda m: m[0].replace(",", ""), text)
@@ -187,7 +194,7 @@ def components(text: str) -> tuple[str, list[str]]:
 def pair_equal(a: str, b: str) -> bool:
     """背景：答案可能是文字、有序对、百分数或含符号的精确值。
     前因：单独按数值近似会把大整数和不同符号误判为相同。
-    过程：比较端点后逐项求差，单边百分号兼容百分数值与比例，近似只用于小数表达。
+    过程：先将50%换算成50/100，再与0.5或50比较，近似只用于小数表达。
     后果：整数、分数和符号保持精确语义，未知文本只允许逐字等价。"""
     pending = [(a, b)]
     while pending:
@@ -204,13 +211,12 @@ def pair_equal(a: str, b: str) -> bool:
             continue
         u = Scalar(x.removesuffix("%")).read()
         v = Scalar(y.removesuffix("%")).read()
+        if x.endswith("%"):
+            u /= 100
+        if y.endswith("%"):
+            v /= 100
         if u == v:
             continue
-        if x.endswith("%") != y.endswith("%"):
-            if x.endswith("%"):
-                u /= 100
-            else:
-                v /= 100
         diff = sp.simplify(u - v)
         if diff == 0:
             continue
@@ -240,11 +246,94 @@ def compare(a: str, b: str) -> bool:
     return pair_equal(a, b)
 
 
+class Worker:
+    """一组专用管道只允许一题在途，多个实例可同时运行。"""
+
+    def __init__(self, recycle_every: int) -> None:
+        """背景：4个进程的完成速度不同。前因：按总数回收可能提前中断其他题。
+        过程：每个实例独立记录进程、锁和已完成次数。后果：只有收到有效回复才计入本轮配额。"""
+        self.lock = threading.Lock()
+        self.recycle_every = recycle_every
+        self.proc: subprocess.Popen | None = None
+        self.completed = self.timeouts = self.restarts = self.recycles = 0
+
+    def close(self) -> None:
+        """背景：超时后仍可能写回结果。前因：复用管道会串题。
+        过程：持锁者终止并等待子进程，关闭两端。后果：下一题从空管道和零计数开始。"""
+        proc, self.proc = self.proc, None
+        self.completed = 0
+        if proc is not None:
+            proc.kill()
+            proc.wait()
+            proc.stdin.close()
+            proc.stdout.close()
+
+    def exchange(self, payload: bytes, deadline: float) -> bool:
+        """背景：两段2048字符转义后可能超过管道容量。前因：子进程停顿时阻塞写也会超时。
+        过程：启动、分段写和读取2字节共用截止时刻。后果：仅接受完整的0或1，管道关闭单独报错。"""
+        if self.proc is None:
+            command = [sys.executable, "-I", "-B", "-u", str(Path(__file__).resolve())]
+            self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+            os.set_blocking(self.proc.stdin.fileno(), False)
+        proc = self.proc
+        writable, readable = select.poll(), select.poll()
+        writable.register(proc.stdin, select.POLLOUT)
+        readable.register(proc.stdout, select.POLLIN)
+        while payload:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not writable.poll(remaining * 1000):
+                raise TimeoutError
+            written = os.write(proc.stdin.fileno(), payload)
+            payload = payload[written:]
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not readable.poll(remaining * 1000):
+            raise TimeoutError
+        result = proc.stdout.read(2)
+        if time.monotonic() > deadline:
+            raise TimeoutError
+        if result not in (b"0\n", b"1\n"):
+            raise BrokenPipeError
+        return result == b"1\n"
+
+    def check(self, given: str, gold: str, timeout: float) -> bool:
+        """背景：语法错误有明确的0回复，崩溃或内存不足则无回复。前因：重算语法错误会浪费判分时间。
+        过程：故障只重试1次，超时立即结束，正常回复满2500次主动回收。后果：3类事件分开计数。"""
+        payload = json.dumps([given, gold]).encode() + b"\n"
+        with self.lock:
+            deadline = time.monotonic() + timeout
+            for attempt in range(2):
+                try:
+                    result = self.exchange(payload, deadline)
+                except TimeoutError:
+                    self.timeouts += 1
+                    self.close()
+                    return False
+                except OSError:
+                    self.close()
+                    if attempt == 0:
+                        self.restarts += 1
+                    continue
+                self.completed += 1
+                if self.completed == self.recycle_every:
+                    self.recycles += 1
+                    self.close()
+                return result
+        return False
+
+
 if __name__ == "__main__":
+    # 长驻进程每256次比较释放缓存。语法错误返回0，内存不足退出，父进程据此重试未收到回复的题。
     resource.setrlimit(resource.RLIMIT_AS, (512 << 20, 512 << 20))
-    for line in sys.stdin:
+    cache_period = 256
+    for count, line in enumerate(sys.stdin, 1):
         try:
             given, gold = json.loads(line)
-            print(int(compare(given, gold)), flush=True)
+            result = compare(given, gold)
+        except MemoryError:
+            sys.exit(2)
         except Exception:
-            print(0, flush=True)
+            result = False
+        if count % cache_period == 0:
+            sp.core.cache.clear_cache()
+        sys.stdout.write(f"{int(result)}\n")
+        sys.stdout.flush()
