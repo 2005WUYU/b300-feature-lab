@@ -8,6 +8,8 @@
 #include <cstdint>
 
 namespace grpo_head {
+constexpr float LOG2E = 1.4426950408889634f;
+
 // 背景：每行62080个FP32按32字节对齐，可用Blackwell原生256位加载指令一次读8个浮点数。
 // 前因：普通标量或128位加载会成倍增加访存指令发射并拉高长记分板停顿。
 // 过程：使用带L2::256B预取提示的ld.global.v8.f32读取8个连续FP32。
@@ -68,13 +70,13 @@ __device__ __forceinline__ float ex2_fast(float x) {
 // 前因：原路径先求最大值通信后再重读整块求指数和，浪费整遍485MiB显存读与一次通信。
 // 过程：每CTA处理1词行，双路256位加载在线合并最大值与指数和，再经Warp与块规约写出三标量。
 // 后果：仅需1次485MiB全局读与1次小向量all_gather即可恢复四卡精确全局对数概率。
-__global__ void online_row_stats(
+__device__ __forceinline__ void row_stats_impl(
     const float* __restrict__ scores, const int64_t* __restrict__ local_id, int shard,
-    float* __restrict__ out_max, float* __restrict__ out_sum, float* __restrict__ out_chosen) {
+    float* __restrict__ out_max, float* __restrict__ out_sum, float* __restrict__ out_chosen,
+    float log2e_t, float inv_temp) {
     __shared__ float sm_max[8], sm_sum[8];
     const int row = blockIdx.x, tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
     const float* rptr = scores + int64_t(row) * shard;
-    constexpr float LOG2E = 1.4426950408889634f;
     float m = -1e38f, s = 0.0f;
     const int step = blockDim.x * 16;
     for (int col = tid * 16; col + 15 < shard; col += step) {
@@ -84,18 +86,18 @@ __global__ void online_row_stats(
         float bm0 = fmaxf(fmaxf(fmaxf(a[0], a[1]), fmaxf(a[2], a[3])), fmaxf(fmaxf(a[4], a[5]), fmaxf(a[6], a[7])));
         float bm1 = fmaxf(fmaxf(fmaxf(b[0], b[1]), fmaxf(b[2], b[3])), fmaxf(fmaxf(b[4], b[5]), fmaxf(b[6], b[7])));
         float bm = fmaxf(bm0, bm1);
-        if (bm > m) { s *= ex2_fast((m - bm) * LOG2E); m = bm; }
-        const float neg_m = -m * LOG2E;
+        if (bm > m) { s *= ex2_fast((m - bm) * log2e_t); m = bm; }
+        const float neg_m = -m * log2e_t;
         #pragma unroll
-        for (int k = 0; k < 8; ++k) s += ex2_fast(fmaf(a[k], LOG2E, neg_m));
+        for (int k = 0; k < 8; ++k) s += ex2_fast(fmaf(a[k], log2e_t, neg_m));
         #pragma unroll
-        for (int k = 0; k < 8; ++k) s += ex2_fast(fmaf(b[k], LOG2E, neg_m));
+        for (int k = 0; k < 8; ++k) s += ex2_fast(fmaf(b[k], log2e_t, neg_m));
     }
     #pragma unroll
     for (int off = 16; off > 0; off >>= 1) {
         float om = __shfl_xor_sync(0xffffffffu, m, off), os = __shfl_xor_sync(0xffffffffu, s, off);
         float nm = fmaxf(m, om);
-        s = s * ex2_fast((m - nm) * LOG2E) + os * ex2_fast((om - nm) * LOG2E);
+        s = s * ex2_fast((m - nm) * log2e_t) + os * ex2_fast((om - nm) * log2e_t);
         m = nm;
     }
     if (lane == 0) { sm_max[warp] = m; sm_sum[warp] = s; }
@@ -105,28 +107,45 @@ __global__ void online_row_stats(
         #pragma unroll
         for (int w = 1; w < 8; ++w) {
             float nm = fmaxf(fm, sm_max[w]);
-            fs = fs * ex2_fast((fm - nm) * LOG2E) + sm_sum[w] * ex2_fast((sm_max[w] - nm) * LOG2E);
+            fs = fs * ex2_fast((fm - nm) * log2e_t) + sm_sum[w] * ex2_fast((sm_max[w] - nm) * log2e_t);
             fm = nm;
         }
-        out_max[row] = fm;
+        out_max[row] = fm * inv_temp;
         out_sum[row] = fs;
         const int64_t lid = local_id[row];
-        out_chosen[row] = (lid >= 0 && lid < shard) ? rptr[lid] : 0.0f;
+        out_chosen[row] = (lid >= 0 && lid < shard) ? rptr[lid] * inv_temp : 0.0f;
     }
+}
+
+// 背景：原核固定温度1。前因：默认路径要保持常量折叠。
+// 过程：内联相同的行规约并传入常量1。后果：原入口不增加参数或逐词乘法。
+__global__ void online_row_stats(
+    const float* scores, const int64_t* local_id, int shard, float* out_max, float* out_sum, float* out_chosen) {
+    row_stats_impl(scores, local_id, shard, out_max, out_sum, out_chosen, LOG2E, 1.0f);
+}
+
+// 背景：温度0.9时最大值9应按10参与跨卡合并。前因：正温度不改变分数次序。
+// 过程：保留原始最大值，所有指数差乘log2e/T，写出最大值和目标值时再除以T。
+// 后果：仍只读一次词表并写三项行统计，无额外分数缓冲。
+__global__ void online_row_stats_temp(
+    const float* scores, const int64_t* local_id, int shard,
+    float* out_max, float* out_sum, float* out_chosen, float inv_temp) {
+    const float log2e_t = LOG2E * inv_temp;
+    row_stats_impl(scores, local_id, shard, out_max, out_sum, out_chosen, log2e_t, inv_temp);
 }
 
 // 背景：四卡合并出全局最大值、分母倒数和含TIS权重的标量后，需生成BF16词表梯度。
 // 前因：原路径分步执行除分母、减独热、乘权重和转BF16，反复读写485MiB中间张量。
 // 过程：单遍双路256位读FP32分数，寄存器内计算加权概率减目标独热并256位写BF16梯度。
 // 后果：零FP32中间概率写回，单核直接产出反向矩阵乘所需连续BF16梯度。
-__global__ void fused_grad_bf16(
+__device__ __forceinline__ void grad_bf16_impl(
     const float* __restrict__ scores, const int64_t* __restrict__ local_id,
     const float* __restrict__ gmax, const float* __restrict__ inv_gsum, const float* __restrict__ weight,
-    int shard, __nv_bfloat16* __restrict__ grad_out) {
+    int shard, __nv_bfloat16* __restrict__ grad_out, float log2e_t) {
     const int row = blockIdx.x, tid = threadIdx.x;
     const float* rptr = scores + int64_t(row) * shard;
     uint64_t* gptr = reinterpret_cast<uint64_t*>(grad_out + int64_t(row) * shard);
-    constexpr float LOG2E = 1.4426950408889634f;
+    // gmax已经除以温度，仅原始分数使用log2e_t。
     const float neg_gm = -gmax[row] * LOG2E, w = weight[row], invs_w = inv_gsum[row] * w;
     const int64_t lid = local_id[row];
     const int step = blockDim.x * 16;
@@ -137,8 +156,8 @@ __global__ void fused_grad_bf16(
         uint32_t pk[8];
         #pragma unroll
         for (int k = 0; k < 4; ++k) {
-            float g0 = ex2_fast(fmaf(a[2 * k], LOG2E, neg_gm)) * invs_w;
-            float g1 = ex2_fast(fmaf(a[2 * k + 1], LOG2E, neg_gm)) * invs_w;
+            float g0 = ex2_fast(fmaf(a[2 * k], log2e_t, neg_gm)) * invs_w;
+            float g1 = ex2_fast(fmaf(a[2 * k + 1], log2e_t, neg_gm)) * invs_w;
             if (col + 2 * k == lid) g0 -= w;
             if (col + 2 * k + 1 == lid) g1 -= w;
             __nv_bfloat162 b2 = __floats2bfloat162_rn(g0, g1);
@@ -146,8 +165,8 @@ __global__ void fused_grad_bf16(
         }
         #pragma unroll
         for (int k = 0; k < 4; ++k) {
-            float g0 = ex2_fast(fmaf(b[2 * k], LOG2E, neg_gm)) * invs_w;
-            float g1 = ex2_fast(fmaf(b[2 * k + 1], LOG2E, neg_gm)) * invs_w;
+            float g0 = ex2_fast(fmaf(b[2 * k], log2e_t, neg_gm)) * invs_w;
+            float g1 = ex2_fast(fmaf(b[2 * k + 1], log2e_t, neg_gm)) * invs_w;
             if (col + 8 + 2 * k == lid) g0 -= w;
             if (col + 8 + 2 * k + 1 == lid) g1 -= w;
             __nv_bfloat162 b2 = __floats2bfloat162_rn(g0, g1);
@@ -157,6 +176,23 @@ __global__ void fused_grad_bf16(
                      uint64_t(pk[0]) | (uint64_t(pk[1]) << 32), uint64_t(pk[2]) | (uint64_t(pk[3]) << 32),
                      uint64_t(pk[4]) | (uint64_t(pk[5]) << 32), uint64_t(pk[6]) | (uint64_t(pk[7]) << 32));
     }
+}
+
+// 背景：原梯度核读取未调温的分数。前因：默认路径无动态系数。
+// 过程：内联写回循环并固定LOG2E。后果：保留原核参数与舍入顺序。
+__global__ void fused_grad_bf16(
+    const float* scores, const int64_t* local_id, const float* gmax, const float* inv_gsum,
+    const float* weight, int shard, __nv_bfloat16* grad_out) {
+    grad_bf16_impl(scores, local_id, gmax, inv_gsum, weight, shard, grad_out, LOG2E);
+}
+
+// 背景：每行权重已含链式求导的1/T。前因：重复缩放全局最大值会破坏概率归一化。
+// 过程：只在原始分数的乘加中使用log2e/T。后果：每16个BF16梯度仍只写32字节。
+__global__ void fused_grad_bf16_temp(
+    const float* scores, const int64_t* local_id, const float* gmax, const float* inv_gsum,
+    const float* weight, int shard, __nv_bfloat16* grad_out, float inv_temp) {
+    const float log2e_t = LOG2E * inv_temp;
+    grad_bf16_impl(scores, local_id, gmax, inv_gsum, weight, shard, grad_out, log2e_t);
 }
 }  // namespace grpo_head
 
@@ -188,5 +224,33 @@ extern "C" int launch_grpo_grad(
     }
     grpo_head::fused_grad_bf16<<<rows, 256, 0, stream>>>(
         scores, local_id, gmax, inv_gsum, weight, shard, grad_out);
+    return cudaGetLastError();
+}
+
+// 背景：调温统计沿用原32字节对齐。前因：非正倒数不能保持最大值次序。
+// 过程：额外核验温度倒数。后果：每行仍由一个256线程CTA处理。
+extern "C" int launch_grpo_stats_temp(
+    const float* scores, const int64_t* local_id, int rows, int shard,
+    float* out_max, float* out_sum, float* out_chosen, float inv_temp, cudaStream_t stream) {
+    if (!scores || !local_id || !out_max || !out_sum || !out_chosen || !isfinite(inv_temp) || inv_temp <= 0 ||
+        rows <= 0 || shard <= 0 || shard % 16 || uintptr_t(scores) % 32) {
+        return cudaErrorInvalidValue;
+    }
+    grpo_head::online_row_stats_temp<<<rows, 256, 0, stream>>>(
+        scores, local_id, shard, out_max, out_sum, out_chosen, inv_temp);
+    return cudaGetLastError();
+}
+
+// 背景：梯度核共用前向的温度倒数。前因：非法倒数会使整行概率失效。
+// 过程：核对倒数、输入和写回对齐。后果：直接输出后续矩阵乘的BF16梯度。
+extern "C" int launch_grpo_grad_temp(
+    const float* scores, const int64_t* local_id, const float* gmax, const float* inv_gsum,
+    const float* weight, int rows, int shard, __nv_bfloat16* grad_out, float inv_temp, cudaStream_t stream) {
+    if (!scores || !local_id || !gmax || !inv_gsum || !weight || !grad_out || !isfinite(inv_temp) || inv_temp <= 0 ||
+        rows <= 0 || shard <= 0 || shard % 16 || (uintptr_t(scores) | uintptr_t(grad_out)) % 32) {
+        return cudaErrorInvalidValue;
+    }
+    grpo_head::fused_grad_bf16_temp<<<rows, 256, 0, stream>>>(
+        scores, local_id, gmax, inv_gsum, weight, shard, grad_out, inv_temp);
     return cudaGetLastError();
 }

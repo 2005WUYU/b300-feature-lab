@@ -168,8 +168,13 @@ class Checkpoints:
         score = scores["pass_at_1"] if scores else None
         if self.args.save_best_only and score is not None and score <= self.best:
             return None
+        # 旧命令只指定采样温度，未开启新策略时保留原检查点的参数集合。
+        flags = vars(self.args)
+        policy_keys = ("match_temperature", "ppo_clip_low", "ppo_clip_high")
+        if not any(flags.get(key) for key in policy_keys):
+            flags = {key: value for key, value in flags.items() if key not in policy_keys}
         return dict(update_step=step, phase=phase, eval_score=score, novel_score=scores["novel_score"] if scores else None,
-                    evaluation=scores, flags=vars(self.args))
+                    evaluation=scores, flags=flags)
 
     def save(self, weights: Weights, group: dist.ProcessGroup, meta: dict | None) -> None:
         """背景：只有主进程知道评估分数，但四卡必须执行相同通信。

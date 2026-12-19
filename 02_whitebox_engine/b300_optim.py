@@ -98,22 +98,23 @@ def bind_ranges(opt: WireAdam, prefix: Weights, ready: Callable[[int, torch.cuda
     opt.ranges = WireRanges(torch.from_numpy(work).to(opt.ids.device), spans, ready)
 
 
-def wire_adam(w: Weights, masters: list, lr: float, replicas: int = 4) -> WireAdam:
+def wire_adam(w: Weights, masters: list, lr: float, replicas: int = 4, *, expert_zero1: bool = False) -> WireAdam:
     """背景：一组64个专家的上投影含134217728个元素，对应8192个分块。
     前因：逐步遍历每个分块或每个参数单独发射都会增加主机开销。
-    过程：一次性生成设备分块索引与573条64字节描述符，保留两个连续梯度区。
+    过程：按已归属的573或533个张量生成64字节描述符和分块索引，保留两个连续梯度区。
     后果：只有反传后重新分配的梯度地址需要逐步更新。
     """
     assert replicas in (1, 4), "只支持独立单卡对照与四卡实测"
     assert torch.cuda.get_device_capability() == (10, 3), "融合更新只编译了B300机器码"
-    assert len(w) == len(masters) == 573 and w[HEAD] is not w["embed_tokens.weight"], "只接受35B独立输出头"
+    expected = 533 if expert_zero1 else 573
+    assert len(w) == len(masters) == expected and w[HEAD] is not w["embed_tokens.weight"], "35B归属数量或独立输出头错误"
     lib = ct.CDLL(str(Path(os.environ.get("B300_KERNEL_DIR", LAB / "cache")) / "optim_b300.so"))
     ptr = ct.c_void_p
     lib.pack.argtypes = [ptr, ct.c_int, ptr]
     lib.check_grad.argtypes = [ptr, ptr, ct.c_int, ptr, ptr, ptr, ptr]
     lib.update_wire.argtypes = [ptr, ptr, ct.c_int, ct.c_float, ct.c_float, ptr]
     params, moments = list(w.items()), []
-    host = torch.empty((len(params), 8), dtype=torch.int64, pin_memory=True)  # [P,U | 573,8 | int64 | 连续描述符]
+    host = torch.empty((len(params), 8), dtype=torch.int64, pin_memory=True)  # [P,U | 573或533,8 | int64 | 连续描述符]
     rows = host.numpy()
     groups = [[], []]
     sizes = []
@@ -152,6 +153,26 @@ def wire_adam(w: Weights, masters: list, lr: float, replicas: int = 4) -> WireAd
                     torch.zeros(1, device="cuda", dtype=torch.int32), torch.empty(2, device="cuda"), lr)
 
 
+def pack_wire(opt: WireAdam, group: dist.ProcessGroup, pair: dist.ProcessGroup, dw: torch.Tensor, stream: int) -> None:
+    """背景：两种拓扑的TP4与KV2梯度语义相同。前因：融合更新优先读取FP32桶。
+    过程：校验梯度并上传地址，按表设置的平均或求和规则归约两个桶。
+    后果：后续跨副本同步和裁剪可以直接修改更新核的输入。
+    """
+    rows = opt.host.numpy()
+    for i, (name, p) in enumerate(opt.params):
+        g = dw if name == HEAD else p.grad
+        assert g is not None and g.shape == p.shape and g.is_contiguous(), f"{name}缺少连续梯度"
+        assert g.dtype == (torch.float32 if name == HEAD else p.dtype) and g.device == p.device, "梯度精度或设备不符"
+        addr = g.data_ptr()
+        assert p.numel() == 8 or addr % 32 == 0, f"{name}梯度未对齐32字节"
+        rows[i, 4] = addr
+    opt.table.copy_(opt.host, non_blocking=True)
+    packed = opt.lib.pack(opt.table.data_ptr(), len(opt.params), stream)
+    assert packed == 0, "复制梯度打包失败"
+    dist.all_reduce(opt.buckets[0], group=group)
+    dist.all_reduce(opt.buckets[1], group=pair)
+
+
 @torch.no_grad()
 def apply_wire(opt: WireAdam, group: dist.ProcessGroup, pair: dist.ProcessGroup,
                dw: torch.Tensor, trace: bool = False, grad_clip: float = 0.0) -> tuple[float, float]:
@@ -164,19 +185,7 @@ def apply_wire(opt: WireAdam, group: dist.ProcessGroup, pair: dist.ProcessGroup,
         torch.cuda.nvtx.range_push("P3")
     stream = torch.cuda.current_stream().cuda_stream
     table, ids, n = opt.table.data_ptr(), opt.ids.data_ptr(), opt.ids.numel()
-    rows = opt.host.numpy()
-    for i, (name, p) in enumerate(opt.params):
-        g = dw if name == HEAD else p.grad
-        assert g is not None and g.shape == p.shape and g.is_contiguous(), f"{name}缺少连续梯度"
-        assert g.dtype == (torch.float32 if name == HEAD else p.dtype) and g.device == p.device, "梯度精度或设备不符"
-        addr = g.data_ptr()
-        assert p.numel() == 8 or addr % 32 == 0, f"{name}梯度未对齐32字节"
-        rows[i, 4] = addr
-    opt.table.copy_(opt.host, non_blocking=True)
-    packed = opt.lib.pack(table, len(opt.params), stream)
-    assert packed == 0, "复制梯度打包失败"
-    dist.all_reduce(opt.buckets[0], group=group)
-    dist.all_reduce(opt.buckets[1], group=pair)
+    pack_wire(opt, group, pair, dw, stream)
     status = opt.lib.check_grad(table, ids, n, opt.scratch.data_ptr(), opt.flag.data_ptr(), opt.sums.data_ptr(), stream)
     assert status == 0, "分片平方和归约失败"
     dist.all_reduce(opt.sums, group=group)

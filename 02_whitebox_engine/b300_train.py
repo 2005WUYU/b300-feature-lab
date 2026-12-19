@@ -18,7 +18,7 @@ import torch.nn.functional as F
 
 from ablation import AblationConfig, DENSE, TP, v0, v8, v9
 from b300_infer import Weights
-from b300_grpo_head import policy_head_fast
+from b300_grpo_head import LOWER, UPPER, policy_head_fast, policy_metrics, policy_weight, validate_policy
 from b300_mesh import Mesh
 from b300_optim import WireAdam, apply_wire, wire_adam
 from b300_prefill import forward
@@ -31,15 +31,15 @@ VOCAB = 248320
 SHARD = VOCAB // TP
 CHUNK = 2048
 WIDTH = 2560
-LOWER, UPPER = 0.5, 2.0
 
 
 def policy_head(hidden: torch.Tensor, head: torch.Tensor, labels: torch.Tensor, rollout: torch.Tensor,
                 advantage: torch.Tensor, group: dist.ProcessGroup, cfg: AblationConfig,
-                total_tokens: int | None = None) -> tuple[torch.Tensor, ...]:
+                total_tokens: int | None = None, temperature: float = 1.0, old_logpi: torch.Tensor | None = None,
+                ppo_clip_low: float = 0.0, ppo_clip_high: float = 0.0) -> tuple[torch.Tensor, ...]:
     """背景：2049个有效Token分为2048行和最后1行，每卡独立持有62080行词表。
     前因：单卡Softmax分母不完整，标签也可能属于其他3张卡。
-    过程：先求全组最大值，再同时求和指数分母与目标分数，按停止梯度的TIS权重直接反传。
+    过程：按指定温度求全组最大值与指数分母，用逐词TIS或有符号PPO权重直接反传。
     后果：返回每Token对数概率、全组隐藏层梯度和本地输出头梯度，调用者负责共享词表的嵌入梯度。
     """
     assert not torch.is_grad_enabled(), "此入口显式返回两路梯度，应在no_grad中调用以释放分块临时量"
@@ -52,6 +52,10 @@ def policy_head(hidden: torch.Tensor, head: torch.Tensor, labels: torch.Tensor, 
     assert all(t.device == hidden.device for t in (head, labels, rollout, advantage)), "所有输入必须位于同一张训练卡"
     assert torch.isfinite(rollout).all().item() and torch.isfinite(advantage).all().item(), "采样概率和优势必须有限"
     assert ((labels >= 0) & (labels < VOCAB)).all().item(), "标签越界会导致没有任何卡持有目标词"
+    validate_policy(temperature, ppo_clip_low, ppo_clip_high)
+    if old_logpi is not None:
+        assert old_logpi.shape == rollout.shape and old_logpi.device == rollout.device, "旧策略必须与采样逐词对齐"
+        assert old_logpi.dtype == torch.float32 and torch.isfinite(old_logpi).all().item(), "旧策略需为有限FP32"
     offset = group.rank() * SHARD
     logpi = torch.empty_like(rollout)  # [T | 32768 | fp32 | 有效Token连续]
     dx = torch.empty_like(hidden, dtype=torch.float32)  # [T,H | 32768,2048 | fp32 | 行主序]
@@ -67,6 +71,8 @@ def policy_head(hidden: torch.Tensor, head: torch.Tensor, labels: torch.Tensor, 
         # 过程：各卡统一减全局最大值，只有拥有目标词的卡贡献移位后的目标分数。
         # 后果：用两次小向量归约即可求全局概率，不需要跨卡汇集词表。
         scores = torch.mm(x, head.T, out_dtype=torch.float32)  # [C,V/4 | 2048,62080 | fp32 | 词表连续]
+        if temperature != 1.0:
+            scores.div_(temperature)
         maximum = scores.amax(1)  # [C | 2048 | fp32 | 连续]
         dist.all_reduce(maximum, op=dist.ReduceOp.MAX, group=group)
         scores.sub_(maximum[:, None])  # [C,V/4 | 2048,62080 | fp32 | 每行共用最大值]
@@ -75,14 +81,9 @@ def policy_head(hidden: torch.Tensor, head: torch.Tensor, labels: torch.Tensor, 
         stats = torch.stack((probs.sum(1), chosen))  # [2,C | 2,2048 | fp32 | 行主序]
         dist.all_reduce(stats, group=group)
         logpi[part] = stats[1] - stats[0].log()  # [C | 2048 | fp32 | 有效Token连续]
-        # 背景：最小与最大校正系数为0.5和2。
-        # 前因：直接对很大的对数比取指数会溢出。
-        # 过程：先在对数域截断，再把系数视为常量，计算负加权对数概率梯度。
-        # 后果：局部梯度为权重乘概率减独热向量，权重梯度累加到FP32缓冲区。
-        weight = advantage[part] / (total_tokens or tokens)  # [C | 2048 | fp32 | 连续]
-        if cfg.use_grpo_tis_clip:
-            drift = logpi[part] - rollout[part]  # [C | 2048 | fp32 | 有效Token连续]
-            weight = weight * drift.clamp(math.log(LOWER), math.log(UPPER)).exp()
+        frozen = None if old_logpi is None else old_logpi[part]  # [C | 2048 | fp32 | 同块旧策略]
+        weight = policy_weight(logpi[part], rollout[part], advantage[part], total_tokens or tokens,
+                               cfg.use_grpo_tis_clip, temperature, frozen, ppo_clip_low, ppo_clip_high)
         probs.div_(stats[0, :, None])  # [C,V/4 | 2048,62080 | fp32 | 行分母广播]
         probs.scatter_add_(1, index, -owns.float()[:, None])  # [C,V/4 | 2048,62080 | fp32 | 原地减独热值]
         grad = probs.mul_(weight[:, None]).bfloat16()  # [C,V/4 | 2048,62080 | bf16 | 行主序]
@@ -184,7 +185,7 @@ def master_step(w: Weights, group: dist.ProcessGroup, optimizer: torch.optim.Ada
     return value, global_l2
 
 
-def _micro_backward(hidden: torch.Tensor, dx: torch.Tensor, trace: bool) -> None:
+def _micro_backward(hidden: torch.Tensor, dx: torch.Tensor, trace: bool, resume: bool) -> None:
     """背景：长轨迹每微批都要反传。前因：沿用单批范围会把反传计入前向。
     过程：反传前后切换时间线范围。后果：每个微批的前反向均可定位。"""
     if trace:
@@ -193,25 +194,40 @@ def _micro_backward(hidden: torch.Tensor, dx: torch.Tensor, trace: bool) -> None
     hidden.backward(dx.bfloat16())
     if trace:
         torch.cuda.nvtx.range_pop()
-        torch.cuda.nvtx.range_push("P1")
+        if resume:
+            torch.cuda.nvtx.range_push("P1")
+
+
+def _step_number(optimizer: torch.optim.AdamW | WireAdam) -> int:
+    """背景：首批可能没有梯度。前因：AdamW首次更新前没有状态张量。
+    过程：按优化器读取实际步号，缺少状态时返回0。后果：截断整批也不会多记一次更新。
+    """
+    if isinstance(optimizer, WireAdam):
+        return optimizer.step
+    master = optimizer.param_groups[0]["params"][0]
+    return int(optimizer.state[master]["step"].item()) if master in optimizer.state else 0
 
 
 def train_tp(w: Weights, cfg: dict, group: dist.ProcessGroup, optimizer: torch.optim.AdamW | WireAdam,
-             prompt: torch.Tensor, words: torch.Tensor, logp: torch.Tensor,
-             lengths: torch.Tensor, advantage: torch.Tensor,
+             prompt: torch.Tensor, words: torch.Tensor, logp: torch.Tensor, lengths: torch.Tensor, advantage: torch.Tensor,
              projections: Projections | Mesh | None = None, tis: bool = False, trace: bool = False,
-             grad_clip: float = 0.0, lr: float | None = None) -> dict:
+             grad_clip: float = 0.0, lr: float | None = None, temperature: float = 1.0,
+             old_logpi: torch.Tensor | None = None, ppo_clip_low: float = 0.0, ppo_clip_high: float = 0.0) -> dict:
     """背景：8题各8条回答，第141个位置的目标来自第140个位置的隐藏状态。
     前因：包含终止后的词或按本卡词表计算分母都会改变策略梯度。
-    过程：长序列只拆批轴，按整批有效词数归一化梯度，累计完再更新一次。
-    后果：全同分批次跳过AdamW，其他批次返回实际更新次数和有效词的概率差。
+    过程：旧策略接受逐回答矩阵或去填充向量，按整批有效词数归一化梯度，累计完再更新一次。
+    后果：全同分或全部截断时跳过AdamW，其他批次返回实际更新次数和有效词的概率差。
     """
     if trace:
         torch.cuda.nvtx.range_push("P1")
     inputs = torch.cat((prompt, words[:, :-1]), dim=1)  # [B,T | 64,最多767 | int64 | 最后1列不参与输入]
     valid = torch.arange(words.size(1), device=words.device)[None, :] < lengths[:, None]
     adv = advantage[:, None].expand_as(words)[valid]  # [E | 896 | fp32 | 仅有效回答]
-    old = logp[valid]  # [E | 896 | fp32 | 每个词自己的采样概率对数]
+    rollout = logp[valid]  # [E | 896 | fp32 | 每个词自己的采样概率对数]
+    if old_logpi is not None:
+        if old_logpi.shape == logp.shape:
+            old_logpi = old_logpi.detach()[valid]  # [E | 20067 | fp32 | 按相同掩码去填充]
+        assert old_logpi.shape == rollout.shape, "旧策略必须逐词覆盖整批有效回答"
     update = adv.any().item()
     # 专家和归一化核最多处理32768行。限制每次激活规模，保留整条轨迹及原组内优势。
     rows = batch = inputs.size(0)
@@ -228,37 +244,36 @@ def train_tp(w: Weights, cfg: dict, group: dist.ProcessGroup, optimizer: torch.o
         with torch.no_grad():
             part = slice(offset, offset + len(hidden))
             labels = words[block][mask]  # [E | 有效词 | int64 | 保持整批词序]
+            frozen = None if old_logpi is None else old_logpi[part]  # [E | 16条最多6144 | fp32 | 微批旧策略]
             if head_lib is not None:
-                pi, dx, grad = policy_head_fast(hidden, w["lm_head.weight"], labels, old[part], adv[part],
-                                                group, head_cfg, head_lib, len(old))
+                pi, dx, grad = policy_head_fast(hidden, w["lm_head.weight"], labels, rollout[part], adv[part], group,
+                                                head_cfg, head_lib, len(rollout), temperature, frozen, ppo_clip_low, ppo_clip_high)
+            elif temperature != 1.0 or ppo_clip_low or ppo_clip_high or frozen is not None:
+                pi, dx, grad = policy_head(hidden, w["lm_head.weight"], labels, rollout[part], adv[part], group,
+                                           head_cfg, len(rollout), temperature, frozen, ppo_clip_low, ppo_clip_high)
             else:
-                pi, dx, grad = policy_head(hidden, w["lm_head.weight"], labels, old[part], adv[part],
-                                           group, head_cfg, len(old))
+                pi, dx, grad = policy_head(hidden, w["lm_head.weight"], labels, rollout[part], adv[part],
+                                           group, head_cfg, len(rollout))
             logs.append(pi)
             offset += len(hidden)
             dw = grad if dw is None else dw.add_(grad)
         if rows < batch and update:
-            _micro_backward(hidden, dx, trace)
+            _micro_backward(hidden, dx, trace, True)
         elif not update:
             assert not dx.any().item() and not grad.any().item(), "零优势仍有梯度"
-    with torch.no_grad():
-        current = logs[0] if len(logs) == 1 else torch.cat(logs)  # [E | 896 | fp32 | 按原批顺序]
-        drift = (current - old).abs()  # [E | 896 | fp32 | 每个有效词]
-        assert torch.isfinite(current).all().item(), "训练概率必须有限"
-        log_ratio = current - old
-        factor = log_ratio.clamp(math.log(LOWER), math.log(UPPER)).exp() if tis else 1.0
-        loss = -(current * adv * factor).mean().item()
-        outside = ((log_ratio < math.log(LOWER)) | (log_ratio > math.log(UPPER))).sum().item()
-    if trace:
+    current = logs[0] if len(logs) == 1 else torch.cat(logs)  # [E | 896 | fp32 | 按原批顺序]
+    drift = (current - rollout.detach()).abs()  # [E | 896 | fp32 | 每个有效词]
+    metrics = policy_metrics(current, rollout, adv, tis, old_logpi, ppo_clip_low, ppo_clip_high)
+    if update and ppo_clip_low > 0 and not metrics["ppo_active"]:
+        update = False
+        for param in w.values():
+            param.grad = None
+    if update and rows == batch:
+        _micro_backward(hidden, dx, trace, False)
+    elif trace:
         torch.cuda.nvtx.range_pop()
     grad_norm, global_l2 = 0.0, None
     if update:
-        if rows == batch:
-            if trace:
-                torch.cuda.nvtx.range_push("P2")
-            hidden.backward(dx.bfloat16())
-            if trace:
-                torch.cuda.nvtx.range_pop()
         if lr is not None:
             if isinstance(optimizer, WireAdam):
                 optimizer.lr = lr
@@ -266,15 +281,13 @@ def train_tp(w: Weights, cfg: dict, group: dist.ProcessGroup, optimizer: torch.o
                 optimizer.param_groups[0]["lr"] = lr
         pair = projections.pair if isinstance(projections, Mesh) else None
         grad_norm, global_l2 = apply_tp(w, group, optimizer, dw, pair, trace, grad_clip)
-    if isinstance(optimizer, WireAdam):
-        steps = optimizer.step
-    else:
-        master = optimizer.param_groups[0]["params"][0]
-        steps = int(optimizer.state[master]["step"].item()) if master in optimizer.state else 0
+    steps = _step_number(optimizer)
     pool = projections.train_ar if isinstance(projections, Mesh) else None
-    return dict(microbatches=len(logs), ar_certified=pool is not None and rows * inputs.size(1) in pool.certified,
-                loss=loss, grad_norm=grad_norm, global_l2=global_l2, outside=outside, active=len(old), updated=update, optimizer_step=steps,
-                drift_max=drift.max().item(), drift_mean=drift.mean().item())
+    row = dict(microbatches=len(logs), ar_certified=pool is not None and rows * inputs.size(1) in pool.certified,
+               loss=metrics["loss"], grad_norm=grad_norm, global_l2=global_l2, outside=metrics["outside"], active=len(rollout),
+               updated=update, optimizer_step=steps, drift_max=drift.max().item(), drift_mean=drift.mean().item())
+    row.update(metrics)
+    return row
 
 
 if __name__ == "__main__":

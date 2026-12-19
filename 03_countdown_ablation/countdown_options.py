@@ -10,6 +10,7 @@ import math
 from pathlib import Path
 
 from ablation import DENSE, MOE
+from b300_grpo_head import validate_policy
 from b300_rl import CAPACITY
 from countdown_data import GSM_TEST, QUESTIONS, STEPS
 from prepare_assets import LAB
@@ -37,6 +38,16 @@ def publish_flags(args: argparse.Namespace) -> list[str]:
     return flags
 
 
+def policy_arguments(parser: argparse.ArgumentParser) -> None:
+    """背景：V8.1采样温度为0.9，训练温度为1。前因：单步对账和常驻闭环需要相同的开关。
+    过程：分别声明温度匹配与PPO两侧宽度。后果：只指定采样温度时保留原行为。
+    """
+    parser.add_argument("--temperature", type=float, default=1.0, help="非贪心采样温度")
+    parser.add_argument("--match-temperature", action="store_true", help="训练策略头也使用采样温度")
+    parser.add_argument("--ppo-clip-low", type=float, default=0.0, help="正值开启PPO，负优势下界为1减此值")
+    parser.add_argument("--ppo-clip-high", type=float, default=0.0, help="开启PPO时正优势上界为1加此值")
+
+
 def arguments(parser: argparse.ArgumentParser, lr: float) -> None:
     """背景：默认闭环使用短答Countdown和恒定学习率。
     前因：多个选项共享一个提示或一条更新序列。
@@ -47,15 +58,25 @@ def arguments(parser: argparse.ArgumentParser, lr: float) -> None:
     parser.add_argument("--direct-ipc", action="store_true", help="35B训练分片直接驻留在独立导出区")
     parser.add_argument("--compare-ipc", action="store_true", help="训练前对同一分片交替计时两种IPC路径")
     parser.add_argument("--fast-optim", action="store_true", help="35B直读梯度融合AdamW与原位写回")
+    training_arguments(parser, lr)
+
+
+def training_arguments(parser: argparse.ArgumentParser, lr: float, *, colocate: bool = False) -> None:
+    """背景：两个入口共享判分、学习率与检查点选项。前因：同址训练没有跨角色发布。
+    过程：单独注册任务选项，只有独立同址入口放开长回答并限定35B。
+    后果：旧入口保留原模型、长度枚举及所有默认值。
+    """
     parser.add_argument("--fast-moe", action="store_true", help="35B训练以设备端偏移和逆表计算专家梯度")
     parser.add_argument("--train-norm", action="store_true", help="35B训练的残差归一化前反向融合")
-    parser.add_argument("--model", choices=(DENSE, MOE), default=DENSE)
+    parser.add_argument("--model", choices=(MOE,) if colocate else (DENSE, MOE), default=MOE if colocate else DENSE)
     parser.add_argument("--model-dir", type=Path)
     parser.add_argument("--task", choices=("countdown", "gsm8k"), default="countdown")
     parser.add_argument("--countdown-dir", type=Path, default=LAB / "datasets" / Path(COUNTDOWN).name)
     parser.add_argument("--gsm-dir", type=Path, default=LAB / "datasets" / Path(GSM8K).name)
-    parser.add_argument("--capacity", type=int, choices=(256, 512, 768), default=CAPACITY, help="提示与回答总词数上限")
-    parser.add_argument("--response", type=int, choices=(32, 64, 96, 128, 256, 384), default=STEPS, help="每条回答生成上限")
+    capacities = None if colocate else (256, 512, 768)
+    responses = None if colocate else (32, 64, 96, 128, 256, 384)
+    parser.add_argument("--capacity", type=int, choices=capacities, default=CAPACITY, help="提示与回答总词数上限")
+    parser.add_argument("--response", type=int, choices=responses, default=STEPS, help="每条回答生成上限")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--equations", action="store_true", help="用中间等式示例替换原短答提示")
     mode.add_argument("--cot", action="store_true", help="Countdown使用三道逐步搜索示例，GSM8K默认分步解题")
@@ -71,7 +92,7 @@ def arguments(parser: argparse.ArgumentParser, lr: float) -> None:
     parser.add_argument("--min-lr", type=float, default=0.0)
     parser.add_argument("--grad-clip", type=float, default=0.0, help="全局二范数上限，0关闭")
     parser.add_argument("--adv-mode", choices=("grpo", "dr_grpo"), default="grpo")
-    parser.add_argument("--temperature", type=float, default=1.0, help="仅对非贪心采样生效")
+    policy_arguments(parser)
     parser.add_argument("--save-dir", type=Path, help="35B检查点目录，未评估时仅保存最终更新")
     parser.add_argument("--save-best-only", action=argparse.BooleanOptionalAction, default=True,
                         help="只保留最佳已训练版本，关闭时保留每轮评估的不同版本")
@@ -96,7 +117,7 @@ def validate(args: argparse.Namespace) -> None:
     assert not args.eval_every or args.evaluate, "中测需要指定评估题数"
     assert 0 <= args.warmup_updates <= (args.updates or args.steps), "预热长度超出更新目标"
     assert math.isfinite(args.lr) and args.lr > 0 and 0 <= args.min_lr <= args.lr, "学习率范围无效"
-    assert math.isfinite(args.temperature) and args.temperature > 0, "温度必须有限且为正"
+    validate_policy(args.temperature, args.ppo_clip_low, args.ppo_clip_high)
     assert math.isfinite(args.grad_clip) and args.grad_clip >= 0, "裁剪上限必须有限且非负"
     args.model_dir = args.model_dir or LAB / "models" / Path(args.model).name
     if args.save_dir is not None:

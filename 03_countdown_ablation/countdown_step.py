@@ -18,9 +18,11 @@ import torch
 import torch.distributed as dist
 
 from ablation import DENSE, TP, v0
+from b300_grpo_head import policy_metrics, validate_policy
 from b300_infer import Weights, dense_hidden, load_text
 from b300_train import SHARD, WIDTH, advantages, policy_head
 from countdown_data import EXAMPLES, GROUP, STEPS
+from countdown_options import policy_arguments
 from prepare_assets import DATA, LAB, ROOT, check_storage
 from rewards import COUNTDOWN, TRAIN, countdown
 
@@ -47,6 +49,8 @@ def sample(args: argparse.Namespace, w: Weights, cfg: dict) -> tuple:
     for _ in range(STEPS):
         last = dense_hidden(tokens, w, cfg)[:, -1, :]  # [G,H | 8,2560 | bf16 | 每行最后一项]
         scores = torch.mm(last, w["lm_head.weight"].T, out_dtype=torch.float32)  # [G,V | 8,248320 | fp32 | 词表连续]
+        if args.temperature != 1.0:
+            scores.div_(args.temperature)
         choice = torch.multinomial(scores.softmax(-1), 1)  # [G,1 | 8,1 | int64 | 无截断采样]
         history.append(scores.log_softmax(-1).gather(1, choice).squeeze(1))
         tokens = torch.cat((tokens, choice), dim=1)  # [G,P+S | 8,173 | int64 | 末尾逐项追加]
@@ -68,7 +72,8 @@ def sample(args: argparse.Namespace, w: Weights, cfg: dict) -> tuple:
 
 
 @torch.no_grad()
-def vocab_step(rank: int, device: torch.device, inputs: tuple) -> tuple:
+def vocab_step(rank: int, device: torch.device, inputs: tuple, temperature: float = 1.0,
+               ppo_clip_low: float = 0.0, ppo_clip_high: float = 0.0) -> tuple:
     """背景：一次只更新一组轨迹，每卡持有62080行输出权重。
     前因：输出头按词表切分后，4份梯度对应不同行，不能逐元素相加。
     过程：分发有效隐藏状态、标签和权重，执行TP4分块概率及梯度，再按词表顺序收回梯度。
@@ -93,7 +98,8 @@ def vocab_step(rank: int, device: torch.device, inputs: tuple) -> tuple:
     for value in (x, labels, logp, adv):
         dist.broadcast(value, 0)
     dist.scatter(local, slices, src=0)
-    current, dx, dw = policy_head(x, local, labels, logp, adv, dist.group.WORLD, v0)
+    current, dx, dw = policy_head(x, local, labels, logp, adv, dist.group.WORLD, v0, temperature=temperature,
+                                  ppo_clip_low=ppo_clip_low, ppo_clip_high=ppo_clip_high)
     dist.gather(dw, grads, dst=0)
     return current, dx, combined
 
@@ -144,27 +150,43 @@ def run_step(args: argparse.Namespace, device: torch.device) -> dict:
         tensor.requires_grad_(True)
     hidden = dense_hidden(inputs, w, cfg)[:, -STEPS:, :][mask]  # [T,H | 128,2560 | bf16 | 逐位置左移一格]
     head = w["lm_head.weight"]
-    current, dx, dw = vocab_step(0, device, (hidden.detach().clone(), labels, old, adv, head))
+    train_temp = args.temperature if args.match_temperature else 1.0
+    current, dx, dw = vocab_step(0, device, (hidden.detach().clone(), labels, old, adv, head),
+                                 train_temp, args.ppo_clip_low, args.ppo_clip_high)
     with torch.no_grad():
         full = torch.mm(hidden, head.T, out_dtype=torch.float32)  # [T,V | 128,248320 | fp32 | 仅短轨迹核验]
+        if train_temp != 1.0:
+            full.div_(train_temp)
         reference = full.log_softmax(-1).gather(1, labels[:, None]).squeeze(1)
         error = (reference - current).abs().max().item()
         assert error < 1e-3, f"TP4与同一隐藏状态下全词表概率对账失败{error}"
     record.update(labels=labels.tolist(), train=current.tolist(), valid_tokens=labels.numel(), tp4_error=error,
                   rollout_drift=(current - old).abs().max().item(), updated=False,
                   loss_before=-(adv * reference).mean().item())
-    if not adv.any().item():
-        assert not dx.any().item() and not dw.any().item(), "同分组仍有非零梯度"
+    if args.temperature != 1.0 or args.match_temperature or args.ppo_clip_low > 0:
+        record.update(temperature=args.temperature, train_temperature=train_temp,
+                      ppo_clip_low=args.ppo_clip_low, ppo_clip_high=args.ppo_clip_high)
+    should_update = adv.any().item()
+    if args.ppo_clip_low > 0:
+        metrics = policy_metrics(current, old, adv, False, None, args.ppo_clip_low, args.ppo_clip_high)
+        record.update(loss_before=metrics["loss"], ppo_clipped=metrics["ppo_clipped"], ppo_active=metrics["ppo_active"])
+        should_update = metrics["ppo_active"] > 0
+    if not should_update:
+        assert not dx.any().item() and not dw.any().item(), "同分或全部截断后仍有非零梯度"
         return record
     hidden.backward(dx.bfloat16())
     record.update(update(w, dw))
     with torch.no_grad():
         later = dense_hidden(inputs, w, cfg)[:, -STEPS:, :][mask]  # [T,H | 128,2560 | bf16 | 同一轨迹]
         scores = torch.mm(later, head.T, out_dtype=torch.float32)  # [T,V | 128,248320 | fp32 | 更新后全词表]
+        if train_temp != 1.0:
+            scores.div_(train_temp)
         after = scores.log_softmax(-1).gather(1, labels[:, None]).squeeze(1)
         change = (after - reference).abs().max()
         assert torch.isfinite(change).item() and change.item() > 0, "参数更新后概率应有限且有变化"
         record.update(updated=True, after=after.tolist(), logp_change=change.item(), loss_after=-(adv * after).mean().item())
+        if args.ppo_clip_low > 0:
+            record["loss_after"] = policy_metrics(after, old, adv, False, None, args.ppo_clip_low, args.ppo_clip_high)["loss"]
     return record
 
 
@@ -174,10 +196,12 @@ if __name__ == "__main__":
     parser.add_argument("--countdown-dir", type=Path, default=LAB / "datasets" / Path(COUNTDOWN).name)
     parser.add_argument("--row", type=int, default=0)
     parser.add_argument("--seed", type=int, default=2026)
+    policy_arguments(parser)
     args = parser.parse_args()
     if not __debug__ or os.environ.get("TMPDIR") != str(LAB / "tmp"):
         raise RuntimeError("请通过run_local.sh启动且启用断言")
     assert 0 <= args.row < TRAIN, "仅允许读取训练切分中的一题"
+    validate_policy(args.temperature, args.ppo_clip_low, args.ppo_clip_high)
     check_storage(LAB / "runs", 0)
     rank = int(os.environ["LOCAL_RANK"])
     assert int(os.environ["WORLD_SIZE"]) == TP and rank == int(os.environ["RANK"]), "仅支持单机4卡"
@@ -196,7 +220,8 @@ if __name__ == "__main__":
             (folder / "step.json").write_text(json.dumps(record, indent=2, allow_nan=False))
             print(json.dumps({k: v for k, v in record.items() if k not in ("prompt", "labels", "rollout", "train", "after")}))
         else:
-            vocab_step(rank, device, ())
+            train_temp = args.temperature if args.match_temperature else 1.0
+            vocab_step(rank, device, (), train_temp, args.ppo_clip_low, args.ppo_clip_high)
         dist.barrier()
     finally:
         dist.destroy_process_group()

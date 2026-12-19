@@ -131,12 +131,16 @@ def training_options(args: argparse.Namespace) -> dict:
     enabled = (args.task != "countdown" or args.capacity != CAPACITY or args.response > 96 or args.cot
                or args.temperature != 1 or args.adv_mode != "grpo" or args.lr_schedule != "constant"
                or args.warmup_updates or args.min_lr or args.grad_clip or args.save_dir or args.max_eval_prompts is not None)
-    if not enabled:
+    policy = args.match_temperature or args.ppo_clip_low > 0
+    if not enabled and not policy:
         return {}
-    return dict(task=args.task, capacity=args.capacity, cot=args.cot, temperature=args.temperature,
+    info = dict(task=args.task, capacity=args.capacity, cot=args.cot, temperature=args.temperature,
                 adv_mode=args.adv_mode, lr_schedule=args.lr_schedule, warmup_updates=args.warmup_updates,
                 min_lr=args.min_lr, grad_clip=args.grad_clip, max_eval_prompts=args.max_eval_prompts,
                 save_dir=str(args.save_dir) if args.save_dir else None, save_best_only=args.save_best_only)
+    if policy:
+        info.update(match_temperature=args.match_temperature, ppo_clip_low=args.ppo_clip_low, ppo_clip_high=args.ppo_clip_high)
+    return info
 
 
 def summarize(folder: Path, rows: list[dict], args: argparse.Namespace, size: int, peaks: list[int],

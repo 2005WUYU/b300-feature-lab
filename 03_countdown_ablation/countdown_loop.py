@@ -130,10 +130,11 @@ if __name__ == "__main__":
             weights, wire = partition(full, group.rank())
             del full
         cfg.update(capacity=args.capacity, temperature=args.temperature)
+        train_temp = args.temperature if args.match_temperature else 1.0
         checkpoints = Checkpoints(args) if training and args.save_dir is not None else None
         scheduled = args.lr_schedule != "constant" or args.warmup_updates > 0
         publications = Publications(args.publish_schedule == "adam-chunk8", args.skip_unchanged)
-        completed, pending = 0, []
+        completed, pending, batch_id = 0, [], 0
         if training:
             optimizer = optimizer_tp(weights, args.lr, args.fast_optim)
             if publications.overlap:
@@ -180,7 +181,6 @@ if __name__ == "__main__":
             verify_refresh(plan, weights)
         elif plan is not None and not sparse:
             repack(plan, weights)
-        batch_id = 0
         while True:
             item = next(jobs, ("end", [])) if rank == 0 else ("end", [])
             prompt, greedy = prompt_batch(rank, item)
@@ -256,7 +256,8 @@ if __name__ == "__main__":
                     lr = learning_rate(completed + 1, args.updates or args.steps, args.lr, args.lr_schedule,
                                        args.warmup_updates, args.min_lr) if scheduled else None
                     stats = train_tp(weights, cfg, group, optimizer, prompt, words, logp, lengths, adv, trainer,
-                                     args.tis, trace, args.grad_clip, lr)
+                                     args.tis, trace, args.grad_clip, lr, temperature=train_temp,
+                                     ppo_clip_low=args.ppo_clip_low, ppo_clip_high=args.ppo_clip_high)
                     completed = stats["optimizer_step"]
                     if scheduled:
                         stats["learning_rate"] = lr if stats["updated"] else None
