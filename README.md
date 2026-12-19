@@ -393,3 +393,14 @@ bash 03_countdown_ablation/run_local.sh python3 03_countdown_ablation/watch_mesh
 CUDA_VISIBLE_DEVICES="" python3 -B 03_countdown_ablation/check_v8_cpu.py
 python3 -B 03_countdown_ablation/check_readability_gate.py
 ```
+
+## 三十一、V10（M0–M4）单进程八卡同驻、B300 `W8A16 FP8` 与竞赛数学长思维链 RL
+
+[V10 完整架构博弈与实证报告](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/V10_COLOCATE_W8A16_HARD_MATH.md) · [八卡同址入口](03_countdown_ablation/colocate_loop.py) · [W8A16 FP8 解码核](01_kernels_cute_ptx/ep_fp8_v10.cu) · [变长打包训练](02_whitebox_engine/b300_packed.py) · [缩批采样器](02_whitebox_engine/b300_shrink_rollout.py) · [竞赛数学语料与判分](03_countdown_ablation/hard_math_data.py)
+
+经与 Codex GPT-6.3 Astra Ultra 两轮 Principal 级方案审定并分 M0–M4 逐层真机验真（提交 `5a74a25`、`b038e72`，228 文件门禁 0 违规，全部新开关默认关闭）：
+- **架构跃迁（`DP2×(TP4+EP4)` + 路由专家奇偶层 ZeRO-1 + `FA4+FLA` 变长打包 + `CompactRouted` + GPU 缩批 + B300 `V10 W8A16` 逐通道 FP8）**：消灭 4+4 拓扑训练卡 73% 空等与 23 GB 跨卡权同步（`refresh_ms = 0.00 ms`），`B=64` 单卡显存由 `177.9 → 95.72 GiB`，`V10 W8A16 FP8` 单层 40L 解码达 **`37.17–47.18 µs (2.34×–2.50×)`**，本地原位量化 `24.19 GB` 仅 **`3.58 ms (6,761 GB/s)`**；Countdown `B=512, R=384, s256` 稳态压至 **`7.13 s`（4×PPO，有效 `12,379 tok/s` / raw 采样 `40,042 tok/s`，峰值 `115.19 GiB`）**。
+- **M4 竞赛数学 `DeepScaleR-clean (R=2048)` 8×B300 完整长程 RL（`35b-colocate-7ti2hfhy`，41m 25s）**：跑满 80 轮 × 512 轨迹（**160 次 PPO 更新 / 2,660 万有效生成词**），稳态 **`26.56 s/轮`**（`12,490 valid tok/s` / raw 采样 `46,398 tok/s`，峰值 `136.60 GiB/GPU`），`b_drift` 单调收敛 **`0.0149 → 0.0126`** 零崩塌；全 8 卡 NVML 稳态 SM 利用率 **`96.5%`**（均功 `431.0 W`，训练峰值 `782.2 W`）。
+- **独立外部原生 `SGLang 0.5.21` BF16 盲测（`.lab/models/Qwen3.5-35B-A3B-DeepScaleR-V10-Best/best`）**：
+  - `R=2048`：`MATH-500` `415 → 419/500 (83.80%, +0.80 pp)`、**`AIME_2024` `5 → 9/30 (30.00%, +13.33 pp)`**、三大外部竞赛合计 `424 → 432/560 (+1.43 pp)`；
+  - `R=4096`：`MATH-500` **`417 → 423/500 (84.60%, +1.20 pp)`**、**`AIME_2024` `5 → 9/30 (30.00%, +13.33 pp)`**、三大外部竞赛合计 `426 → 436/560 (+1.79 pp)`，`DeepScaleR-val (512)` `276 → 275`（零过拟合）；同期原生 SGLang 复测 V8 导出模型亦独立证实 Countdown **`771/1024 (75.29%)`** 与 GSM8K **`1,237/1,319 (93.78%)`**。
