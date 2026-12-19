@@ -404,3 +404,17 @@ python3 -B 03_countdown_ablation/check_readability_gate.py
 - **独立外部原生 `SGLang 0.5.21` BF16 盲测（`.lab/models/Qwen3.5-35B-A3B-DeepScaleR-V10-Best/best`）**：
   - `R=2048`：`MATH-500` `415 → 419/500 (83.80%, +0.80 pp)`、**`AIME_2024` `5 → 9/30 (30.00%, +13.33 pp)`**、三大外部竞赛合计 `424 → 432/560 (+1.43 pp)`；
   - `R=4096`：`MATH-500` **`417 → 423/500 (84.60%, +1.20 pp)`**、**`AIME_2024` `5 → 9/30 (30.00%, +13.33 pp)`**、三大外部竞赛合计 `426 → 436/560 (+1.79 pp)`，`DeepScaleR-val (512)` `276 → 275`（零过拟合）；同期原生 SGLang 复测 V8 导出模型亦独立证实 Countdown **`771/1024 (75.29%)`** 与 GSM8K **`1,237/1,319 (93.78%)`**。
+
+
+## 三十二、V11-E1 竞赛数学跃升与 V12 B300 `sm_103a` `tcgen05` MXFP8 训练前沿（超越官方 DeepGEMM 与 V11 BF16）
+
+[V12 完整架构博弈、NCU/SASS 迭代与实证报告](03_countdown_ablation/profiling/2026-12-14-b300-deep-opt/V12_B300_MXFP8_TRAINING_FRONTIER.md) · [M4 2-CTA 交换操作数核](01_kernels_cute_ptx/moe_tcgen05_mxfp8_pair.py) · [硬件 `UTMAREDG` 权梯度核](01_kernels_cute_ptx/moe_tcgen05_mxfp8_wgrad.py) · [77 寄存器融合 SwiGLU 核](01_kernels_cute_ptx/moe_tcgen05_mxfp8.py) · [无冲突 32-bit 融合生产者](01_kernels_cute_ptx/moe_mxfp8_transpose.cuh) · [40 层梯度门禁](03_countdown_ablation/check_mxfp8_grad.py)
+
+1. **V11-E1 半轮（`u320`）独立外部原生 `SGLang 0.5.21` BF16 盲测（`R=4096`，严格零污染）**：`DeepScaleR-val (512)` **`53.91% → 62.30% (+8.39 pp)`**、`MATH-500 (500)` **`83.40% → 88.40% (+5.00 pp)`**、**`AIME_2024 (30)` `16.67% → 43.33% (2.60×)`**、**`AIME_2025 (30)` `13.33% → 33.33% (2.50×)`**（AIME 24+25 合计 **`9/60 → 23/60 = 38.33%`**）。
+2. **三轮 Codex GPT-6.3 Astra Ultra 协同（1.70M tokens 全文归档）+ V1 → NCU/SASS → V2 全栈自研 `sm_103a` `tcgen05` MXFP8 训练套核**：
+   - 发现真实 Dr.GRPO 梯度 100% `<1e-4`（`~1e-7`），用零下界块 32 `UE8M0+E4M3`（及 PTX 9.0 硬件随机舍入 `cvt.rs.satfinite.e4m3x4.f32`）消除 DeepGEMM `1e-4` 截断导致的 19–30% 梯度归零；
+   - 实现 **77–80 寄存器 `MUFU.EX2+MUFU.RCP` 融合 SwiGLU**（消除 64 处除法 `CALL`，`TC 17.5% → 56.8%`）、**40–43 寄存器 `M4` 交换操作数 2-CTA `256×128` 8 级流水核**、**38–54 寄存器 `W4R7/W3R` 硬件 BF16 TMA 归约加 `UTMAREDG.2D.ADD`（穷举全部 `4,261,478,400` 有限 BF16 对 0 比特差异！）**，以及 **32×128 0 银行冲突 32-bit 融合双输出生产者**（30 CUDA 核 + 76 CuTe 核全部 0 溢出 0 Sanitizer 错）；
+   - **同卡（GPU 0）全 6 条真实 `r41` 路由 Beat-OSS**：完整端到端路由层 **击败生产 BF16-V11 `1.50×–1.58×`**、击败官方 `DeepGEMM+FlashInfer` **`2.37×–2.64×`**；Raw 6-GEMM 在 BF16 路径 **6/6 击败预打包 DeepGEMM（`1.08×–1.15×`）**，在严格等 FP32 权重梯度下亦打平/反超 DeepGEMM；`W6A8 E2M3` 真实 L20 前向余弦 `0.998521`。
+3. **8×B300 40 层验证与真实 `r41_rescored` 全 8 次 PPO 重放（`--train-moe mxfp8|mxfp8-sr --best-fit-pack --trainer-side`）**：
+   - 全 40 层隔离精确输入门禁（含 2× `UTMAREDG`）RNE 最差 **`0.998273`**、SR 最差 **`0.997922`**；
+   - 8×B300 真实 `r41` 全 8 次更新由原始 V11 `~49 s`（`s1_16k_seq 44.71 s`）压至 **`32.59 s`（`109,571 in_tok/s`，`1.50×` 加速，全 8 卡峰值 `228.64 GiB`，NVML 均功 `773.7 W/GPU`、集群峰值 `6,859 W`，单轮节能 `9.2%`，40 层权刷新 GPU 实测 `23.0 ms`/更新）**，PTX 9.0 `cvt.rs` SR `32.74 s`，路由专家占 GPU 总时间降至 `<6%`。

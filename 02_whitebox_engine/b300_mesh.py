@@ -56,6 +56,7 @@ class Mesh:
     route_ends: list | None = None
     head_lib: ct.CDLL | None = None
     train_ar: TrainAllReducePool | None = None
+    mxfp8: object | None = None
 
 
 def load_parts(folder: Path, rank: int) -> tuple[dict, Weights]:

@@ -22,7 +22,7 @@ from prepare_assets import LAB
 LIB = Path(os.environ.get("B300_KERNEL_DIR", LAB / "cache")) / "train_allreduce.so"
 MODES = ("off", "borrow", "direct")
 WIDTH = 2048
-MAX_ROWS = 16384
+MAX_ROWS = 32768
 
 
 class DirectOutProj(torch.autograd.Function):
@@ -234,20 +234,20 @@ class TrainAllReducePool:
 
     def exchange(self, x: torch.Tensor, reverse: bool) -> torch.Tensor:
         """背景：训练主干通过统一入口切分前向与反向全归约边界。
-        前因：非梯度张量或未认证形状仍需安全走原生NCCL路径。
-        过程：对需导张量委托TrainSum，其余情况直接委托原生exchange。
-        后果：全模型160次训练归约无缝切换为607GB/s保序NVLink5实现。
+        前因：冻结旧策略的无梯度前向走原生NCCL会浪费13%全卡算时，而直写输出已在对称页就位。
+        过程：无梯度模式前向直接走保序核且反向边界恒等返回，需导张量委托TrainSum。
+        后果：冻结前向与训练前反向的全部归约统一走607GB/s保序NVLink5实现。
         """
-        if not x.requires_grad:
-            return nccl_exchange(x, self.group, reverse)
+        if not x.requires_grad or not torch.is_grad_enabled():
+            return x if reverse else self.reduce_tensor(x, False)
         return TrainSum.apply(x, self, reverse)
 
 
-def create_train_ar(group: dist.ProcessGroup, mode: str) -> TrainAllReducePool | None:
+def create_train_ar(group: dist.ProcessGroup, mode: str, max_rows: int = MAX_ROWS) -> TrainAllReducePool | None:
     """背景：命令行默认关闭训练保序归约以保留原生对照基线。
-    前因：仅在显式指定borrow或direct时才应分配对称内存与加载动态库。
-    过程：校验选项并在开启时创建对称池。
-    后果：关闭时返回None且零额外显存占用。
+    前因：仅在显式指定borrow或direct时才应分配对称内存与加载动态库，且池容量须覆盖训练行预算。
+    过程：校验选项并在开启时按指定最大行数创建对称池。
+    后果：关闭时返回None且零额外显存占用，32K预算不再静默回退NCCL。
     """
     assert mode in MODES, "未知训练归约模式"
-    return None if mode == "off" else TrainAllReducePool(group, mode)
+    return None if mode == "off" else TrainAllReducePool(group, mode, max_rows=max_rows)

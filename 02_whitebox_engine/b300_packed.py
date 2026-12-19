@@ -136,25 +136,17 @@ def pack_sequences(prompts: Prompts, responses: Tensor, lengths: Tensor, old_log
                        responses[rows, cols], old_logp[rows, cols].float(), adv.float(), real, max(segments))
 
 def pack_batches(prompts: Prompts, responses: Tensor, lengths: Tensor, old_logp: Tensor,
-                 advantage: Tensor, max_rows: int = 16384) -> Iterator[PackedBatch]:
-    """背景：逻辑采样批次可大于单包行数。前因：切断一条轨迹会丢失因果历史。
-    过程：按整段输入长度划分连续微批。后果：默认包长满足训练池上限，回答顺序不变。"""
-    if max_rows % 128 or not 128 <= max_rows <= 32768:
-        raise ValueError("row budget must be a multiple of 128 in [128, 32768]")
-    used = start = 0
-    blocks = []
-    for i, n in enumerate(lengths.tolist()):
-        size = len(prompts[i]) + n - 1 if n else 0
-        if size > max_rows or not 0 <= n <= responses.size(1):
-            raise ValueError(f"trajectory {i} exceeds the configured limits")
-        if used + size > max_rows:
-            blocks.append(slice(start, i))
-            used, start = 0, i
-        used += size
-    if used:
-        blocks.append(slice(start, len(lengths)))
-    for s in blocks:
-        yield pack_sequences(prompts[s], responses[s], lengths[s], old_logp[s], advantage[s])
+                 advantage: Tensor, max_rows: int = 16384, best_fit: bool = False) -> Iterator[PackedBatch]:
+    """背景：逻辑采样批次可大于单包行数。前因：切断一条轨迹会丢失因果历史，顺序装包易留空洞。
+    过程：委托规划器划分顺序或降序最优适配微批并逐箱打包。后果：所有回答标签与分母不变。"""
+    from b300_pack_plan import plan_packs
+    sizes = lengths.tolist()
+    if any(not 0 <= n <= responses.size(1) for n in sizes):
+        raise ValueError("response length exceeds configured limit")
+    spans = [len(prompts[i]) + n - 1 if n else 0 for i, n in enumerate(sizes)]
+    for idxs in plan_packs(spans, max_rows, best_fit=best_fit):
+        sel = lengths.new_tensor(idxs)
+        yield pack_sequences([prompts[i] for i in idxs], responses[sel], lengths[sel], old_logp[sel], advantage[sel])
 
 def packed_delta(x: Tensor, w: Weights, key: str, pack: PackedBatch,
                  pool: TrainAllReducePool | None = None) -> Tensor:
@@ -278,8 +270,9 @@ def packed_hidden(pack: PackedBatch, w: Weights, cfg: dict, mesh: Mesh, backend:
                   stats: list[CompactRouted] | None = None, embeddings: Tensor | None = None) -> Tensor:
     """背景：每个DP副本独立执行TP4和EP4。前因：沿用全局组会混合不同副本的轨迹。
     过程：共享注意力和残差，按用途选专家。后果：预填写缓存，训练保留可导复制边界。"""
-    from b300_ep_grad import bind_grad, fast_routed
+    from b300_ep_grad import bind_grad
     from b300_mesh import _exchange, experts, skip
+    from b300_routed_train import routed_train_layer
     from b300_tp import embed
     if pack.prefill is None:
         assert mesh.training and mesh.group.size() == 4 and mesh.method == "nccl", "需要四卡训练Mesh"
@@ -305,11 +298,7 @@ def packed_hidden(pack: PackedBatch, w: Weights, cfg: dict, mesh: Mesh, backend:
             contribution = experts(norm, mesh, i, switch=None, peer=None, decode=False)
         else:
             local = _exchange(norm[0], mesh, True)
-            if torch.is_grad_enabled():
-                routed = compact_routed(local, mesh.shards[i], mesh.grad, mesh.side, mesh.train_ar, stats)
-            else:
-                # 冻结旧策略时不存激活，跳过每层读取有效行数的主机同步。
-                routed = fast_routed(local, mesh.shards[i], mesh.grad, mesh.side, mesh.train_ar)
+            routed = routed_train_layer(local, mesh.shards[i], mesh.grad, mesh.side, mesh.train_ar, stats, mesh.mxfp8)
             contribution = _exchange(routed, mesh, False).unsqueeze(0)
         key = "norm.weight" if i + 1 == len(kinds) else f"layers.{i + 1}.input_layernorm.weight"
         x, norm = skip(x, contribution, w[key], mesh)

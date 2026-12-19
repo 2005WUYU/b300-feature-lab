@@ -88,7 +88,9 @@ class ColocateRun:
             decode.decode_shared_fuse, decode.decode_reduce = False, "nccl"
         self.sampler.decode = b300_decode.build(decode)
         self.sampler.peer = decode_peer(groups.tp_group, decode.decode_reduce)
-        self.trainer.train_ar = create_train_ar(groups.tp_group, args.train_allreduce)
+        self.trainer.train_ar = create_train_ar(groups.tp_group, args.train_allreduce, max_rows=max(16384, args.max_train_tokens))
+        if vars(args).get("trainer_side", False):
+            self.trainer.side = torch.cuda.Stream()
         if args.train_norm:
             self.trainer.learn_norm = bind_train_norm()
         if args.fast_moe or args.train_allreduce == "direct":
@@ -104,6 +106,12 @@ class ColocateRun:
         for check in self.checks:
             check.check(1)
         initial_ms = refresh_fp8(self.sampler) if args.ep_fp8_v10 else 0.
+        if vars(args).get("train_moe", "bf16") != "bf16":
+            from b300_mxfp8_weights import Mxfp8TrainContext
+            self.trainer.mxfp8 = Mxfp8TrainContext(
+                self.trainer.shards, max_tokens=max(16384, args.max_train_tokens),
+                use_sr=(args.train_moe == "mxfp8-sr"), save_x_panel=not vars(args).get("no_save_x_panel", False),
+            )
         self.graphs, self.arena = {}, None
         if args.shrink_rollout or self.variable:
             self.arena = CacheArena.allocate(self.slots, args.capacity, self.cfg, self.wire.device)
@@ -197,7 +205,8 @@ class ColocateRun:
         args = self.args
         before = time.perf_counter()
         groups = split_minibatches(waves, args.ppo_minibatches, GROUP)
-        plans = [plan_training(g, self.groups.dp_group, args.prune_zero_adv, args.max_train_tokens, args.packed_train)
+        plans = [plan_training(g, self.groups.dp_group, args.prune_zero_adv, args.max_train_tokens,
+                               args.packed_train, best_fit=vars(args).get("best_fit_pack", False))
                  for g in groups]
         train_temp = args.temperature if args.match_temperature else 1.0
         policy = Policy(train_temp, args.ppo_clip_low, args.ppo_clip_high, args.packed_attn)

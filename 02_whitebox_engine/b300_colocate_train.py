@@ -56,7 +56,7 @@ class Policy:
 
 
 def pack_sequences(waves: list[Responses], dp_rank: int, denominator: int, max_tokens: int,
-                   packed: bool = False) -> TrainPlan:
+                   packed: bool = False, best_fit: bool = False) -> TrainPlan:
     """背景：长逻辑批里相邻提示的长度可能不同。前因：固定取最后几列会错配短提示的标签。
     过程：用每行的提示长度减一定位首个预测，再按提示加有效回答减一的长度分配和装批。
     后果：前向只用微批所需宽度，所有有效目标都有且只有一个对应隐藏状态。
@@ -88,7 +88,8 @@ def pack_sequences(waves: list[Responses], dp_rank: int, denominator: int, max_t
                 assert 0 < n <= len(p), "提示有效长度必须落在本行内"
                 prompts.append(p[:n])  # [P | 141 | int64 | 不含通信填充]
         ids = lengths.new_tensor(local)
-        packs = pack_batches([prompts[i] for i in local], words[ids], lengths[ids], logp[ids], advantage[ids], max_tokens)
+        packs = pack_batches([prompts[i] for i in local], words[ids], lengths[ids], logp[ids], advantage[ids],
+                             max_tokens, best_fit=best_fit)
         return TrainPlan(denominator, counts, loads, list(packs))
     indices = plan_microbatches([spans[i] for i in local], max_tokens)
     pieces = []
@@ -120,7 +121,7 @@ def pack_sequences(waves: list[Responses], dp_rank: int, denominator: int, max_t
 
 
 def plan_training(waves: list[Responses], dp: dist.ProcessGroup, prune: bool, max_tokens: int,
-                  packed: bool = False) -> TrainPlan:
+                  packed: bool = False, best_fit: bool = False) -> TrainPlan:
     """背景：判分后八卡均有相同的回答，每个TP组内又有四份相同的长度。
     前因：整批长度直接跨组求和会多算一倍，若按本地有效行决定跳步又会死锁。
     过程：每波按行号奇偶只贡献一次长度，先在DP对求和，再检查全批并按选项剪枝。
@@ -138,7 +139,7 @@ def plan_training(waves: list[Responses], dp: dist.ProcessGroup, prune: bool, ma
         kept = [prune_zero_advantage(b.prompt, b.words, b.logp, b.lengths, b.advantage, b.prompt_lengths) for b in waves]
         assert sum(n for _, n in kept) == denominator, "剪枝前有效词数与DP分母不一致"
         waves = [batch for batch, _ in kept]
-    return pack_sequences(waves, dp.rank(), denominator, max_tokens, packed)
+    return pack_sequences(waves, dp.rank(), denominator, max_tokens, packed, best_fit=best_fit)
 
 
 @torch.no_grad()
@@ -256,6 +257,8 @@ def train_colocated(plan: TrainPlan, optimizer: ColocateAdam, cfg: dict, mesh: M
                 p.grad = None
             return stats
     norm = optimizer.apply(dw, lr, grad_clip)
+    if mesh.mxfp8 is not None:
+        mesh.mxfp8.refresh(mesh.shards)
     return dict(stats, updated=True, optimizer_step=optimizer.opt.step, global_l2=norm, learning_rate=lr)
 
 

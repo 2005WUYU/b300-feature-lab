@@ -131,6 +131,11 @@ def colocate_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--clean-v11", action="store_true", help="使用去污染的竞赛数学题集")
     parser.add_argument("--epochs", type=int, default=0, help="按完整训练集洗牌轮数运行，保留每轮尾批")
     parser.add_argument("--state-every", type=int, default=0, help="每N次更新保存状态，0沿用中测间隔")
+    parser.add_argument("--best-fit-pack", action="store_true", help="变长训练采用降序最优适配装包减少微批数")
+    parser.add_argument("--trainer-side", action="store_true", help="训练期启用共享专家侧流重叠")
+    parser.add_argument("--train-moe", choices=("bf16", "mxfp8", "mxfp8-sr"), default="bf16",
+                        help="路由专家训练精度：原精度BF16或自研sm_103a MXFP8与随机舍入")
+    parser.add_argument("--no-save-x-panel", action="store_true", help="MXFP8训练在反向重算输入面板以节省显存")
 
 
 def validate(args: argparse.Namespace) -> None:
